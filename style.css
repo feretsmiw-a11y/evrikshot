@@ -208,6 +208,35 @@ canvas#game {
 
 .btn-ghost:hover { background: rgba(255, 255, 255, 0.11); }
 
+.menu-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.btn-small {
+  margin: 0;
+  padding: 11px 14px;
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+}
+
+.btn-small:hover { background: rgba(255, 255, 255, 0.13); }
+
+.btn-small:first-child { flex: 1; }
+.btn-small:last-child { width: 56px; flex: none; font-size: 18px; }
+
+.ios-hint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
 .best {
   margin-top: 12px;
   text-align: center;
@@ -460,9 +489,50 @@ kbd {
 #pause { background: rgba(5, 9, 16, 0.55); backdrop-filter: blur(6px); }
 #result { background: rgba(5, 9, 16, 0.6); backdrop-filter: blur(6px); }
 
+/* ------------------------------------------------------------------ touch */
+body.touch canvas#game { cursor: default; }
+body.touch .health-wrap {
+  bottom: 104px;
+  left: 50%;
+  transform: translateX(-50%);
+  justify-content: center;
+  width: auto;
+}
+body.touch .health-block { width: min(260px, 42vw); }
+body.touch .top-right {
+  top: 12px;
+  right: 12px;
+  flex-direction: row;
+  z-index: 12;
+}
+body.touch .icon-btn { width: 44px; height: 44px; font-size: 17px; border-radius: 12px; }
+body.touch #storm-warn { top: 120px; font-size: 11px; }
+body.touch .bar { height: 18px; }
+body.touch .shield-bar { height: 11px; }
+body.touch .spectate { bottom: auto; top: 40%; }
+
 @media (max-width: 900px) {
   .menu-cards { grid-template-columns: 1fr; }
   .quick-controls { grid-template-columns: 1fr 1fr; }
   .menu-foot { display: none; }
   .health-block { width: 180px; }
+  .quick-controls { grid-template-columns: 1fr; }
+}
+
+/* Landscape phones: keep the menu compact */
+@media (max-height: 560px) {
+  .menu { padding: 14px; align-items: flex-start; }
+  .brand h1 { font-size: 46px; margin: 2px 0; }
+  .logo-mark svg { width: 34px; height: 34px; }
+  .tagline { display: none; }
+  .menu-inner { gap: 12px; }
+  .menu-card { padding: 14px; }
+  .menu-cards { grid-template-columns: 1fr 1fr; }
+  .menu-card.wide { grid-column: span 2; }
+}
+
+/* Installed / standalone app */
+@media (display-mode: standalone) {
+  .menu-foot { padding-bottom: env(safe-area-inset-bottom); }
+  .health-wrap { padding-left: env(safe-area-inset-left); }
 }

@@ -1,6 +1,6 @@
 # ЭВРИКШОТ — сборки
 
-- `evrikshot-v1.0.0.html` — вся игра в одном файле. Скачай и открой в браузере.
-- `evrikshot-v1.0.0.zip` — статическая сборка (index.html + assets). Распакуй и открой `index.html`.
+- `evrikshot-v1.1.0.html` — всё приложение в одном файле. Открывается двойным щелчком, работает офлайн.
+- `evrikshot-v1.1.0.zip` — статическая сборка (index.html + assets). Распакуй и открой `index.html`.
 
-Собрано из `main` командой `npm run build -- --base=./`.
+Собрано из `main`: `npm run build && node tools/build-single.mjs`.

@@ -17,6 +17,9 @@ export class Input {
     this.wheel = 0;
     this.anyInput = false;
     this.onFirstInput = null;
+    this.virtual = new Set();   // held keys injected by touch controls
+    this.virtualHit = new Set(); // one-shot taps injected by touch controls
+    this.touchMode = false;
 
     window.addEventListener('keydown', (e) => {
       if (e.repeat) {
@@ -75,10 +78,29 @@ export class Input {
   }
 
   down(code) {
+    if (this.virtual.has(code)) return true;
     return this.keys.has(code);
   }
   hit(code) {
+    if (this.virtualHit.has(code)) {
+      this.virtualHit.delete(code);
+      return true;
+    }
     return this.pressed.has(code);
+  }
+
+  // --- hooks used by the on-screen controls -----------------------------
+  setVirtual(code, on) {
+    if (on) this.virtual.add(code);
+    else this.virtual.delete(code);
+  }
+  pressOnce(code) {
+    this.virtualHit.add(code);
+    this.anyInput = true;
+  }
+  releaseAllVirtual() {
+    this.virtual.clear();
+    this.virtualHit.clear();
   }
   up(code) {
     return this.released.has(code);
@@ -86,6 +108,7 @@ export class Input {
   clear() {
     this.pressed.clear();
     this.released.clear();
+    this.virtualHit.clear();
     this.mousePressed = false;
     this.mouseReleased = false;
     this.wheel = 0;

@@ -85,6 +85,8 @@ export class Game {
     this.hitMarker = 0;
     this.buildGhost = null;
     this.pendingShot = null;
+    this.touchAimAngle = null;
+    this.touchFire = false;
     this.spectateTimer = null;
     this.scale = 1;
     this.viewW = (typeof window !== 'undefined' && window.innerWidth) || 1280;
@@ -473,12 +475,12 @@ export class Game {
     // attacks
     if (!p.buildMode) {
       if (p.picking === 'weapon') {
-        const trigger = p.weapon && p.weapon.auto ? m.down : input.mousePressed;
+        const trigger = this.touchFire || (p.weapon && p.weapon.auto ? m.down : input.mousePressed);
         if (trigger && p.fireCd <= 0 && !p.reloading) this._playerShoot(p);
         if (m.down && p.weapon && p.weapon.ammo <= 0 && !p.reloading) this._startReload(p);
         if (input.mousePressed && p.weapon && p.weapon.ammo <= 0 && !p.reloading) this._startReload(p);
       } else {
-        if (m.down && p.swingCd <= 0) this._swingPickaxe(p, m);
+        if ((m.down || this.touchFire) && p.swingCd <= 0) this._swingPickaxe(p, m);
       }
     }
     // destroy build with right click in any mode
@@ -496,6 +498,7 @@ export class Game {
 
   _aimAngle(p) {
     if (p.isBot) return p.angle;
+    if (this.touchAimAngle != null) return this.touchAimAngle;
     const w = this.screenToWorld(this.input.mouse.x, this.input.mouse.y);
     return angleTo(p.x, p.y, w.x, w.y);
   }

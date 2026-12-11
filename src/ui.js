@@ -33,6 +33,13 @@ export class UI {
     this.buildRarities();
   }
 
+  setTouchUI(on) {
+    document.body.classList.toggle('touch', on);
+    // On touch devices the two icon buttons stay reachable above the controls.
+    const tr = document.querySelector('.top-right');
+    if (tr) tr.style.pointerEvents = 'auto';
+  }
+
   buildRarities() {
     const host = this.els.rarityList;
     if (!host) return;
