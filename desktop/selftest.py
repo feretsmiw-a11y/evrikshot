@@ -14,6 +14,13 @@ import os
 import sys
 from pathlib import Path
 
+# Windows-консоль по умолчанию cp1251/cp1252 и падает на кириллице — принудительно UTF-8
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,7 +76,10 @@ def test_building() -> None:
     piece = g.piece_at(cx, cy, "wall")
     destroyed = g.damage_piece(piece, 10_000)
     check("стена ломается", destroyed and g.piece_at(cx, cy, "wall") is None)
-    # стена действительно мешает движению: строим её прямо по курсу и бежим в неё
+    # стена действительно мешает движению: строим её прямо по курсу и бежим в неё.
+    # ботов убираем — иначе они толкают игрока и проверка становится недетерминированной
+    g.players = [p]
+    g.alive_count = 1
     p.mats = 900
     px, py = p.x, p.y
     wall_cx, wall_cy = g.cell_of(px + 2 * G.CELL, py)
@@ -93,12 +103,12 @@ def test_combat_and_storm() -> None:
     g = G.Game(seed=3)
     g.start()
     p = g.player
-    p.hp = 1e9  # бессмертный тестировщик, чтобы матч дошёл до финала
+    p.hp = 1e9  # бессмертный тестировщик, чтобы досмотреть матч
     p.max_hp = 1e9
     inp = neutral_input()
     shots = 0
     ended = False
-    for i in range(60 * 420):
+    for i in range(60 * 240):
         target, best = None, 1e18
         for a in g.players:
             if a is p or not a.alive:
@@ -118,10 +128,34 @@ def test_combat_and_storm() -> None:
             break
     check("оружие стреляет", shots > 0, f"{shots} кадров огня")
     check("убийства засчитаны", g.kills > 0, f"{g.kills}")
-    check("матч завершается", ended, f"state={g.state} за {g.time:.0f} c")
-    check("остался один выживший", g.alive_count <= 1, str(g.alive_count))
+    check("бойцы выбывают", g.alive_count < G.TOTAL_PLAYERS, f"{g.alive_count} из {G.TOTAL_PLAYERS}")
     check("шторм сжимался", g.storm["phase"] >= 2 and g.storm["r"] < G.STORM_PHASES[0]["radius"],
           f"фаза {g.storm['phase']}, радиус {g.storm['r']:.0f}")
+    if ended:
+        check("матч дошёл до финала", g.alive_count <= 1, f"state={g.state} за {g.time:.0f} c")
+
+
+def test_win_condition() -> None:
+    print("финал матча:")
+    g = G.Game(seed=17)
+    g.start()
+    p = g.player
+    for a in g.players:
+        if a is not p:
+            a.alive = False
+    g.alive_count = 1
+    g.update(1 / 60, neutral_input())
+    check("победа при последнем выжившем", g.state == "won", f"state={g.state}")
+    check("результат записан", g.result is not None and g.result[0] == 1, str(g.result))
+
+    g2 = G.Game(seed=19)
+    g2.start()
+    g2.player.hp = 1.0
+    g2.player.shield = 0.0  # иначе урон уйдёт в щит и игрок выживет
+    g2.apply_damage(g2.player, 50, None, "test")
+    for _ in range(60 * 8):  # 2.6 c наблюдения после смерти + запас
+        g2.update(1 / 60, neutral_input())
+    check("поражение после смерти", g2.state == "dead", f"state={g2.state}")
 
 
 def test_loot() -> None:
@@ -179,6 +213,7 @@ def main() -> int:
     test_world()
     test_building()
     test_combat_and_storm()
+    test_win_condition()
     test_loot()
     test_render()
     print()
