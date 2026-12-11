@@ -36,21 +36,44 @@ jobs:
           pip install -r desktop/requirements.txt pytest
 
       - name: Headless self-test (симуляция, стройка, лут, рендер)
-        continue-on-error: true
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
-        run: python desktop/selftest.py --fast
+        run: |
+          set -o pipefail
+          python desktop/selftest.py --fast 2>&1 | tee selftest-fast.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            tail -40 selftest-fast.log | sed 's/^/::error::/'
+            exit "$status"
+          fi
 
       - name: Full self-test (медленный прогон матчей)
+        if: matrix.os == 'ubuntu-latest'
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
-        run: python desktop/selftest.py
+        run: |
+          set -o pipefail
+          python desktop/selftest.py 2>&1 | tee selftest-full.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            tail -40 selftest-full.log | sed 's/^/::error::/'
+            exit "$status"
+          fi
+
+      - name: Upload self-test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-log-${{ matrix.asset }}
+          path: '*.log'
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Capture demo frame
         env:
