@@ -500,37 +500,51 @@ def test_bottom_bar() -> None:
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
     fonts = G.Fonts()
     lay = G.bottom_bar_layout()
-    # панель целиком в кадре, слоты не пересекаются
     panel = lay["panel"]
     check("панель в пределах экрана",
           panel.left >= 0 and panel.right <= G.WIDTH and panel.bottom <= G.HEIGHT,
           f"{panel.left}..{panel.right}, низ {panel.bottom}")
     slots = lay["slots"]
-    check("слоты не наезжают друг на друга",
-          all(slots[i].get("x", 0) + lay["slot"] <= slots[i + 1]["x"] for i in range(len(slots) - 1)))
-    # расходники не пересекаются со слотами и с краем
-    items = lay["items"]
-    check("расходники справа от слотов и в кадре",
-          items[0]["x"] >= slots[-1]["x"] + lay["slot"]
-          and items[-1]["x"] + items[-1]["w"] <= G.WIDTH)
-    # иконка любого оружия не выходит за слот
+    # строгая сетка: одинаковый размер, одинаковый шаг, один ряд по y
+    check("все ячейки одного размера",
+          len({(s["w"], s["h"]) for s in slots}) == 1, f"{slots[0]['w']}×{slots[0]['h']}")
+    steps = {slots[i + 1]["x"] - slots[i]["x"] for i in range(len(slots) - 1)}
+    check("шаг сетки одинаковый", len(steps) == 1, f"{steps}")
+    check("ячейки на одной линии",
+          len({s["y"] for s in slots}) == 1, f"{sorted({s['y'] for s in slots})}")
+    # ячейки целиком внутри подложки и не пересекаются
+    check("ячейки внутри подложки",
+          all(panel.contains(pygame.Rect(s["x"], s["y"], s["w"], s["h"])) for s in slots))
+    check("ячейки не пересекаются",
+          all(slots[i]["x"] + slots[i]["w"] <= slots[i + 1]["x"] for i in range(len(slots) - 1)))
+    mats = lay["mats"]
+    check("материалы ровно под рядом ячеек",
+          mats["x"] == slots[0]["x"] and mats["w"] == slots[-1]["x"] + slots[-1]["w"] - slots[0]["x"],
+          f"{mats['x']}..{mats['x'] + mats['w']}")
+    check("материалы под ячейками, без нахлёста",
+          mats["y"] >= slots[0]["y"] + slots[0]["h"]
+          and panel.contains(pygame.Rect(mats["x"], mats["y"], mats["w"], mats["h"])))
+    # иконка любого оружия вписывается в ячейку
+    cell = lay["cell"]
     natural = max(v[0] for v in G.WEAPONS_STYLE.values())
-    scale = min(1.12, (lay["slot"] - 14) / natural)
-    check("иконка оружия вписывается в слот", natural * scale <= lay["slot"] - 10,
-          f"{natural * scale:.1f} px / {lay['slot'] - 10}")
-    # названия в подсказке постройки и в слотах влезают
+    icon_scale = min(1.02, 40 / natural)
+    check("иконка оружия вписывается в ячейку", natural * icon_scale <= cell - 12,
+          f"{natural * icon_scale:.1f} px / {cell - 12}")
+    # подписи ячеек гарантированно влезают
+    for label in ("КИРКА", "АПТЕЧКА", "КОЛПАК", "СТЕНА"):
+        surf = G._fit_text(G._bar_font(10), label, cell - 10, G.WHITE, sizes=(10, 9))
+        check(f"подпись «{label}» в ячейке", surf.get_width() <= cell - 10, f"{surf.get_width()} px")
+    # подсказка стройки вписана
     hint = G.View._fit(fonts, "Q стена · E пол · C рампа · Z колпак · ЛКМ поставить · X материал", 520,
                        G.WHITE)
     check("подсказка стройки вписана", hint.get_width() <= 520, f"{hint.get_width()} px")
-    # аптечка и щит: подписи и числа не вылезают из плитки
-    for label in ("АПТ", "ЩИТ"):
-        surf = G._bar_font(9).render(label, True, G.GREEN)
-        check(f"подпись {label} в плитке", surf.get_width() <= items[0]["w"] - 8,
-              f"{surf.get_width()} px")
-    # материалы: три сегмента и сумма не пересекаются
-    m = lay["mats"]
-    seg = (m["w"] - 74) // 3
-    check("материалы влезают в строку", seg * 3 + 74 <= m["w"], f"{seg * 3 + 74} / {m['w']}")
+    # патроны в полосе ячейки не вылезают
+    for mag, ammo in ((60, 240), (1, 12), (6, 60)):
+        strip_w = cell - 10
+        mag_s = G._bar_font(15).render(str(mag), True, G.WHITE)
+        res_s = G._bar_font(10).render(f"/{ammo}", True, G.MUTED)
+        check(f"патроны {mag}/{ammo} в ячейке", mag_s.get_width() + res_s.get_width() + 12 <= strip_w,
+              f"{mag_s.get_width() + res_s.get_width() + 12} / {strip_w}")
     # реальная отрисовка панели в разных состояниях не падает
     g = G.Game(seed=8)
     g.start()
@@ -542,10 +556,14 @@ def test_bottom_bar() -> None:
     view.bind(g)
     cam = G.Camera()
     cam.x, cam.y = g.player.x, g.player.y
-    for build in (False, True):
-        g.player.build_mode = build
+    for piece in ("wall", "floor", "ramp", "cone"):
+        g.player.build_mode = True
+        g.player.build_piece = piece
         view.draw(g, cam, (640, 360))
-    check("панель рисуется в обычном режиме и в стройке", True)
+    g.player.build_mode = False
+    g.player.weapons[1] = None
+    view.draw(g, cam, (640, 360))
+    check("панель рисуется во всех режимах", True)
 
 
 def test_text_fit() -> None:
