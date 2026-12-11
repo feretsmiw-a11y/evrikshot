@@ -25,7 +25,7 @@ game.particles.scale = renderer.particleScale ?? 1;
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.0.2');
+registerServiceWorker('2.0.3');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -136,10 +136,91 @@ document.getElementById('result-menu-btn').addEventListener('click', () => {
   ui.buildBestLabel();
   menu.refresh();
 });
+// Клик по фону победы — статистика сразу, не дожидаясь десяти секунд.
+document.getElementById('result').addEventListener('click', (e) => {
+  if (game.state === 'won' && e.target.id !== 'result-btn' && e.target.id !== 'result-menu-btn') {
+    ui.revealStats();
+  }
+});
 document.getElementById('result-btn').addEventListener('click', () => {
+  // Сначала «Ещё раз», если статистика уже показана, иначе — просто раскрыть её.
+  if (game.state === 'won' && ui.els.resultBody?.classList.contains('waiting')) {
+    ui.revealStats();
+    return;
+  }
   ui.showState('menu');
   game.reset();
   ui.buildBestLabel();
+});
+
+// ------------------------------------------------------------------ пауза
+// Живые данные паузы: карточки статистики, режим и ползунок громкости.
+const pauseVolume = document.getElementById('pause-volume');
+const pauseVolumeOut = document.getElementById('pause-volume-out');
+const pauseStats = document.getElementById('pause-stats');
+const pauseMode = document.getElementById('pause-mode');
+
+function fillPause() {
+  if (!pauseStats) return;
+  const p = game.player;
+  const st = game.stats || {};
+  const acc = Math.round((100 * (st.hits || 0)) / Math.max(1, st.shots || 0));
+  const cells = [
+    [game.kills, 'УБИЙСТВА', 'var(--gold)'],
+    [`#${game.aliveCount}`, 'ЖИВЫХ', '#fff'],
+    [`${acc}%`, 'ТОЧНОСТЬ', '#7CFFA0'],
+    [Math.round(p?.hp || 0), 'ЗДОРОВЬЕ', '#ff9d9d'],
+    [Math.round(st.damage || 0), 'УРОН', '#ffbe96'],
+    [Math.round(game.time || 0) ? `${Math.floor(game.time / 60)}:${String(Math.floor(game.time % 60)).padStart(2, '0')}` : '0:00', 'ВРЕМЯ', '#96d2ff'],
+  ];
+  pauseStats.innerHTML = cells.map(([v, l, c]) =>
+    `<div class="pause-stat"><b style="color:${c}">${v}</b><span>${l}</span></div>`).join('');
+  const mode = game.modePreset;
+  const diff = game.difficultyPreset;
+  if (pauseMode) pauseMode.textContent = [mode?.short || mode?.label, diff?.label].filter(Boolean).join(' · ');
+  const vol = Math.round((game.settings?.get('volume') ?? 0.6) * 100);
+  if (pauseVolume && document.activeElement !== pauseVolume) pauseVolume.value = String(vol);
+  if (pauseVolumeOut) pauseVolumeOut.textContent = `${vol}%`;
+  for (const btn of document.querySelectorAll('#pause [data-toggle]')) {
+    const on = !!game.settings?.get(btn.dataset.toggle);
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    const knob = btn.querySelector('.switch-knob');
+    if (knob) knob.textContent = on ? 'ВКЛ' : 'ВЫКЛ';
+  }
+}
+
+pauseVolume?.addEventListener('input', () => {
+  const v = Number(pauseVolume.value) / 100;
+  game.settings.set('volume', v);
+  sfx.setVolume(v);
+  if (v > 0) { game.settings.set('muted', false); sfx.setMuted(false); }
+  if (pauseVolumeOut) pauseVolumeOut.textContent = `${Math.round(v * 100)}%`;
+  fillPause();
+});
+for (const btn of document.querySelectorAll('#pause [data-toggle]')) {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.toggle;
+    const on = game.settings.toggle(key);
+    if (key === 'muted') sfx.setMuted(on);
+    fillPause();
+  });
+}
+// Громкость с клавиатуры работает и в бою, и на паузе.
+window.addEventListener('keydown', (e) => {
+  if (game.state !== 'playing' && game.state !== 'paused') return;
+  if (e.code === 'KeyM') {
+    const on = game.settings.toggle('muted');
+    sfx.setMuted(on);
+    fillPause();
+  }
+  if (e.code === 'BracketLeft' || e.code === 'BracketRight') {
+    const v = Math.min(1, Math.max(0, (game.settings.get('volume') ?? 0.6) + (e.code === 'BracketRight' ? 0.1 : -0.1)));
+    game.settings.set('volume', v);
+    sfx.setVolume(v);
+    sfx.setMuted(v <= 0);
+    fillPause();
+  }
 });
 
 // Pause
@@ -152,6 +233,7 @@ function togglePause(force) {
     touch.pointers.clear();
     input.releaseAllVirtual();
     ui.showState('paused');
+    fillPause();
   } else if (game.state === 'paused') {
     game.state = 'playing';
     ui.showState('playing');
@@ -187,6 +269,10 @@ document.getElementById('sound-btn').addEventListener('click', () => {
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+    if (game.state === 'won' && ui.els.resultBody?.classList.contains('waiting')) {
+      ui.revealStats();       // сначала показать статистику, только потом — «ещё раз»
+      return;
+    }
     if (game.state === 'menu') startGame();
     else if (game.state === 'won' || game.state === 'dead') {
       ui.showState('menu');

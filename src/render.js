@@ -965,6 +965,18 @@ export class Renderer {
   _drawStorm(ctx, game, view) {
     const s = game.storm;
     ctx.save();
+    // Тренировка: шторм не активен — вместо фиолетовой заливки только спокойный контур.
+    if ((game.modePreset?.stormScale ?? 1) === 0) {
+      ctx.setLineDash([10, 16]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(120,200,255,0.16)';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, TAU);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      return;
+    }
     // darken everything outside circle using even-odd
     ctx.beginPath();
     ctx.rect(view.x - 100, view.y - 100, view.w + 200, view.h + 200);

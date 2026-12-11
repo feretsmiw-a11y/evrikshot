@@ -202,22 +202,65 @@
 
   <!-- ============================= PAUSE ============================= -->
   <div id="pause" class="overlay hidden">
-    <div class="panel">
-      <h2>Пауза</h2>
-      <p class="muted">Битва ждёт тебя.</p>
+    <div class="panel pause-panel">
+      <div class="pause-head">
+        <div>
+          <h2>Пауза</h2>
+          <p class="muted" id="pause-sub">Битва ждёт тебя.</p>
+        </div>
+        <div class="pause-mode" id="pause-mode"></div>
+      </div>
+
+      <div class="pause-grid">
+        <section class="pause-card">
+          <h3>Этот матч</h3>
+          <div class="pause-stats" id="pause-stats"></div>
+        </section>
+        <section class="pause-card">
+          <h3>Звук и управление</h3>
+          <label class="range-row">
+            <span>Громкость</span>
+            <output id="pause-volume-out">60%</output>
+            <input id="pause-volume" type="range" min="0" max="100" step="1" value="60"
+                   aria-label="Громкость" />
+          </label>
+          <div class="pause-toggles">
+            <button class="switch" type="button" data-toggle="muted" role="switch" aria-checked="false">
+              <span class="switch-knob">ВЫКЛ</span><span class="switch-label">Без звука</span>
+            </button>
+            <button class="switch" type="button" data-toggle="showFps" role="switch" aria-checked="false">
+              <span class="switch-knob">ВЫКЛ</span><span class="switch-label">Показывать fps</span>
+            </button>
+            <button class="switch" type="button" data-toggle="screenShake" role="switch" aria-checked="false">
+              <span class="switch-knob">ВЫКЛ</span><span class="switch-label">Тряска камеры</span>
+            </button>
+            <button class="switch" type="button" data-toggle="aimAssist" role="switch" aria-checked="false">
+              <span class="switch-knob">ВЫКЛ</span><span class="switch-label">Помощь прицела</span>
+            </button>
+          </div>
+          <p class="pause-keys">Esc — продолжить · M — без звука · ← → — громкость</p>
+        </section>
+      </div>
+
+      <div class="pause-actions">
+        <button id="resume-btn" class="btn btn-primary">Продолжить</button>
+        <button id="pause-settings-btn" class="btn btn-ghost" type="button">Все настройки</button>
+        <button id="quit-btn" class="btn btn-ghost danger">В главное меню</button>
+      </div>
       <p class="muted touch-hint">На телефоне: кнопка «Назад» тоже ставит паузу.</p>
-      <button id="resume-btn" class="btn btn-primary">Продолжить</button>
-      <button id="pause-settings-btn" class="btn btn-ghost" type="button">Настройки</button>
-      <button id="quit-btn" class="btn btn-ghost">В главное меню</button>
     </div>
   </div>
 
   <!-- ============================= RESULT ============================= -->
   <div id="result" class="overlay hidden">
     <div class="panel result-panel">
+      <div class="result-burst" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       <h2 id="result-title">Победа!</h2>
       <p id="result-sub" class="muted"></p>
-      <div id="result-stats" class="stats"></div>
+      <div id="result-body" class="result-body">
+        <div id="result-stats" class="stats"></div>
+      </div>
+      <p id="result-count" class="result-count hidden">статистика через <b>10.0</b> c</p>
       <button id="result-btn" class="btn btn-primary">Ещё попытка</button>
       <button id="result-menu-btn" class="btn btn-ghost" type="button">В меню</button>
     </div>
