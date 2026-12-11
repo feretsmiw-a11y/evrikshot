@@ -4,3 +4,7 @@
 - `evrikshot-v1.1.0.zip` — статическая сборка (index.html + assets). Распакуй и открой `index.html`.
 
 Собрано из `main`: `npm run build && node tools/build-single.mjs`.
+
+`index.html` — та же однофайловая сборка: если навести на неё статический хостинг
+(GitHub Pages, Netlify и т. п.), игра открывается сразу по корневому адресу и нормально
+устанавливается как приложение.
