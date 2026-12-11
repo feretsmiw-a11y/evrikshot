@@ -55,8 +55,17 @@ jobs:
       - name: Name the artifact
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          [ -z "$VERSION" ] && VERSION="0.0.0-dev"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "evrikshot-$VERSION-android.apk"
+          # слэши из имени ветки в имя файла не годятся
+          VERSION="$(echo "$VERSION" | tr '/' '-' | tr -cd 'A-Za-z0-9._-')"
+          [ -z "$VERSION" ] && VERSION="dev"
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "app-debug.apk не найден, ищу другие APK:"
+            find android -name '*.apk' -print || true
+            APK="$(find android -name '*.apk' | head -1)"
+          fi
+          [ -z "$APK" ] && { echo "APK не собрался"; exit 1; }
+          cp "$APK" "evrikshot-$VERSION-android.apk"
           ls -lh evrikshot-*-android.apk
 
       - name: Upload APK (artifact)
