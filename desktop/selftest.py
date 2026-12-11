@@ -443,6 +443,45 @@ def test_render() -> None:
     check("HUD с инвентарём и виджетами рисуется", True)
 
 
+def test_bots_never_push_walls() -> None:
+    """Боты не должны «давить» в стену: направление движения всегда физически свободно."""
+    print("боты не упираются в препятствия:")
+    g = G.Game(seed=5)
+    g.start()
+    inp = neutral_input()
+    p = g.player
+    p.hp = p.max_hp = 1e9
+    press = {}
+    worst = 0.0
+    for _ in range(60 * 45):
+        g.update(1 / 60, inp)
+        for a in g.players:
+            if not a.alive or a is p:
+                continue
+            sp = math.hypot(a.vx, a.vy)
+            if sp > 60:
+                ahead = (a.x + a.vx / sp * 22, a.y + a.vy / sp * 22)
+                if g.world.blocked(ahead[0], ahead[1], a.r * 0.85):
+                    press[a.id] = press.get(a.id, 0.0) + 1 / 60
+                    worst = max(worst, press[a.id])
+                else:
+                    press[a.id] = 0.0
+    check("никто не давит в стену дольше 1 с", worst <= 1.0, f"максимум {worst:.1f} c")
+
+    # направление, которое выбирает навигация, свободно по физике
+    g2 = G.Game(seed=9)
+    g2.start()
+    b = next(a for a in g2.players if a.is_bot)
+    bad = 0
+    for i in range(40):
+        tx = b.x + math.cos(i * 0.7) * 300
+        ty = b.y + math.sin(i * 1.3) * 300
+        ang = g2.navigate(b, tx, ty, 1 / 60, force=(i % 5 == 0))
+        if not g2.dir_clear(b, ang, 34, step=8):
+            bad += 1
+    check("навигация не шлёт бота в преграду", bad == 0, f"{bad} из 40")
+
+
 def test_menu_layout() -> None:
     print("меню и выбор режима:")
     layout = G.menu_layout()
@@ -458,10 +497,37 @@ def test_menu_layout() -> None:
     px, py = layout["play"].center
     check("клик по кнопке Играть", G.menu_hit(px, py) == ("play", None), str(G.menu_hit(px, py)))
     check("клик мимо кнопок", G.menu_hit(2, 2) is None, str(G.menu_hit(2, 2)))
+    # карточки режимов идут колонкой и не наезжают друг на друга / на кнопку
+    cards = [layout["modes"][k] for k in G.MENU_MODE_KEYS]
+    gaps_ok = all(cards[i].bottom < cards[i + 1].top for i in range(len(cards) - 1))
+    check("карточки режимов не пересекаются", gaps_ok)
+    check("все элементы меню в экране",
+          all(G.WIDTH >= r.right and r.y >= 0 and G.HEIGHT >= r.bottom
+              for r in list(layout["modes"].values()) + list(layout["diffs"].values()) + [layout["play"]]))
+    check("кнопка сложности не перекрывает карточки",
+          layout["diffs"]["easy"].top > layout["modes"][G.MENU_MODE_KEYS[-1]].bottom)
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
     fonts = G.Fonts()
     G.draw_menu(screen, fonts, 3, 0.0, "hard", "build")
     check("меню рисуется с выбранными режимом и сложностью", True)
+
+
+def test_intro() -> None:
+    print("вступление:")
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    fonts = G.Fonts()
+    frames = []
+    for t in (0.2, 1.2, 2.4, 3.1, 4.4):
+        G.draw_intro(screen, fonts, t)
+        frames.append(pygame.image.tostring(screen, "RGB"))
+    check("вступление рисуется на всех фазах", all(len(f) > 0 for f in frames))
+    check("кадры вступления разные (сцена живая)", len(set(frames)) == len(frames))
+    # детерминированность: один и тот же момент — один и тот же кадр
+    G.draw_intro(screen, fonts, 2.4)
+    again = pygame.image.tostring(screen, "RGB")
+    check("кадр вступления детерминирован", again == frames[2])
+    check("вступление завершается по времени", G.draw_intro(screen, fonts, 4.7) is True)
+    check("вступление не завершено на старте", G.draw_intro(screen, fonts, 0.3) is False)
 
 
 def test_visual_effects() -> None:
@@ -797,6 +863,8 @@ TESTS = [
     ("инвентарь", test_inventory),
     ("режимы и профиль", test_modes_and_profile),
     ("обратная связь боя", test_feedback),
+    ("вступление", test_intro),
+    ("боты и препятствия", test_bots_never_push_walls),
     ("меню и режимы", test_menu_layout),
     ("навигация ботов", test_bots_navigation),
     ("визуальные эффекты", test_visual_effects),
