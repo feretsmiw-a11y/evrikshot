@@ -37,7 +37,9 @@ export class Particles {
   }
 
   burst(x, y, count, opts = {}) {
-    for (let i = 0; i < count; i++) {
+    // Настройка графики «низкое» режет количество искр — fps важнее блёсток.
+    const scaled = Math.max(1, Math.round(count * (this.scale ?? 1)));
+    for (let i = 0; i < scaled; i++) {
       const a = opts.angle != null
         ? opts.angle + randRange(-(opts.spread ?? 0.6), opts.spread ?? 0.6)
         : randRange(0, TAU);

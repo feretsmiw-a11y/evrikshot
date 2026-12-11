@@ -11,12 +11,23 @@ export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    this.qualityScale = 1;      // множитель из настроек (низкое/среднее/высокое)
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.ground = null;
     this.groundSeed = null;
     this.vw = 0;
     this.vh = 0;
     this.time = 0;
+  }
+
+  /** Настройки графики: плотность пикселей и количество частиц. */
+  setQuality(preset) {
+    this.quality = preset || null;
+    this.qualityScale = preset?.dpr ?? 1;
+    this.dpr = Math.max(1, Math.min(2.5, (window.devicePixelRatio || 1) * this.qualityScale));
+    this.particleScale = preset?.particles ?? 1;
+    if (typeof this.onQuality === 'function') this.onQuality(this.particleScale);
+    this.resize();
   }
 
   resize() {
@@ -1093,10 +1104,13 @@ export class Renderer {
   }
 
   _drawMinimap(ctx, game) {
-    const size = Math.min(190, this.vw * 0.2);
-    const pad = 18;
-    const x = this.vw - size - pad;
-    const y = pad;
+    // На тач-экране карта уезжает в левый верх: правый верх занят кнопками
+    // паузы и звука, и раньше они ложились ровно на карту.
+    const touch = !!game.touchMode;
+    const size = Math.min(touch ? 132 : 190, this.vw * (touch ? 0.17 : 0.2));
+    const pad = touch ? 12 : 18;
+    const x = touch ? pad : this.vw - size - pad;
+    const y = touch ? pad : pad;
     const scale = size / MAP_W;
     ctx.save();
     ctx.fillStyle = 'rgba(10,16,24,0.72)';
@@ -1124,6 +1138,8 @@ export class Renderer {
       ctx.arc(x + l.x * scale, y + l.y * scale, l.r * scale, 0, TAU);
       ctx.fill();
     }
+    ctx.restore();
+
     for (const b of game.map.buildings) {
       ctx.fillStyle = 'rgba(235,225,205,0.7)';
       ctx.fillRect(x + b.x * scale, y + b.y * scale, Math.max(2, b.w * scale), Math.max(2, b.h * scale));
@@ -1182,9 +1198,9 @@ export class Renderer {
     }
     if (nearest) {
       ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.font = `800 ${touch ? 9 : 11}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillText(nearest.name, x + size / 2, y + size + 16);
+      ctx.fillText(nearest.name, x + size / 2, y + size + (touch ? 12 : 16));
     }
     // compass letter
     ctx.fillStyle = 'rgba(255,255,255,0.65)';
@@ -1368,7 +1384,8 @@ export class Renderer {
     ctx.save();
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    let y = 100;
+    // На телефоне карта стоит в левом верхнем углу — ленту сдвигаем под неё.
+    let y = game.touchMode ? Math.min(190, this.vw * 0.17) + 30 : 100;
     for (const f of game.feed) {
       const age = game.time - f.t;
       if (age > 7) continue;

@@ -55,7 +55,11 @@ globalThis.window = { devicePixelRatio: 1, addEventListener: () => {}, innerWidt
 const { Game } = await import('../src/game.js');
 const { Renderer } = await import('../src/render.js');
 
+const { settings } = await import('../src/settings.js');
+
 const game = new Game(null);
+// Режим и сложность берём из тех же пресетов, что и настоящее меню.
+game.applyConfig(settings.gameConfig());
 game.begin();
 
 // Fake input so the player does something.
@@ -105,3 +109,28 @@ for (let i = 0; i < frames; i++) {
 }
 console.log('Total wall-clock ms:', Date.now() - t0, 'errors:', errors);
 if (errors) process.exit(1);
+
+// --- режимы и сложность: спавн и шторм должны отличаться -------------------
+const combos = [
+  ['classic', 'normal', 30],
+  ['blitz', 'hard', 24],
+  ['build', 'easy', 26],
+  ['practice', 'normal', 10],
+];
+let bad = 0;
+for (const [mode, diff, expected] of combos) {
+  game.applyConfig({ ...settings.gameConfig(), mode, difficulty: diff });
+  game.modePreset = (await import('../src/settings.js')).MODES[mode];
+  game.difficultyPreset = (await import('../src/settings.js')).DIFFICULTIES[diff];
+  game.begin();
+  const ok = game.players.length === expected && game.mode === mode && game.difficulty === diff;
+  if (!ok) { bad++; console.error(`FAIL режим ${mode}/${diff}: игроков ${game.players.length}, ждали ${expected}`); }
+  // 20 секунд матча без исключений
+  for (let i = 0; i < 60 * 20; i++) game.update(STEP);
+  if (mode === 'practice' && game.storm.state !== 'wait') {
+    bad++; console.error('FAIL тренировка: шторм начал сжиматься');
+  }
+  console.log(`режим ${mode}/${diff}: ${game.players.length} бойцов, шторм ${game.storm.state}, живых ${game.aliveCount}`);
+}
+if (bad) process.exit(1);
+console.log('режимы и сложности — в порядке');

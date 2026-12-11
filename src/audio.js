@@ -6,6 +6,7 @@ class Sfx {
     this.master = null;
     this.noiseBuf = null;
     this.muted = false;
+    this.volume = 0.6;
   }
 
   init() {
@@ -18,7 +19,7 @@ class Sfx {
     try {
       this.ctx = new AC();
       this.master = this.ctx.createGain();
-      this.master.gain.value = 0.5;
+      this.master.gain.value = this.muted ? 0 : this._gain();
       this.master.connect(this.ctx.destination);
       this.noiseBuf = this._makeNoise();
     } catch (e) {
@@ -26,9 +27,24 @@ class Sfx {
     }
   }
 
+  _gain() {
+    // 0…1 из настроек -> тихая кривая, чтобы 100 % не резало слух
+    return Math.pow(Math.max(0, Math.min(1, this.volume)), 1.35) * 0.85 + 0.0001;
+  }
+
   setMuted(m) {
-    this.muted = m;
-    if (this.master) this.master.gain.value = m ? 0 : 0.5;
+    this.muted = !!m;
+    if (this.master) this.master.gain.value = this.muted ? 0 : this._gain();
+  }
+
+  /** Короткий щелчок интерфейса — им же проверяем громкость в настройках. */
+  blip() {
+    this.tone({ freq: 880, to: 1180, type: 'triangle', dur: 0.07, gain: 0.12 });
+  }
+
+  setVolume(v) {
+    this.volume = Math.max(0, Math.min(1, Number(v) || 0));
+    if (this.master && !this.muted) this.master.gain.value = this._gain();
   }
 
   _makeNoise() {

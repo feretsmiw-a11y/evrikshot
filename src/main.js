@@ -6,6 +6,8 @@ import { sfx } from './audio.js';
 import { TouchControls } from './touch.js';
 import { buildFavicons, iconPNG } from './icons.js';
 import { registerServiceWorker, injectManifest, setupInstallPrompt, isIOS, isStandalone } from './pwa.js';
+import { settings } from './settings.js';
+import { MenuUI } from './menu.js';
 
 const canvas = document.getElementById('game');
 const renderer = new Renderer(canvas);
@@ -15,10 +17,14 @@ const ui = new UI(game);
 const touch = new TouchControls(input, canvas);
 game.touchMode = false;
 
+// Настройки применяем до первого матча: режим/сложность влияют на спавн.
+settings.apply(game, renderer);
+game.particles.scale = renderer.particleScale ?? 1;
+
 // ------------------------------------------------------------------ PWA
 buildFavicons();
 injectManifest(iconPNG);
-registerServiceWorker('1.9.0');
+registerServiceWorker('2.0.0');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -44,11 +50,11 @@ window.addEventListener('orientationchange', () => setTimeout(resize, 120));
 window.visualViewport?.addEventListener('resize', resize);
 resize();
 
-let showFps = false;
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'F3') {
+  // F4, потому что F1–F3 выбирают сложность в меню.
+  if (e.code === 'F4') {
     e.preventDefault();
-    showFps = !showFps;
+    settings.toggle('showFps');
   }
 });
 
@@ -70,9 +76,11 @@ if (touchBtn) {
     input.touchMode = on;
     document.body.classList.toggle('touch', on);
     ui.setTouchUI(on);
-    touchBtn.textContent = on ? '🎮' : '🖱';
+    touchBtn.textContent = on ? 'Сенсор' : 'Мышь';
+    touchBtn.classList.toggle('on', on);
   });
-  touchBtn.textContent = '🎮';
+  touchBtn.textContent = 'Сенсор';
+  touchBtn.classList.toggle('on', touch.enabled);
 }
 
 // Pointer plumbing for the on-screen controls.
@@ -107,12 +115,26 @@ function startGame() {
   sfx.init();
   if (touch.enabled) enterImmersive();
   input.releaseAllVirtual();
+  game.applyConfig(settings.gameConfig());
   game.begin();
   ui.showState('playing');
   input.clear();
 }
 
+const menu = new MenuUI({
+  game, renderer, sfx, touch,
+  onPlay: () => {},
+  onBack: () => ui.showState('menu'),
+});
+document.getElementById('menu').addEventListener('pointerdown', () => sfx.init(), { once: true });
+
 document.getElementById('play-btn').addEventListener('click', startGame);
+document.getElementById('result-menu-btn').addEventListener('click', () => {
+  ui.showState('menu');
+  game.reset();
+  ui.buildBestLabel();
+  menu.refresh();
+});
 document.getElementById('result-btn').addEventListener('click', () => {
   ui.showState('menu');
   game.reset();
@@ -142,10 +164,24 @@ document.getElementById('quit-btn').addEventListener('click', () => {
   ui.showState('menu');
 });
 document.getElementById('pause-btn').addEventListener('click', () => togglePause(true));
-document.getElementById('sound-btn').addEventListener('click', (e) => {
-  const muted = !sfx.muted;
+
+const pauseSettings = document.getElementById('pause-settings');
+const pausePanel = document.getElementById('pause');
+document.getElementById('pause-settings-btn').addEventListener('click', () => {
+  pauseSettings.classList.remove('hidden');
+  pausePanel.classList.add('hidden');
+  menu.refresh();
+});
+document.getElementById('pause-settings-done').addEventListener('click', () => {
+  pauseSettings.classList.add('hidden');
+  if (game.state === 'paused') pausePanel.classList.remove('hidden');
+  menu.apply();
+  menu.setTab('play');
+});
+document.getElementById('sound-btn').addEventListener('click', () => {
+  const muted = settings.toggle('muted');
   sfx.setMuted(muted);
-  e.currentTarget.textContent = muted ? '🔇' : '🔊';
+  document.getElementById('sound-btn').textContent = muted ? '🔇' : '🔊';
 });
 
 window.addEventListener('keydown', (e) => {
@@ -227,7 +263,7 @@ function frame(now) {
     ui._resultShown = false;
   }
 
-  if (showFps) {
+  if (settings.get('showFps')) {
     const ctx = renderer.ctx;
     ctx.setTransform(renderer.dpr, 0, 0, renderer.dpr, 0, 0);
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
