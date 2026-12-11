@@ -84,10 +84,17 @@ LANDMARKS = ["Радиовышка «Маяк»", "Завод «Гудрон»",
 HITZONE_MULT = dict(head=1.85, body=1.0, legs=0.78)
 
 MODES = {
-    "solo": dict(name="СОЛО", desc="30 бойцов · один выживший"),
-    "blitz": dict(name="БЛИЦ", desc="быстрый шторм · лута x2 · 20 бойцов"),
-    "build": dict(name="СТРОЙ-БАТЛ", desc="900 материалов · 24 бойца"),
+    "solo": dict(name="СОЛО", desc="30 бойцов · один выживший",
+                 icon="trophy", tag="классика"),
+    "blitz": dict(name="БЛИЦ", desc="быстрый шторм · лута x2 · 24 бойца",
+                  icon="bolt", tag="быстро"),
+    "build": dict(name="СТРОЙ-БАТЛ", desc="материалы x2 · 26 бойцов",
+                  icon="block", tag="стройка"),
+    "practice": dict(name="ТРЕНИРОВКА", desc="10 ботов · без шторма",
+                     icon="target", tag="разминка"),
 }
+DEFAULT_SETTINGS = dict(volume=0.7, muted=False, sensitivity=1.0, aim_assist=True,
+                       screen_shake=True, show_fps=False, quality="high")
 
 ZONE_NAMES = [
     "Жуткая Роща", "Пыльный Каньон", "Сладкие Поля", "Наклонные Башни",
@@ -897,13 +904,18 @@ class Game:
     # ---------------------------------------------------------------- профиль
     def load_best(self):
         self.best = 0
-        self.profile = dict(records={}, matches=0, wins=0, kills=0, mode="solo", difficulty="normal")
+        self.profile = dict(records={}, matches=0, wins=0, kills=0, mode="solo", difficulty="normal",
+                            settings=dict(DEFAULT_SETTINGS))
         try:
             with open(self.save_path(), "r", encoding="utf-8") as f:
                 data = json.load(f)
             self.best = int(data.get("best_kills", 0))
             self.profile.update({k: v for k, v in data.items()
-                                 if k in ("records", "matches", "wins", "kills", "mode", "difficulty")})
+                                 if k in ("records", "matches", "wins", "kills", "mode", "difficulty",
+                                          "settings")})
+            saved = data.get("settings")
+            if isinstance(saved, dict):
+                self.profile["settings"] = {**DEFAULT_SETTINGS, **saved}
             self.mode = self.profile.get("mode", "solo")
             self.difficulty = self.profile.get("difficulty", "normal")
         except Exception:
@@ -920,6 +932,15 @@ class Game:
                 json.dump(payload, f, ensure_ascii=False)
         except Exception:
             pass
+
+    # настройки живут в профиле рядом с рекордами: один save.json
+    def setting(self, key, default=None):
+        return self.profile.setdefault("settings", dict(DEFAULT_SETTINGS)).get(
+            key, DEFAULT_SETTINGS.get(key, default))
+
+    def set_setting(self, key, value):
+        self.profile.setdefault("settings", dict(DEFAULT_SETTINGS))[key] = value
+        self.save_best()
 
     def best_for_mode(self, mode=None):
         return int(self.profile.get("records", {}).get(mode or self.mode, 0))
@@ -952,6 +973,7 @@ class Game:
         # матч воспроизводим по сиду: ИИ использует общий ГПСЧ
         random.seed(self.world.seed)
         self.storm_scale = 1.0
+        self.practice = False
         self.loot_bonus = 1
         self.player_mats = 120
         if self.mode == "blitz":
@@ -959,6 +981,10 @@ class Game:
             self.loot_bonus = 2
         elif self.mode == "build":
             self.player_mats = 900
+        elif self.mode == "practice":
+            self.practice = True
+            self.storm_scale = 1e6           # шторм стоит на месте
+            self.loot_bonus = 2
         w = self.world
         zones = list(w.zones)
 
@@ -980,9 +1006,11 @@ class Game:
         self.player.mats = sum(self.player.stock.values())
         count = TOTAL_PLAYERS
         if self.mode == "blitz":
-            count = 20
-        elif self.mode == "build":
             count = 24
+        elif self.mode == "build":
+            count = 26
+        elif self.mode == "practice":
+            count = 10
         self.players = [self.player]
         for i in range(1, count):
             z = random.choice(zones)
@@ -1010,6 +1038,8 @@ class Game:
             self.push_feed("Строй-батл: материалов хватит на целую крепость", GOLD)
         elif self.mode == "blitz":
             self.push_feed("Блиц: шторм быстрее, лута вдвое больше", GOLD)
+        elif self.mode == "practice":
+            self.push_feed("Тренировка: 10 ботов, шторм не движется", GOLD)
 
     def push_feed(self, text, color=WHITE):
         self.feed.insert(0, [text, color, self.time])
@@ -1455,6 +1485,8 @@ class Game:
         self.hurt_flash = max(0.0, getattr(self, "hurt_flash", 0.0) - dt * 2.2)
         self.hit_marker = max(0.0, self.hit_marker - dt)
         self.shake = max(0.0, self.shake - dt * 26)
+        if not self.setting("screen_shake", True):
+            self.shake = 0.0
         self.level_up_t = max(0.0, self.level_up_t - dt)
         self.hitstop = max(0.0, self.hitstop - dt)
 
@@ -1530,7 +1562,14 @@ class Game:
         p.vx = damp(p.vx, dx * speed, accel, dt)
         p.vy = damp(p.vy, dy * speed, accel, dt)
         p.moving = length > 0
-        p.angle = angle_lerp(p.angle, inp["aim"], 22 * dt)
+        # чувствительность из настроек ускоряет/замедляет доворот прицела
+        sens = clamp(float(self.setting("sensitivity", 1.0) or 1.0), 0.2, 3.0)
+        arm = inp["aim"]
+        if self.setting("aim_assist", True) and self.aim_target is not None and not p.is_bot:
+            # помощь прицела: слегка подтягиваем угол к цели, но не «магнитим»
+            tgt = math.atan2(self.aim_target.y - p.y, self.aim_target.x - p.x)
+            arm = angle_lerp(arm, tgt, 0.22)
+        p.angle = angle_lerp(p.angle, arm, clamp(22 * sens, 1.0, 60.0) * dt)
         # кого держим на мушке: ближайший живой в узком конусе и в зоне видимости
         self.aim_target = None
         best_d = 900.0
@@ -3196,6 +3235,7 @@ class View:
         self._atmos.blit(self._vignette2, (0, 0))
         self._dust = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._hurt = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self.quality = "high"      # low / medium / high — задаётся в меню настроек
         self.flash_sprites = []
         self.flash_bolts = []
         self._splat_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
@@ -3470,10 +3510,13 @@ class View:
         self.draw_casings(game, cam)
         self.draw_particles(game, cam)
         self.draw_texts(game, cam)
-        self.draw_lighting(game, cam)
-        self.draw_canopy(game, cam)
-        self.draw_post(game)
-        self.draw_bloom(game)
+        quality = getattr(self, "quality", "high")
+        if quality != "low":
+            self.draw_lighting(game, cam)
+            self.draw_canopy(game, cam)
+        if quality == "high":
+            self.draw_post(game)
+            self.draw_bloom(game)
         self.draw_foreground(game, cam)
         self.draw_vignette()
         self.draw_hud(game, mouse_screen)
@@ -4567,7 +4610,10 @@ class View:
                              2 if b.big else 1)
 
     def draw_particles(self, game, cam):
-        for p in game.particles:
+        parts = game.particles
+        if getattr(self, "quality", "high") == "low":
+            parts = parts[::2]          # слабые машины: половина частиц
+        for p in parts:
             sx, sy = cam.to_screen(p.x, p.y)
             if not (-20 < sx < WIDTH + 20 and -20 < sy < HEIGHT + 20):
                 continue
@@ -5173,33 +5219,106 @@ class View:
 _MENU_CACHE = {}
 
 
-MENU_MODE_KEYS = ("solo", "blitz", "build")
+MENU_MODE_KEYS = ("solo", "blitz", "build", "practice")
 MENU_DIFF_KEYS = ("easy", "normal", "hard")
 
 
 def menu_layout():
-    """Прямоугольники кликабельных элементов меню: режимы, сложность, кнопка Играть.
+    """Геометрия меню 2.0: шапка, вкладки, сетка режимов 2×2, сложность, кнопка Играть.
 
-    Композиция: слева заголовок и подсказки, справа — колонка выбора
-    (три карточки режима, три кнопки сложности, крупная золотая кнопка).
+    Всё считается от WIDTH/HEIGHT, поэтому меню остаётся на месте при любом
+    размере окна и в полноэкранном режиме (pygame.SCALED масштабирует кадр).
     """
-    mw, mgap, mh = 372, 14, 66
-    mx0 = 700
+    left, right = 60, WIDTH - 60
+    tab_w, tab_h = 138, 40
+    tabs = {
+        "play": pygame.Rect(right - tab_w * 2 - 10, 30, tab_w, tab_h),
+        "settings": pygame.Rect(right - tab_w, 30, tab_w, tab_h),
+    }
+    top = 184
+    col_w, col_h, gap = 320, 92, 14
     modes = {}
     for i, key in enumerate(MENU_MODE_KEYS):
-        modes[key] = pygame.Rect(mx0, 176 + i * (mh + mgap), mw, mh)
-    dw, gap2 = 118, 12
-    dy = 176 + 3 * (mh + mgap) + 26
+        col, row = i % 2, i // 2
+        modes[key] = pygame.Rect(left + col * (col_w + 20), top + row * (col_h + gap), col_w, col_h)
+    diff_x = 760
+    diff_w = right - diff_x
     diffs = {}
     for i, key in enumerate(MENU_DIFF_KEYS):
-        diffs[key] = pygame.Rect(mx0 + i * (dw + gap2), dy, dw, 40)
-    play = pygame.Rect(mx0, dy + 62, mw, 70)
-    return dict(modes=modes, diffs=diffs, play=play)
+        diffs[key] = pygame.Rect(diff_x, top + 24 + i * 78, diff_w, 66)
+    play = pygame.Rect(diff_x, top + 24 + 3 * 78 + 8, diff_w, 96)
+    tips = pygame.Rect(left, top + 2 * (col_h + gap) + 10, col_w * 2 + 20, 150)
+    done = pygame.Rect(right - 190, HEIGHT - 96, 190, 54)
+    return dict(tabs=tabs, modes=modes, diffs=diffs, play=play, tips=tips, done=done,
+                settings=pygame.Rect(left, top - 10, WIDTH - left * 2, HEIGHT - top - 90))
 
 
-def menu_hit(x, y):
-    """Что нажали в меню: ("mode", ключ), ("diff", ключ), ("play", None) или None."""
+# --- настройки: строки и переключатели ---------------------------------------
+SETTINGS_LAUNCHER_OWNED = {}
+
+DIFF_META = {
+    "easy": dict(label="ЛЁГКАЯ", desc="боты мажут, урона меньше", col=(110, 214, 140)),
+    "normal": dict(label="ОБЫЧНАЯ", desc="честный баланс", col=(255, 209, 102)),
+    "hard": dict(label="СЛОЖНАЯ", desc="меткие боты, быстрый шторм", col=(255, 120, 118)),
+}
+QUALITY_TIERS = (("low", "НИЗКОЕ", 0.35), ("medium", "СРЕДНЕЕ", 0.7), ("high", "ВЫСОКОЕ", 1.0))
+
+
+def settings_rows():
+    """Интерактивные элементы вкладки «Настройки»: (id, rect, вид).
+
+    Координаты — единственный источник истины: и отрисовка (_draw_menu_settings),
+    и попадание мышью, и перетаскивание ползунков берут прямоугольники отсюда.
+    """
+    area = menu_layout()["settings"]
+    x0, y0 = area.x + 24, area.y + 20
+    return [
+        ("volume", pygame.Rect(x0 + 150, y0 + 34, 240, 18), "slider"),
+        ("muted", pygame.Rect(x0 + 150, y0 + 74, 64, 30), "switch"),
+        ("show_fps", pygame.Rect(x0 + 150, y0 + 118, 64, 30), "switch"),
+        ("sensitivity", pygame.Rect(x0 + 520 + 180, y0 + 34, 200, 18), "slider"),
+        ("aim_assist", pygame.Rect(x0 + 520 + 180, y0 + 74, 64, 30), "switch"),
+        ("screen_shake", pygame.Rect(x0 + 520 + 180, y0 + 118, 64, 30), "switch"),
+        ("quality:low", pygame.Rect(x0 + 110, y0 + 172, 88, 34), "seg"),
+        ("quality:medium", pygame.Rect(x0 + 110 + 96, y0 + 172, 88, 34), "seg"),
+        ("quality:high", pygame.Rect(x0 + 110 + 192, y0 + 172, 88, 34), "seg"),
+        ("reset", pygame.Rect(x0, y0 + 318, 224, 36), "button"),
+        ("done", pygame.Rect(area.right - 214, area.bottom - 58, 190, 40), "button"),
+    ]
+
+
+def settings_hit(x, y):
+    for ident, rect, _kind in settings_rows():
+        if rect.collidepoint(x, y):
+            return ident
+    return None
+
+
+def _slider_value(name, mouse_x):
+    """Позиция ползунка 0..1 по координате мыши (та же геометрия, что в отрисовке)."""
+    for ident, rect, _kind in settings_rows():
+        if ident == name:
+            return clamp((mouse_x - rect.x) / max(1, rect.width), 0.0, 1.0)
+    return 0.0
+
+
+def menu_hit(x, y, tab="play"):
+    """Что нажали в меню: ("tab", имя), ("mode", ключ), ("diff", ключ), ("play", None)...
+
+    Вкладка настроек отдаёт свой набор: см. settings_hit().
+    """
     rects = menu_layout()
+    for name, rect in rects["tabs"].items():
+        if rect.collidepoint(x, y):
+            return ("tab", name)
+    if tab != "play":
+        if rects["done"].collidepoint(x, y):
+            return ("tab", "play")
+        hit = settings_hit(x, y)
+        if hit:
+            kind, _, key = hit.partition(":")
+            return (kind, key or None)
+        return None
     for key, rect in rects["modes"].items():
         if rect.collidepoint(x, y):
             return ("mode", key)
@@ -5551,12 +5670,52 @@ def _menu_backdrop():
     return far
 
 
-def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
-    """Меню: ночной лес с месяцем, бойцы на горизонте, карточки режимов и золотая кнопка."""
-    far = _menu_backdrop()
-    screen.blit(far, (0, 0))
+def _panel(surf, rect, fill=(16, 24, 38), alpha=210, stroke=None, radius=14, width=2):
+    """Полупрозрачная панель со скруглением — базовый элемент нового меню."""
+    panel = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+    pygame.draw.rect(panel, (*fill, alpha), panel.get_rect(), border_radius=radius)
+    if stroke:
+        pygame.draw.rect(panel, (*stroke[:3], stroke[3] if len(stroke) > 3 else 160),
+                         panel.get_rect(), width, border_radius=radius)
+    surf.blit(panel, rect.topleft)
 
-    # бегущие бойцы на переднем плане — живой параллакс
+
+def _switch(surf, rect, on, label_on="ВКЛ", label_off="ВЫКЛ", font=None):
+    """Тумблер как в веб-версии: золотой, с ползунком и подписью."""
+    col = GOLD if on else (96, 112, 132)
+    pygame.draw.rect(surf, (18, 26, 38) if not on else (60, 46, 16), rect, border_radius=rect.height // 2)
+    pygame.draw.rect(surf, col, rect, 2, border_radius=rect.height // 2)
+    knob_w = 30
+    kx = rect.right - knob_w - 4 if on else rect.left + 4
+    pygame.draw.rect(surf, col, (kx, rect.y + 4, knob_w, rect.height - 8), border_radius=(rect.height - 8) // 2)
+    if font is not None:
+        txt = label_on if on else label_off
+        srf = font.render(txt, True, (18, 14, 6) if on else (12, 18, 26))
+        surf.blit(srf, (kx + knob_w / 2 - srf.get_width() / 2, rect.centery - srf.get_height() / 2))
+
+
+def _slider(surf, rect, value, font=None, label=None):
+    """Ползунок 0..1 в стиле веб-версии, с подписью процента справа."""
+    pygame.draw.rect(surf, (24, 32, 46), (rect.x, rect.centery - 4, rect.width, 8), border_radius=4)
+    fill_w = max(6, rect.width * clamp(value, 0, 1))
+    pygame.draw.rect(surf, GOLD, (rect.x, rect.centery - 4, fill_w, 8), border_radius=4)
+    kx = rect.x + fill_w
+    pygame.draw.circle(surf, WHITE, (int(kx), rect.centery), 9)
+    pygame.draw.circle(surf, (240, 169, 46), (int(kx), rect.centery), 9, 2)
+    if font is not None and label:
+        txt = font.small.render(label, True, GOLD)
+        surf.blit(txt, (rect.right + 14, rect.centery - txt.get_height() / 2))
+
+
+def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo", settings=None, tab="play"):
+    """Меню 2.0: ночной лес, вкладки «Играть / Настройки», карточки и золотая кнопка.
+
+    Композиция повторяет веб-версию: заголовок слева сверху, вкладки справа,
+    сетка режимов 2×2, сложность и кнопка «Играть» в правой колонке.
+    """
+    screen.blit(_menu_backdrop(), (0, 0))
+
+    # бегущие бойцы на горизонте — живой параллакс
     for i in range(4):
         x = (t * (34 + i * 12) + i * 420) % (WIDTH + 320) - 160
         y = HEIGHT - 70 - (i % 2) * 8
@@ -5569,113 +5728,263 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
         pygame.draw.circle(screen, (12, 22, 34), (int(x), int(y)), r)
         pygame.draw.circle(screen, (20, 34, 50), (int(x - r * 0.3), int(y - r * 0.35)), int(r * 0.45))
         pygame.draw.line(screen, (12, 22, 34), (x + r * 0.7, y - r * 0.05), (x + r * 2.0, y - r * 0.45), 4)
-    # летящие искры для «эпичности»
     rnd = random.Random(7)
     for i in range(26):
         sx = (rnd.randrange(WIDTH) + t * (12 + i % 7)) % WIDTH
         sy = (rnd.randrange(HEIGHT) - t * (18 + i % 11)) % HEIGHT
-        a = 70 + int(60 * math.sin(t * 2 + i))
         pygame.draw.circle(screen, (255, 226, 170), (int(sx), int(sy)), 1 + (i % 2))
 
-    # заголовок
+    rects = menu_layout()
+
+    # ------------------------------------------------------------------ шапка
     title = fonts.big.render("ЭВРИКШОТ", True, (255, 246, 220))
-    tx = 92
-    ty = 54
     glow = fonts.big.render("ЭВРИКШОТ", True, (255, 188, 92))
-    for off in ((5, 5), (-5, 5), (5, -5), (-5, -5)):
+    tx, ty = 56, 22
+    for off in ((4, 4), (-4, 4), (4, -4), (-4, -4)):
         sh = glow.copy()
-        sh.set_alpha(80)
+        sh.set_alpha(70)
         screen.blit(sh, (tx + off[0], ty + off[1]))
     screen.blit(title, (tx, ty))
-    line = pygame.Surface((286, 3), pygame.SRCALPHA)
-    for x in range(286):
-        a = int(230 * (1 - x / 286))
-        pygame.draw.line(line, (255, 209, 102, a), (x, 0), (x, 3))
-    screen.blit(line, (tx + 4, ty + 74))
-    sub = fonts.mid.render("2D battle royale · шторм · стройка", True, (196, 210, 228))
-    screen.blit(sub, (tx + 4, ty + 86))
+    sub = fonts.small.render("2D battle royale · шторм · стройка", True, (176, 192, 212))
+    screen.blit(sub, (tx + 4, ty + 64))
     if best:
-        b = fonts.small.render(f"лучший результат: {best} убийств", True, (255, 209, 102))
-        screen.blit(b, (tx + 4, ty + 116))
+        b = fonts.tiny.render(f"лучший результат: {best} убийств", True, GOLD)
+        screen.blit(b, (tx + 4, ty + 88))
 
-    rects = menu_layout()
-    cols = {"solo": (255, 209, 102), "blitz": (255, 142, 96), "build": (120, 210, 255)}
-    # карточки режимов — крупные плитки с иконкой, названием и описанием
+    # вкладки
+    for name, label_text in (("play", "ИГРАТЬ"), ("settings", "НАСТРОЙКИ")):
+        r = rects["tabs"][name]
+        active = tab == name
+        _panel(screen, r, (255, 226, 166) if active else (16, 24, 38),
+               alpha=255 if active else 190,
+               stroke=GOLD if active else (86, 102, 122), radius=12, width=2)
+        txt = fonts.small.render(label_text, True, (36, 26, 3) if active else (150, 166, 184))
+        screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
+
+    if tab == "play":
+        _draw_menu_play(screen, fonts, rects, difficulty, mode, t)
+    else:
+        _draw_menu_settings(screen, fonts, rects, settings or {})
+
+    hint = fonts.tiny.render("Tab — вкладка · Esc — выход · F11 — полный экран", True, (140, 156, 176))
+    screen.blit(hint, (WIDTH - 60 - hint.get_width(), HEIGHT - 24))
+
+
+MODE_COLORS = {"solo": (255, 209, 102), "blitz": (255, 142, 96), "build": (120, 210, 255),
+               "practice": (168, 214, 255)}
+
+
+def _mode_icon(screen, key, cx, cy, col, active):
+    """Иконки режимов: кубок, молния, блок, мишень."""
+    col = col if active else (120, 136, 154)
+    pygame.draw.circle(screen, (24, 34, 48), (cx, cy), 22)
+    pygame.draw.circle(screen, col, (cx, cy), 17, 2)
+    if key == "solo":
+        pygame.draw.rect(screen, col, (cx - 7, cy - 9, 14, 10), border_radius=3)
+        pygame.draw.line(screen, col, (cx, cy + 1), (cx, cy + 6), 2)
+        pygame.draw.line(screen, col, (cx - 6, cy + 8), (cx + 6, cy + 8), 2)
+    elif key == "blitz":
+        pygame.draw.polygon(screen, col, [(cx + 3, cy - 11), (cx - 6, cy + 2), (cx - 1, cy + 2),
+                                          (cx - 3, cy + 11), (cx + 7, cy - 3), (cx + 2, cy - 3)])
+    elif key == "build":
+        pygame.draw.rect(screen, col, (cx - 9, cy - 5, 18, 12), 2, border_radius=2)
+        pygame.draw.line(screen, col, (cx - 9, cy - 5), (cx - 3, cy - 11), 2)
+        pygame.draw.line(screen, col, (cx + 9, cy - 5), (cx + 3, cy - 11), 2)
+        pygame.draw.line(screen, col, (cx - 3, cy - 11), (cx + 3, cy - 11), 2)
+    else:
+        pygame.draw.circle(screen, col, (cx, cy), 11, 2)
+        pygame.draw.circle(screen, col, (cx, cy), 5, 2)
+        pygame.draw.circle(screen, col, (cx, cy), 2)
+
+
+def _draw_menu_play(screen, fonts, rects, difficulty, mode, t):
+    """Сетка режимов 2×2 слева, сложность и кнопка «Играть» справа."""
+    first = rects["modes"]["solo"]
+    head = fonts.small.render("РЕЖИМ", True, GOLD)
+    screen.blit(head, (first.x, first.y - 30))
+    keyhint = fonts.tiny.render("1 – 4", True, (140, 156, 176))
+    screen.blit(keyhint, (first.x + head.get_width() + 14, first.y - 28))
+
     for key, meta in MODES.items():
         r = rects["modes"][key]
-        col = cols[key]
+        col = MODE_COLORS[key]
         active = mode == key
-        card = pygame.Surface((r.width, r.height), pygame.SRCALPHA)
-        pygame.draw.rect(card, (*col, 60) if active else (14, 22, 32, 200), card.get_rect(), border_radius=14)
-        pygame.draw.rect(card, (*col, 245) if active else (86, 102, 122, 120), card.get_rect(),
-                         3 if active else 2, border_radius=14)
-        # иконка-эмблема слева
-        cx_, cy_ = 34, r.height // 2
-        pygame.draw.circle(card, (*col, 70 if active else 40), (cx_, cy_), 20)
-        pygame.draw.circle(card, col if active else (120, 136, 154), (cx_, cy_), 15, 2)
-        pygame.draw.circle(card, col if active else (120, 136, 154), (cx_, cy_), 6)
-        name = fonts.mid.render(meta["name"], True, col if active else (206, 218, 234))
-        card.blit(name, (62, 12))
+        _panel(screen, r, (18, 27, 40), alpha=240 if active else 200,
+               stroke=col if active else (86, 102, 122), radius=16, width=3 if active else 2)
+        _mode_icon(screen, key, r.x + 40, r.centery, col, active)
+        nametxt = fonts.mid.render(meta["name"], True, col if active else (206, 218, 234))
+        screen.blit(nametxt, (r.x + 74, r.y + 20))
         desc = fonts.tiny.render(meta["desc"], True, (206, 218, 232) if active else (132, 148, 166))
-        card.blit(desc, (62, 40))
+        screen.blit(desc, (r.x + 74, r.y + 48))
+        tag = fonts.tiny.render(meta["tag"], True, col if active else (96, 112, 130))
+        tag_s = tag.get_width() + 16
+        tag_r = pygame.Rect(r.right - tag_s - 12, r.y + 12, tag_s, 20)
+        pygame.draw.rect(screen, (10, 16, 26), tag_r, border_radius=10)
+        pygame.draw.rect(screen, col if active else (70, 84, 102), tag_r, 1, border_radius=10)
+        screen.blit(tag, (tag_r.centerx - tag.get_width() / 2, tag_r.centery - tag.get_height() / 2))
         if active:
-            pygame.draw.circle(card, col, (r.width - 18, 16), 5)
-        screen.blit(card, r.topleft)
-    mhint = fonts.tiny.render("режим: клик мышью или Q / W / E", True, (150, 166, 184))
-    screen.blit(mhint, (rects["modes"]["solo"].x, rects["modes"]["solo"].y - 22))
+            pygame.draw.circle(screen, col, (r.right - 14, r.bottom - 14), 6)
 
-    # сложность — три кнопки-таблетки
-    labels = {"easy": "ЛЕГКО", "normal": "НОРМА", "hard": "СЛОЖНО"}
+    # подсказки под сеткой режимов
+    tips = rects["tips"]
+    _panel(screen, tips, (12, 19, 30), alpha=170, stroke=(64, 80, 100), radius=14, width=1)
+    lines = (
+        ("WASD", "движение"),
+        ("ЛКМ / ПКМ", "стрельба / постройка"),
+        ("B", "режим стройки"),
+        ("1 – 3", "кирка · оружие · второе"),
+        ("G / H", "аптечка · щит"),
+        ("Shift", "бег"),
+    )
+    for i, (k, what) in enumerate(lines):
+        cx = tips.x + 18 + (i % 2) * (tips.width // 2)
+        cy = tips.y + 16 + (i // 2) * 32
+        kt = fonts.tiny.render(k, True, GOLD)
+        screen.blit(kt, (cx, cy))
+        screen.blit(fonts.tiny.render(what, True, (170, 186, 204)), (cx + 92, cy))
+
+    # ------------------------------------------------------------- сложность
+    dhead = fonts.small.render("СЛОЖНОСТЬ", True, GOLD)
+    dx = rects["diffs"]["easy"].x
+    screen.blit(dhead, (dx, rects["diffs"]["easy"].y - 30))
+    kh = fonts.tiny.render("F1 / F2 / F3", True, (140, 156, 176))
+    screen.blit(kh, (dx + dhead.get_width() + 14, rects["diffs"]["easy"].y - 28))
     for key in MENU_DIFF_KEYS:
         r = rects["diffs"][key]
+        meta = DIFF_META[key]
         active = difficulty == key
-        col = GREEN if key == "easy" else (255, 209, 102) if key == "normal" else (255, 107, 107)
-        panel = pygame.Surface((r.width, r.height), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (*col, 78) if active else (12, 20, 30, 190), panel.get_rect(), border_radius=11)
-        pygame.draw.rect(panel, (*col, 240) if active else (86, 102, 122, 110), panel.get_rect(),
-                         2, border_radius=11)
-        screen.blit(panel, r.topleft)
-        t2 = fonts.small.render(labels[key], True, (10, 18, 26) if active else (186, 200, 216))
-        screen.blit(t2, (r.centerx - t2.get_width() / 2, r.centery - t2.get_height() / 2))
-    dhint = fonts.tiny.render("сложность: клик или 1 / 2 / 3", True, (150, 166, 184))
-    screen.blit(dhint, (rects["diffs"]["easy"].x, rects["diffs"]["easy"].y - 20))
+        col = meta["col"]
+        _panel(screen, r, (18, 27, 40), alpha=240 if active else 200,
+               stroke=col if active else (86, 102, 122), radius=14, width=3 if active else 2)
+        label = fonts.mid.render(meta["label"], True, col if active else (200, 212, 228))
+        desc = fonts.tiny.render(meta["desc"], True, (160, 176, 194))
+        screen.blit(label, (r.x + 18, r.y + 12))
+        screen.blit(desc, (r.x + 18, r.y + 40))
+        if active:
+            pygame.draw.circle(screen, col, (r.right - 20, r.centery), 7)
 
-    # управление — три колонки мелким шрифтом
-    columns = [
-        [("WASD", "движение"), ("Shift", "бег"), ("Пробел", "рывок"), ("ЛКМ", "огонь / ставить")],
-        [("2 / 3", "слоты оружия"), ("G / H", "аптечка / щит"), ("Q / E / C / Z", "стена · пол · рампа"),
-         ("X", "материал постройки")],
-        [("B", "режим стройки"), ("F", "лут / сундук"), ("R", "перезарядка"), ("Esc", "пауза · F11")],
-    ]
-    for col_i, rows in enumerate(columns):
-        x = 92 + col_i * 196
-        y = HEIGHT - 196
-        for key, desc in rows:
-            ks = fonts.small.render(key, True, (255, 209, 102))
-            ds = fonts.tiny.render(desc, True, (196, 208, 224))
-            screen.blit(ks, (x, y))
-            screen.blit(ds, (x, y + 16))
-            y += 38
+    _draw_play_button(screen, fonts, rects["play"], mode, difficulty, t)
 
-    # золотая кнопка «играть»
+
+def _draw_play_button(screen, fonts, play, mode, difficulty, t):
+    """Золотая кнопка старта с мягким свечением и подписью выбранного набора."""
     pulse = 0.5 + 0.5 * math.sin(t * 3.2)
-    play = rects["play"]
     glow_s = pygame.Surface((play.width + 60, play.height + 50), pygame.SRCALPHA)
     for i in range(12):
         a = int((26 + 26 * pulse) * (1 - i / 12))
         pygame.draw.rect(glow_s, (255, 209, 102, a), glow_s.get_rect().inflate(-i * 4, -i * 4),
-                         border_radius=24)
+                         border_radius=26)
     screen.blit(glow_s, (play.centerx - glow_s.get_width() / 2, play.centery - glow_s.get_height() / 2))
     btn = pygame.Surface((play.width, play.height), pygame.SRCALPHA)
-    pygame.draw.rect(btn, (255, 209, 102), btn.get_rect(), border_radius=18)
-    pygame.draw.rect(btn, (255, 232, 176), (0, 0, play.width, play.height * 0.5),
-                     border_top_left_radius=18, border_top_right_radius=18)
-    pygame.draw.rect(btn, (188, 132, 44), btn.get_rect(), 3, border_radius=18)
+    pygame.draw.rect(btn, (255, 209, 102), btn.get_rect(), border_radius=20)
+    pygame.draw.rect(btn, (255, 234, 180), (0, 0, play.width, play.height * 0.52),
+                     border_top_left_radius=20, border_top_right_radius=20)
+    pygame.draw.rect(btn, (188, 132, 44), btn.get_rect(), 3, border_radius=20)
     screen.blit(btn, play.topleft)
-    cta = fonts.title.render("ENTER — ИГРАТЬ", True, (44, 30, 4))
-    screen.blit(cta, (play.centerx - cta.get_width() / 2, play.centery - cta.get_height() / 2))
-    hint = fonts.tiny.render("F11 — полный экран · Esc — выход", True, (168, 182, 200))
-    screen.blit(hint, (play.centerx - hint.get_width() / 2, play.bottom + 10))
+    cta = fonts.title.render("ИГРАТЬ", True, (44, 30, 4))
+    screen.blit(cta, (play.x + 26, play.y + 22))
+    mode_name = MODES.get(mode, MODES["solo"])["name"]
+    diff_name = DIFF_META.get(difficulty, DIFF_META["normal"])["label"]
+    tag = fonts.tiny.render(f"{mode_name} · {diff_name}", True, (92, 66, 16))
+    screen.blit(tag, (play.x + 28, play.y + 66))
+    ent = fonts.small.render("ENTER", True, (60, 42, 8))
+    eb = pygame.Rect(play.right - 104, play.y + 26, 78, 30)
+    pygame.draw.rect(screen, (60, 42, 8), eb, 2, border_radius=8)
+    screen.blit(ent, (eb.centerx - ent.get_width() / 2, eb.centery - ent.get_height() / 2))
+
+
+def _draw_menu_settings(screen, fonts, rects, settings):
+    """Вкладка настроек: звук, управление, графика — как в веб-версии."""
+    area = rects["settings"]
+    _panel(screen, area, (14, 21, 33), alpha=205, stroke=(70, 88, 110), radius=20, width=2)
+    x0, y0 = area.x + 24, area.y + 20
+
+    def section(title, x, y):
+        srf = fonts.small.render(title, True, GOLD)
+        screen.blit(srf, (x, y))
+
+    def label(text, x, y):
+        srf = fonts.small.render(text, True, (216, 226, 240))
+        screen.blit(srf, (x, y))
+
+    def note(text, x, y):
+        srf = fonts.tiny.render(text, True, (140, 156, 176))
+        screen.blit(srf, (x, y))
+
+    vol = clamp(settings.get("volume", 0.7), 0, 1)
+    muted = bool(settings.get("muted", False))
+    sens = clamp(settings.get("sensitivity", 1.0), 0.2, 3.0)
+
+    # ---- звук -------------------------------------------------------------
+    section("ЗВУК", x0, y0)
+    label("Громкость", x0, y0 + 30)
+    _slider(screen, pygame.Rect(x0 + 150, y0 + 34, 240, 18), vol, fonts, f"{int(vol * 100)}%")
+    _switch(screen, pygame.Rect(x0 + 150, y0 + 74, 64, 30), not muted, "ЗВУК", "ТИХО", fonts.tiny)
+    label("Без звука" if not muted else "Звук включён", x0 + 226, y0 + 80)
+    _switch(screen, pygame.Rect(x0 + 150, y0 + 118, 64, 30), bool(settings.get("show_fps", False)),
+            font=fonts.tiny)
+    label("Показывать fps", x0 + 226, y0 + 124)
+
+    # ---- управление -------------------------------------------------------
+    section("УПРАВЛЕНИЕ", x0 + 520, y0)
+    label("Чувствительность", x0 + 520, y0 + 30)
+    _slider(screen, pygame.Rect(x0 + 520 + 180, y0 + 34, 200, 18), (sens - 0.2) / 2.8,
+            fonts, f"{int(sens * 100)}%")
+    _switch(screen, pygame.Rect(x0 + 520 + 180, y0 + 74, 64, 30),
+            bool(settings.get("aim_assist", True)), font=fonts.tiny)
+    label("Помощь прицела", x0 + 520 + 258, y0 + 80)
+    _switch(screen, pygame.Rect(x0 + 520 + 180, y0 + 118, 64, 30),
+            bool(settings.get("screen_shake", True)), font=fonts.tiny)
+    label("Тряска камеры", x0 + 520 + 258, y0 + 124)
+
+    # ---- графика ----------------------------------------------------------
+    section("ГРАФИКА", x0, y0 + 156)
+    cur = settings.get("quality", "high")
+    for i, (key, lbl, _f) in enumerate(QUALITY_TIERS):
+        r = pygame.Rect(x0 + 110 + i * 96, y0 + 172, 88, 34)
+        active = cur == key
+        _panel(screen, r, (255, 226, 166) if active else (22, 30, 44), alpha=255 if active else 210,
+               stroke=GOLD if active else (86, 102, 122), radius=10, width=2)
+        txt = fonts.tiny.render(lbl, True, (36, 26, 3) if active else (190, 204, 222))
+        screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
+    note("Низкое — для слабых машин: меньше частиц и эффектов, стабильный fps", x0, y0 + 216)
+
+    # ---- матч и статистика ------------------------------------------------
+    section("МАТЧ", x0, y0 + 248)
+    game = settings.get("game")
+    if game is not None:
+        info = (f"{MODES.get(game.mode, MODES['solo'])['name']} · "
+                f"{DIFF_META.get(game.difficulty, DIFF_META['normal'])['label']}")
+        label("Сейчас: " + info, x0, y0 + 276)
+        prof = game.profile
+        stat = (f"матчей {prof.get('matches', 0)} · побед {prof.get('wins', 0)} · "
+                f"убийств {prof.get('kills', 0)} · рекорд {game.best_for_mode()}")
+        note(stat, x0, y0 + 300)
+    reset = next(rect for ident, rect, _k in settings_rows() if ident == "reset")
+    _panel(screen, reset, (26, 34, 48), alpha=235, stroke=(196, 96, 92), radius=10, width=2)
+    lbl = fonts.tiny.render("СБРОСИТЬ СТАТИСТИКУ", True, (240, 150, 146))
+    screen.blit(lbl, (reset.centerx - lbl.get_width() / 2, reset.centery - lbl.get_height() / 2))
+    if settings.get("flash"):
+        fl = fonts.tiny.render(settings["flash"], True, (130, 220, 150))
+        screen.blit(fl, (reset.right + 14, reset.centery - fl.get_height() / 2))
+
+    # ---- клавиши в бою ----------------------------------------------------
+    section("КЛАВИШИ В БОЮ", x0 + 520, y0 + 248)
+    keys = (("Esc", "пауза"), ("F11", "полный экран"), ("Tab", "вкладка меню"),
+            ("Backspace", "выйти в меню"), ("[ ]", "громкость"))
+    for i, (k, what) in enumerate(keys):
+        ky = y0 + 276 + i * 20
+        note(k, x0 + 520, ky)
+        note(what, x0 + 620, ky)
+
+    note("Режим и сложность — на вкладке «Играть» (1–4 и F1–F3)", area.x + 24,
+         area.bottom - 30)
+
+    # кнопка «Назад к игре»
+    done = next(rect for ident, rect, _k in settings_rows() if ident == "done")
+    _panel(screen, done, (255, 226, 166), alpha=255, stroke=GOLD, radius=12, width=2)
+    txt = fonts.small.render("НАЗАД К ИГРЕ", True, (36, 26, 3))
+    screen.blit(txt, (done.centerx - txt.get_width() / 2, done.centery - txt.get_height() / 2))
 
 
 def draw_result(screen, fonts, game):
@@ -5816,7 +6125,8 @@ def draw_pause(screen, fonts, game=None, volume=0.7):
 
     # громкость
     bar_x, bar_y, bar_w = WIDTH / 2 - 120, 318, 240
-    lbl = fonts.small.render("ЗВУК", True, GOLD)
+    muted = bool(game.setting("muted")) if game is not None and hasattr(game, "setting") else False
+    lbl = fonts.small.render("ЗВУК" if not muted else "ТИХО", True, GOLD if not muted else (240, 150, 146))
     screen.blit(lbl, (bar_x - 70, bar_y - 6))
     pygame.draw.rect(screen, (22, 30, 44), (bar_x, bar_y, bar_w, 12), border_radius=6)
     pygame.draw.rect(screen, (150, 220, 255), (bar_x, bar_y, bar_w * clamp(volume, 0, 1), 12), border_radius=6)
@@ -5825,7 +6135,8 @@ def draw_pause(screen, fonts, game=None, volume=0.7):
     vhint = fonts.tiny.render("[ и ] — тише / громче", True, MUTED)
     screen.blit(vhint, (bar_x + bar_w + 16, bar_y - 2))
 
-    rows = [("Esc", "продолжить"), ("Backspace", "выйти в меню"), ("F11", "полный экран")]
+    rows = [("Esc", "продолжить"), ("Backspace", "выйти в меню"), ("F11", "полный экран"),
+            ("M", "без звука")]
     y = 372
     for key, desc in rows:
         ks = fonts.small.render(key, True, GOLD)
@@ -5884,8 +6195,13 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     inp = Input()
     clock = pygame.time.Clock()
     fps = 60.0
-    show_fps = False
-    volume = float(game.profile.get("volume", 0.7) or 0.7)
+    menu_tab = "play"          # вкладка меню: play / settings
+    menu_drag = None           # какой ползунок в настройках тянем мышью
+    menu_flash, menu_flash_t = "", 0.0   # короткое подтверждение в настройках
+    show_fps = bool(game.setting("show_fps", False))
+    quality = game.setting("quality", "high")
+    view.quality = quality
+    volume = float(game.setting("volume", 0.7) or 0.7)
     if _sfx:
         _sfx.set_volume(volume)
     frames = 0
@@ -5938,15 +6254,20 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 if event.key == pygame.K_ESCAPE:
                     if game.state == "playing":
                         game.paused = not game.paused
+                    elif game.state == "menu" and menu_tab != "play":
+                        menu_tab = "play"          # Esc из настроек — назад к режимам
                     else:
                         running = False
-                elif event.key in (pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET):
+                elif event.key in (pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET) and game.state != "menu":
                     volume = clamp(volume + (0.1 if event.key == pygame.K_RIGHTBRACKET else -0.1), 0.0, 1.0)
+                    game.set_setting("volume", round(volume, 2))
+                    game.set_setting("muted", volume <= 0.001)
                     if _sfx:
-                        _sfx.set_volume(volume)
+                        _sfx.set_volume(0.0 if game.setting("muted") else volume)
                 elif event.key == pygame.K_BACKSPACE and (game.paused or game.state in ("won", "dead")):
                     game.paused = False
                     game.state = "menu"
+                    menu_tab = "play"
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                     if game.state in ("menu", "won", "dead"):
                         game.reset()
@@ -5955,39 +6276,101 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         cam.x, cam.y = game.player.x, game.player.y
                         if _sfx:
                             _sfx.start_ambient()
-                elif event.key == pygame.K_F3:
+                elif event.key == pygame.K_F3 and game.state != "menu":
                     show_fps = not show_fps
+                    game.set_setting("show_fps", show_fps)
+                elif game.state == "menu" and event.key == pygame.K_TAB:
+                    menu_tab = "settings" if menu_tab == "play" else "play"
+                    if _sfx:
+                        _sfx.play("switch_gun")
+                    continue
                 elif game.state == "menu":
-                    if event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
-                        game.difficulty = MENU_DIFF_KEYS[event.key - pygame.K_1]
+                    if menu_tab == "play" and event.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4):
+                        game.mode = MENU_MODE_KEYS[event.key - pygame.K_1]
                         game.save_best()
-                    elif event.key in (pygame.K_q, pygame.K_w, pygame.K_e):
-                        game.mode = MENU_MODE_KEYS[{pygame.K_q: 0, pygame.K_w: 1, pygame.K_e: 2}[event.key]]
+                    elif menu_tab == "play" and event.key in (pygame.K_F1, pygame.K_F2, pygame.K_F3):
+                        game.difficulty = MENU_DIFF_KEYS[event.key - pygame.K_F1]
                         game.save_best()
-                    elif event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d,
-                                       pygame.K_TAB):
-                        step = 1 if event.key in (pygame.K_RIGHT, pygame.K_d, pygame.K_TAB) else -1
+                    elif menu_tab == "play" and event.key in (pygame.K_UP, pygame.K_DOWN):
+                        step = 1 if event.key == pygame.K_DOWN else -1
                         idx = (MENU_MODE_KEYS.index(game.mode) + step) % len(MENU_MODE_KEYS)
                         game.mode = MENU_MODE_KEYS[idx]
                         game.save_best()
-                    elif event.key in (pygame.K_UP, pygame.K_DOWN):
-                        step = 1 if event.key == pygame.K_DOWN else -1
+                    elif menu_tab == "play" and event.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                        step = 1 if event.key == pygame.K_RIGHT else -1
                         idx = (MENU_DIFF_KEYS.index(game.difficulty) + step) % len(MENU_DIFF_KEYS)
                         game.difficulty = MENU_DIFF_KEYS[idx]
                         game.save_best()
+                    elif menu_tab == "settings" and event.key in (pygame.K_LEFT, pygame.K_RIGHT,
+                                                                  pygame.K_MINUS, pygame.K_EQUALS,
+                                                                  pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET):
+                        step = 1 if event.key in (pygame.K_RIGHT, pygame.K_EQUALS, pygame.K_RIGHTBRACKET) else -1
+                        volume = clamp(volume + 0.05 * step, 0.0, 1.0)
+                        game.set_setting("volume", round(volume, 2))
+                        game.set_setting("muted", volume <= 0.001)
+                        if _sfx:
+                            _sfx.set_volume(0.0 if game.setting("muted") else volume)
+                    elif menu_tab == "settings" and event.key == pygame.K_m:
+                        game.set_setting("muted", not game.setting("muted"))
+                        if _sfx:
+                            _sfx.set_volume(0.0 if game.setting("muted") else volume)
                     if _sfx:
                         _sfx.play("switch_gun")
                     continue
                 inp.take_press(event)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if game.state == "menu" and event.button == 1:
-                    kind, key = menu_hit(*event.pos) or (None, None)
+                    kind, key = menu_hit(*event.pos, tab=menu_tab) or (None, None)
                     if kind in ("mode", "diff"):
                         if kind == "mode":
                             game.mode = key
                         else:
                             game.difficulty = key
                         game.save_best()
+                        if _sfx:
+                            _sfx.play("switch_gun")
+                        continue
+                    if kind == "tab":
+                        menu_tab = key
+                        if _sfx:
+                            _sfx.play("switch_gun")
+                        continue
+                    if kind in ("volume", "sensitivity"):
+                        menu_drag = kind       # ползунок тянется движением мыши
+                        if kind == "volume":
+                            volume = clamp(_slider_value(kind, event.pos[0]), 0.0, 1.0)
+                            game.set_setting("volume", round(volume, 2))
+                            game.set_setting("muted", volume <= 0.001)
+                            if _sfx:
+                                _sfx.set_volume(0.0 if game.setting("muted") else volume)
+                        else:
+                            game.set_setting("sensitivity", round(_slider_value(kind, event.pos[0]), 2))
+                        continue
+                    if kind in ("muted", "aim_assist", "screen_shake", "show_fps"):
+                        val = not bool(game.setting(kind, DEFAULT_SETTINGS[kind]))
+                        game.set_setting(kind, val)
+                        if kind == "muted" and _sfx:
+                            _sfx.set_volume(0.0 if val else volume)
+                        if kind == "show_fps":
+                            show_fps = val
+                        if _sfx:
+                            _sfx.play("switch_gun")
+                        continue
+                    if kind == "reset":
+                        game.best = 0
+                        game.profile.update(records={}, matches=0, wins=0, kills=0)
+                        game.save_best()
+                        menu_flash = "рекорды сброшены"
+                        menu_flash_t = 2.5
+                        if _sfx:
+                            _sfx.play("break")
+                        continue
+                    if kind == "done":
+                        menu_tab = "play"
+                        continue
+                    if kind == "quality":
+                        game.set_setting("quality", key)
+                        quality = key
                         if _sfx:
                             _sfx.play("switch_gun")
                         continue
@@ -6021,6 +6404,18 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                             _sfx.play("switch_gun")
                         continue
                 inp.take_press(event)
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                menu_drag = None
+            elif event.type == pygame.MOUSEMOTION and menu_drag and game.state == "menu":
+                if menu_drag == "volume":
+                    volume = clamp(_slider_value("volume", event.pos[0]), 0.0, 1.0)
+                    game.set_setting("volume", round(volume, 2))
+                    game.set_setting("muted", volume <= 0.001)
+                    if _sfx:
+                        _sfx.set_volume(0.0 if game.setting("muted") else volume)
+                else:
+                    game.set_setting("sensitivity", round(_slider_value("sensitivity", event.pos[0]), 2))
+                continue
             elif event.type == pygame.MOUSEWHEEL:
                 if game.state == "playing" and not game.paused and game.player:
                     p = game.player
@@ -6057,8 +6452,12 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             if draw_intro(screen, view.fonts, intro_t):
                 intro_active = False
         elif game.state == "menu":
-            draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode)
+            draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode,
+                      settings={**game.profile.get("settings", {}), "game": game,
+                                "flash": menu_flash if menu_flash_t > 0 else ""}, tab=menu_tab)
+            menu_flash_t = max(0.0, menu_flash_t - raw_dt)
         else:
+            view.quality = game.setting("quality", "high")
             view.draw(game, cam, mouse_screen)
             if game.paused:
                 draw_pause(screen, view.fonts, game, volume)
@@ -6081,7 +6480,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             running = False
 
     try:
-        game.profile["volume"] = round(volume, 2)
+        game.set_setting("volume", round(volume, 2))
         game.save_best()
     except Exception:
         pass

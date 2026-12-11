@@ -352,7 +352,7 @@ def test_modes_and_profile() -> None:
     blitz = G.Game(seed=61)
     blitz.mode = "blitz"
     blitz.start()
-    check("блиц: меньше бойцов", blitz.alive_count == 20, str(blitz.alive_count))
+    check("блиц: 24 бойца", blitz.alive_count == 24, str(blitz.alive_count))
     check("блиц: шторм быстрее", blitz.storm_scale < 1.0, f"{blitz.storm_scale}")
 
     build = G.Game(seed=62)
@@ -360,7 +360,14 @@ def test_modes_and_profile() -> None:
     build.start()
     check("строй-батл: много материалов", build.player.stock["wood"] >= 500,
           str(build.player.stock))
-    check("строй-батл: 24 бойца", build.alive_count == 24, str(build.alive_count))
+    check("строй-батл: 26 бойцов", build.alive_count == 26, str(build.alive_count))
+
+    practice = G.Game(seed=64)
+    practice.mode = "practice"
+    practice.start()
+    check("тренировка: 10 ботов и стоящий шторм",
+          practice.alive_count == 10 and practice.storm_scale > 1000,
+          f"{practice.alive_count} / {practice.storm_scale}")
 
     solo = G.Game(seed=63)
     solo.start()
@@ -485,7 +492,8 @@ def test_bots_never_push_walls() -> None:
 def test_menu_layout() -> None:
     print("меню и выбор режима:")
     layout = G.menu_layout()
-    check("три режима в раскладке", len(layout["modes"]) == 3, str(sorted(layout["modes"])))
+    check("четыре режима в раскладке", len(layout["modes"]) == 4, str(sorted(layout["modes"])))
+    check("четыре режима доступны по клавишам", len(G.MENU_MODE_KEYS) == 4, str(G.MENU_MODE_KEYS))
     check("три сложности в раскладке", len(layout["diffs"]) == 3, str(sorted(layout["diffs"])))
     # клики попадают в кнопки ровно там, где они нарисованы
     for key, rect in layout["modes"].items():
@@ -497,19 +505,42 @@ def test_menu_layout() -> None:
     px, py = layout["play"].center
     check("клик по кнопке Играть", G.menu_hit(px, py) == ("play", None), str(G.menu_hit(px, py)))
     check("клик мимо кнопок", G.menu_hit(2, 2) is None, str(G.menu_hit(2, 2)))
-    # карточки режимов идут колонкой и не наезжают друг на друга / на кнопку
+    # вкладки: клик по «Настройки» и «Играть»
+    for name, rect in layout["tabs"].items():
+        x, y = rect.center
+        check(f"клик по вкладке {name}", G.menu_hit(x, y) == ("tab", name), str(G.menu_hit(x, y)))
+    # карточки режимов идут сеткой 2×2 и не наезжают друг на друга
     cards = [layout["modes"][k] for k in G.MENU_MODE_KEYS]
-    gaps_ok = all(cards[i].bottom < cards[i + 1].top for i in range(len(cards) - 1))
-    check("карточки режимов не пересекаются", gaps_ok)
+    overlap = any(a.colliderect(b) for i, a in enumerate(cards) for b in cards[i + 1:])
+    check("карточки режимов не пересекаются", not overlap)
+    check("сетка режимов 2×2", cards[0].y == cards[1].y and cards[2].y == cards[3].y
+          and cards[0].x == cards[2].x, str([tuple(c.topleft) for c in cards]))
     check("все элементы меню в экране",
-          all(G.WIDTH >= r.right and r.y >= 0 and G.HEIGHT >= r.bottom
-              for r in list(layout["modes"].values()) + list(layout["diffs"].values()) + [layout["play"]]))
-    check("кнопка сложности не перекрывает карточки",
-          layout["diffs"]["easy"].top > layout["modes"][G.MENU_MODE_KEYS[-1]].bottom)
+          all(0 <= r.x and G.WIDTH >= r.right and r.y >= 0 and G.HEIGHT >= r.bottom
+              for r in list(layout["modes"].values()) + list(layout["diffs"].values())
+              + [layout["play"], layout["tips"]] + list(layout["tabs"].values())))
+    check("панель сложности не перекрывает режимы",
+          all(layout["diffs"]["easy"].left >= m.right for m in cards))
+    check("кнопка Играть ниже сложности", layout["play"].top > layout["diffs"]["hard"].bottom)
+    # настройки: каждый элемент ловится мышью на своей вкладке и не на вкладке «Играть»
+    for ident, rect, _kind in G.settings_rows():
+        kind = ident.split(":")[0]
+        hit = G.menu_hit(rect.centerx, rect.centery, tab="settings")
+        check(f"клик в настройках: {ident}", hit is not None and hit[0] == kind, str(hit))
+        play_hit = G.menu_hit(rect.centerx, rect.centery, tab="play")
+        check(f"на вкладке «Играть» {ident} — не настройка",
+              play_hit is None or play_hit[0] in ("mode", "diff", "play"))
+    rows = [rect for _i, rect, _k in G.settings_rows()]
+    check("элементы настроек не пересекаются",
+          not any(a.colliderect(b) for i, a in enumerate(rows) for b in rows[i + 1:]))
+    check("случайный клик в настройках без действия",
+          G.menu_hit(4, 4, tab="settings") is None)
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
     fonts = G.Fonts()
     G.draw_menu(screen, fonts, 3, 0.0, "hard", "build")
-    check("меню рисуется с выбранными режимом и сложностью", True)
+    G.draw_menu(screen, fonts, 3, 1.0, "hard", "build", settings={"game": G.Game(seed=5)},
+                tab="settings")
+    check("обе вкладки меню рисуются", True)
 
 
 def test_intro() -> None:
