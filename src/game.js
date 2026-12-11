@@ -1,0 +1,1348 @@
+// Core game: world state, player, bots, storm, loot, combat.
+
+import {
+  clamp, dist, dist2, angleTo, angleLerp, randRange, randInt, choice, chance,
+  TAU, damp, lerp, formatTime,
+} from './utils.js';
+import { generateMap, rollLoot, rollChestLoot, MAP_W, MAP_H } from './mapgen.js';
+import { makeWeapon, isBetter, rarityById, WEAPONS } from './weapons.js';
+import { BuildGrid, BUILD_PIECES } from './build.js';
+import { Bullets } from './bullets.js';
+import { Particles } from './particles.js';
+import { sfx } from './audio.js';
+import {
+  resolveCircleRect, circleHitsRect, rayRect, rayCircle, segmentHitsRect,
+} from './physics.js';
+
+const SKINS = [
+  ['#ff6b6b', '#ffd93d'], ['#4dabf7', '#ffd43b'], ['#69db7c', '#c0eb75'],
+  ['#b197fc', '#ffa94d'], ['#ffa8a8', '#4dabf7'], ['#ffd43b', '#f06595'],
+  ['#63e6be', '#ff922b'], ['#da77f2', '#74c0fc'], ['#f783ac', '#ffe066'],
+  ['#74c0fc', '#b197fc'], ['#ffc078', '#69db7c'], ['#e599f7', '#99e9f2'],
+];
+
+const SKIN_NAMES = [
+  'Тень', 'Вихрь', 'Кобра', 'Пиксель', 'Молот', 'Комета', 'Шершень', 'Тайфун',
+  'Феникс', 'Ворон', 'Титан', 'Зефир', 'Гроза', 'Спектр', 'Рысь', 'Клинок',
+  'Дым', 'Лавина', 'Искра', 'Кит', 'Ниндзя', 'Барс', 'Шторм', 'Патриот',
+  'Голубь', 'Койот', 'Метеор', 'Легион', 'Сакура', 'Дизель',
+];
+
+const STORM_PHASES = [
+  { wait: 24, shrink: 20, radius: 1180, dmg: 1 },
+  { wait: 16, shrink: 18, radius: 820, dmg: 2 },
+  { wait: 14, shrink: 16, radius: 560, dmg: 4 },
+  { wait: 13, shrink: 14, radius: 370, dmg: 6 },
+  { wait: 11, shrink: 12, radius: 230, dmg: 8 },
+  { wait: 10, shrink: 10, radius: 140, dmg: 11 },
+  { wait: 9, shrink: 9, radius: 70, dmg: 15 },
+  { wait: 8, shrink: 8, radius: 18, dmg: 20 },
+];
+
+const TOTAL_PLAYERS = 30;
+const MAT_START = 120;
+const BUILD_COOLDOWN = 0.075;
+
+export class Game {
+  constructor(audio) {
+    this.audio = audio;
+    this.state = 'menu';
+    this.time = 0;
+    this.events = [];
+    this.rngSeed = Date.now() >>> 0;
+    this.reset();
+  }
+
+  reset() {
+    this.state = 'menu';
+    this.time = 0;
+    this.map = generateMap((this.rngSeed = (Math.random() * 1e9) >>> 0));
+    this.builds = new BuildGrid(MAP_W, MAP_H);
+    this.bullets = new Bullets();
+    this.particles = new Particles(900);
+    this.loot = [];
+    this.feed = [];
+    this.chests = this.map.chests.map((c) => {
+      const r = 18;
+      return { ...c, rect: { x: c.x - r, y: c.y - r, w: r * 2, h: r * 2 } };
+    });
+    this.props = this.map.props.map((p) => {
+      const maxHp = p.kind === 'rock' ? 150 : p.kind === 'tree' ? 90 : 70;
+      return { ...p, hp: maxHp, maxHp };
+    });
+    this.buildingWalls = [];
+    for (const b of this.map.buildings) this._makeBuildingWalls(b);
+
+    this.camera = { x: MAP_W / 2, y: MAP_H / 2, shake: 0, zoom: 1 };
+    this.storm = null;
+    this.players = [];
+    this.player = null;
+    this.aliveCount = 0;
+    this.kills = 0;
+    this.result = null;
+    this.lastStormTick = 0;
+    this.hitFlash = 0;
+    this.hitMarker = 0;
+    this.buildGhost = null;
+    this.pendingShot = null;
+    this.spectateTimer = null;
+    this.scale = 1;
+    this.viewW = (typeof window !== 'undefined' && window.innerWidth) || 1280;
+    this.viewH = (typeof window !== 'undefined' && window.innerHeight) || 720;
+    this.spectateTarget = null;
+
+    this._spawnLoot();
+    this._spawnPlayers();
+    this._initStorm();
+  }
+
+  // ---------------------------------------------------------------- setup
+  _spawnLoot() {
+    for (const spot of this.map.lootSpots) {
+      if (!chance(0.86)) continue;
+      const l = rollLoot();
+      this.loot.push(this._makeGroundItem(spot.x, spot.y, l));
+    }
+  }
+
+  _makeGroundItem(x, y, data) {
+    if (data.type === 'weapon') {
+      const w = makeWeapon(data.id, data.rarity);
+      return { x, y, type: 'weapon', weapon: w, id: 'loot', bob: Math.random() * TAU };
+    }
+    return {
+      x, y, type: 'item', itemId: data.id, name: data.name,
+      color: data.color, amount: data.id === 'shield' ? 25 : 50, bob: Math.random() * TAU,
+    };
+  }
+
+  _makeBuildingWalls(b) {
+    const t = 14;
+    const gap = 54;
+    const sides = { top: [], bottom: [], left: [], right: [] };
+    for (const d of b.doors) {
+      const seg = d.side === 'top' || d.side === 'bottom'
+        ? { start: b.x + b.w * d.pos, axis: 'x' }
+        : { start: b.y + b.h * d.pos, axis: 'y' };
+      sides[d.side].push(seg);
+    }
+    const addSide = (side, x1, y1, x2, y2, horizontal, doors) => {
+      if (!b.hasWalls) return;
+      let t0 = 0;
+      let t1 = horizontal ? b.w : b.h;
+      // Build spans between door gaps
+      const gaps = doors
+        .map((d) => {
+          const center = horizontal ? d.start - b.x : d.start - b.y;
+          return [center - gap / 2, center + gap / 2];
+        })
+        .sort((p, q) => p[0] - q[0]);
+      const spans = [];
+      let cursor = 0;
+      for (const [ga, gb] of gaps) {
+        if (ga > cursor) spans.push([cursor, Math.min(ga, t1)]);
+        cursor = Math.max(cursor, gb);
+      }
+      if (cursor < t1) spans.push([cursor, t1]);
+      for (const [a, c] of spans) {
+        if (c - a < 6) continue;
+        if (horizontal) {
+          this.buildingWalls.push({
+            x: x1 + a, y: y1, w: c - a, h: t, kind: 'wall', building: b,
+          });
+        } else {
+          this.buildingWalls.push({
+            x: x1, y: y1 + a, w: t, h: c - a, kind: 'wall', building: b,
+          });
+        }
+      }
+    };
+    addSide('top', b.x, b.y, b.x + b.w, b.y, true, sides.top);
+    addSide('bottom', b.x, b.y + b.h - t, b.x + b.w, b.y + b.h - t, true, sides.bottom);
+    addSide('left', b.x, b.y, b.x, b.y + b.h, false, sides.left);
+    addSide('right', b.x + b.w - t, b.y, b.x + b.w, b.y + b.h, false, sides.right);
+  }
+
+  _spawnPlayers() {
+    const zones = this.map.zones;
+    const spawn = (x, y, i, isBot) => {
+      const skin = SKINS[i % SKINS.length];
+      return {
+        id: i,
+        isBot,
+        name: isBot ? SKIN_NAMES[i % SKIN_NAMES.length] : 'Ты',
+        x, y, r: 17,
+        vx: 0, vy: 0,
+        angle: randRange(0, TAU),
+        hp: 100, maxHp: 100,
+        shield: 50, maxShield: 100,
+        alive: true,
+        mats: MAT_START,
+        skin, skinDark: skin[0],
+        weapon: null,
+        buildMode: false,
+        buildPiece: 'wall',
+        rampRot: 0,
+        fireCd: 0,
+        reloadT: 0,
+        reloading: false,
+        swingT: 0,
+        swingCd: 0,
+        picking: 'weapon',
+        kills: 0,
+        damageDealt: 0,
+        hurtT: 0,
+        stepPhase: Math.random() * TAU,
+        moving: false,
+        sprinting: false,
+        bobT: Math.random() * TAU,
+        jumpZ: 0,
+        airT: 0,
+        buildCd: 0,
+        shieldCd: 0,
+        // AI
+        ai: isBot ? {
+          mode: 'roam',
+          target: { x, y },
+          timer: randRange(1, 4),
+          enemy: null,
+          seenT: 0,
+          strafeDir: chance(0.5) ? 1 : -1,
+          strafeT: randRange(0.6, 2),
+          accuracy: randRange(0.55, 0.95),
+          aggression: randRange(0.35, 1),
+          reactT: randRange(0.45, 1.1),
+          aimError: 0,
+          buildMats: 100,
+          healT: 0,
+          wanderBias: { x: 0, y: 0 },
+        } : null,
+      };
+    };
+
+    this.player = spawn(MAP_W / 2, MAP_H / 2, 0, false);
+    this.player.name = 'Ты';
+    this.player.weapon = makeWeapon('pistol', 'common');
+    this.players = [this.player];
+    // Player spawns at a random zone.
+    const pz = choice(zones);
+    this.player.x = pz.x + randRange(-40, 40);
+    this.player.y = pz.y + randRange(-40, 40);
+    this.camera.x = this.player.x;
+    this.camera.y = this.player.y;
+
+    for (let i = 1; i < TOTAL_PLAYERS; i++) {
+      const z = choice(zones);
+      const scattered = chance(0.45);
+      const spreadR = scattered ? z.r * 2.6 : z.r * 1.15;
+      const x = clamp(z.x + randRange(-spreadR, spreadR), 120, MAP_W - 120);
+      const y = clamp(z.y + randRange(-spreadR, spreadR), 120, MAP_H - 120);
+      const b = spawn(x, y, i, true);
+      b.weapon = makeWeapon(choice(['pistol', 'smg', 'rifle', 'shotgun', 'rifle']), choice(['common', 'uncommon', 'rare']));
+      b.ai.target = { x: z.x + randRange(-z.r, z.r), y: z.y + randRange(-z.r, z.r) };
+      b.ai.mode = 'roam';
+      this.players.push(b);
+    }
+    this.aliveCount = this.players.length;
+    this._resolveSpawnOverlap();
+  }
+
+  _resolveSpawnOverlap() {
+    // Nudge players apart so nobody starts inside another one.
+    for (let i = 0; i < this.players.length; i++) {
+      for (let j = i + 1; j < this.players.length; j++) {
+        const a = this.players[i], b = this.players[j];
+        const d = dist(a.x, a.y, b.x, b.y);
+        if (d < 44 && d > 0.001) {
+          const push = (44 - d) / 2;
+          const nx = (b.x - a.x) / d, ny = (b.y - a.y) / d;
+          a.x -= nx * push; a.y -= ny * push;
+          b.x += nx * push; b.y += ny * push;
+        }
+      }
+    }
+  }
+
+  _initStorm() {
+    this.storm = {
+      x: MAP_W / 2, y: MAP_H / 2,
+      r: 2250,
+      tx: MAP_W / 2, ty: MAP_H / 2, tr: 2250,
+      sx: MAP_W / 2, sy: MAP_H / 2, sr: 2250,
+      phase: 0,
+      state: 'wait',
+      timer: STORM_PHASES[0].wait,
+      duration: STORM_PHASES[0].wait,
+      dmg: 0,
+      shrinkT: 0,
+      shrinkDur: 1,
+    };
+  }
+
+  begin() {
+    this.reset();
+    this.state = 'playing';
+    this.audio?.init();
+    this.time = 0;
+    this._pushFeed('Битва начинается. Осталось 30 игроков', '#ffd166');
+  }
+
+  // ---------------------------------------------------------------- attack
+  _pushFeed(text, color = '#fff') {
+    this.feed.unshift({ text, color, t: this.time });
+    if (this.feed.length > 5) this.feed.length = 5;
+  }
+
+  _announce(text, color = '#fff', sub = '') {
+    this.events.push({ type: 'announce', text, color, sub });
+  }
+
+  // ---------------------------------------------------------------- update
+  update(dt) {
+    if (this.state !== 'playing') {
+      this.particles.update(dt);
+      return;
+    }
+    this.time += dt;
+    this.builds.now = this.time;
+    this.hitFlash = Math.max(0, this.hitFlash - dt * 3);
+    this.hitMarker = Math.max(0, this.hitMarker - dt);
+    this.camera.shake = Math.max(0, this.camera.shake - dt * 26);
+
+    for (const p of this.players) if (p.alertT > 0) p.alertT = Math.max(0, p.alertT - dt);
+    this._updateStorm(dt);
+    this._updatePlayer(dt);
+    this._updateBots(dt);
+    this.bullets.update(dt, this, this.particles);
+    this.particles.update(dt);
+    this._updateLoot(dt);
+    this._updateCamera(dt);
+    this._checkEnd(dt);
+  }
+
+  _updateStorm(dt) {
+    const s = this.storm;
+    const cfg = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
+    s.timer -= dt;
+    if (s.state === 'wait' && s.timer <= 0) {
+      // choose new circle inside the current one
+      s.tr = cfg.radius;
+      const maxOff = Math.max(0, s.r - s.tr) * 0.62;
+      const a = randRange(0, TAU);
+      const d = Math.random() * maxOff;
+      s.tx = clamp(s.x + Math.cos(a) * d, s.tr + 40, MAP_W - s.tr - 40);
+      s.ty = clamp(s.y + Math.sin(a) * d, s.tr + 40, MAP_H - s.tr - 40);
+      s.sx = s.x; s.sy = s.y; s.sr = s.r;
+      s.state = 'shrink';
+      s.shrinkDur = cfg.shrink;
+      s.shrinkT = 0;
+      s.dmg = cfg.dmg;
+      this._announce('Шторм сжимается', '#a78bfa', `Урон ${s.dmg} в секунду`);
+      this.audio?.storm();
+    } else if (s.state === 'shrink') {
+      s.shrinkT += dt;
+      const k = clamp(s.shrinkT / s.shrinkDur, 0, 1);
+      const e = k * k * (3 - 2 * k);
+      s.x = lerp(s.sx, s.tx, e);
+      s.y = lerp(s.sy, s.ty, e);
+      s.r = lerp(s.sr, s.tr, e);
+      s.timer = Math.max(0, s.shrinkDur - s.shrinkT);
+      if (k >= 1) {
+        s.phase = Math.min(s.phase + 1, STORM_PHASES.length - 1);
+        s.state = 'wait';
+        const next = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
+        s.timer = next.wait;
+        s.duration = next.wait;
+      }
+    } else {
+      s.timer = Math.max(0, s.timer);
+    }
+    if (s.state === 'wait') s.duration = Math.max(0.001, cfg.wait);
+
+    // storm damage
+    if (s.dmg <= 0 && s.state === 'shrink') s.dmg = cfg.dmg;
+    this.lastStormTick += dt;
+    if (this.lastStormTick >= 0.5) {
+      this.lastStormTick = 0;
+      for (const p of this.players) {
+        if (!p.alive) continue;
+        const outside = dist(p.x, p.y, s.x, s.y) > s.r;
+        p.inStorm = outside;
+        if (outside && s.dmg > 0) {
+          const dmg = s.dmg * 0.5;
+          this._applyDamage(p, dmg, null, 'storm');
+        }
+      }
+    }
+    for (const p of this.players) {
+      if (p.alive) p.inStorm = dist(p.x, p.y, s.x, s.y) > s.r;
+    }
+  }
+
+  _updateCamera(dt) {
+    const p = this.player;
+    const target = p.alive ? p : this.spectateTarget || p;
+    const aimX = target.x + Math.cos(target.angle) * 55;
+    const aimY = target.y + Math.sin(target.angle) * 55;
+    this.camera.x = damp(this.camera.x, aimX, 8, dt);
+    this.camera.y = damp(this.camera.y, aimY, 8, dt);
+  }
+
+  // ---------------------------------------------------------------- player
+  _updatePlayer(dt) {
+    const p = this.player;
+    if (!p.alive) return;
+    const input = this.input;
+    if (!input) return;
+    const m = input.mouse;
+
+    let dx = 0, dy = 0;
+    if (input.down('KeyA') || input.down('ArrowLeft')) dx -= 1;
+    if (input.down('KeyD') || input.down('ArrowRight')) dx += 1;
+    if (input.down('KeyW') || input.down('ArrowUp')) dy -= 1;
+    if (input.down('KeyS') || input.down('ArrowDown')) dy += 1;
+    const len = Math.hypot(dx, dy);
+    if (len > 0) { dx /= len; dy /= len; }
+
+    p.sprinting = input.down('ShiftLeft') || input.down('ShiftRight');
+    const speed = (p.sprinting ? 320 : 235) * (p.buildMode ? 0.92 : 1);
+    const accel = p.sprinting ? 16 : 12;
+    p.vx = damp(p.vx, dx * speed, accel, dt);
+    p.vy = damp(p.vy, dy * speed, accel, dt);
+    p.moving = len > 0;
+    p.angle = angleLerp(p.angle, this._aimAngle(p), 22 * dt);
+
+    this._moveEntity(p, dt);
+
+    // step dust
+    if (p.moving && Math.random() < dt * 12) {
+      this.particles.spawn(p.x, p.y + 12, {
+        vx: -p.vx * 0.05 + randRange(-10, 10), vy: -p.vy * 0.05 + randRange(-10, 10),
+        life: 0.4, size: randRange(2, 4), color: 'rgba(220,200,160,0.5)', drag: 4, shape: 'circle',
+      });
+    }
+
+    // weapon handling
+    if (p.reloading) {
+      p.reloadT -= dt;
+      if (p.reloadT <= 0) {
+        p.reloading = false;
+        p.weapon.ammo = p.weapon.magSize;
+        sfx.reload();
+      }
+    }
+    p.fireCd -= dt;
+    p.buildCd -= dt;
+    p.swingCd -= dt;
+
+    // build mode toggle
+    if (input.hit('KeyB')) {
+      p.buildMode = !p.buildMode;
+      this._announce(p.buildMode ? 'Режим строительства' : 'Оружие в руках', p.buildMode ? '#ffb347' : '#9ad0ff', p.buildMode ? 'ЛКМ — поставить, ПКМ — сломать' : '');
+    }
+    if (input.hit('Digit1')) { p.buildMode = false; p.picking = 'pickaxe'; }
+    if (input.hit('Digit2')) { p.buildMode = false; p.picking = 'weapon'; }
+    if (input.hit('KeyQ') && p.buildMode) p.buildPiece = 'wall';
+    if (input.hit('KeyE') && p.buildMode) p.buildPiece = 'floor';
+    if (input.hit('KeyC') && p.buildMode) p.buildPiece = 'ramp';
+    if (input.hit('KeyR') && !p.buildMode) this._startReload(p);
+
+    // pickup / chest
+    if (input.hit('KeyF')) this._tryPickup(p);
+
+    // build ghost
+    this.buildGhost = null;
+    if (p.buildMode) {
+      const w = this.screenToWorld(m.x, m.y);
+      const c = this.builds.cellOf(w.x, w.y);
+      const def = BUILD_PIECES[p.buildPiece];
+      const ok = this.builds.canPlace(c.cx, c.cy, p.buildPiece) && p.mats >= def.cost;
+      this.buildGhost = {
+        cx: c.cx, cy: c.cy, piece: p.buildPiece,
+        ok, rect: this.builds.rectOf(c.cx, c.cy), rot: p.rampRot,
+      };
+      if (input.mouse.down && p.buildCd <= 0 && ok) {
+        this._placeBuild(p, c.cx, c.cy, p.buildPiece);
+      }
+      if (p.buildPiece === 'ramp' && input.mouse.right && p.swingCd <= 0) {
+        p.rampRot = (p.rampRot + 1) % 4;
+        p.swingCd = 0.2;
+      }
+    }
+
+    // attacks
+    if (!p.buildMode) {
+      if (p.picking === 'weapon') {
+        const trigger = p.weapon && p.weapon.auto ? m.down : input.mousePressed;
+        if (trigger && p.fireCd <= 0 && !p.reloading) this._playerShoot(p);
+        if (m.down && p.weapon && p.weapon.ammo <= 0 && !p.reloading) this._startReload(p);
+        if (input.mousePressed && p.weapon && p.weapon.ammo <= 0 && !p.reloading) this._startReload(p);
+      } else {
+        if (m.down && p.swingCd <= 0) this._swingPickaxe(p, m);
+      }
+    }
+    // destroy build with right click in any mode
+    if (m.right && p.swingCd <= 0 && !(p.buildMode && p.buildPiece === 'ramp')) {
+      this._swingPickaxe(p, m, true);
+    }
+
+    // storm / heal particles
+    if (p.inStorm && Math.random() < dt * 20) {
+      this.particles.spawn(p.x + randRange(-16, 16), p.y + randRange(-16, 16), {
+        vx: randRange(-20, 20), vy: randRange(-40, -10), life: 0.5, size: 3, color: '#b388ff', glow: true, shape: 'circle',
+      });
+    }
+  }
+
+  _aimAngle(p) {
+    if (p.isBot) return p.angle;
+    const w = this.screenToWorld(this.input.mouse.x, this.input.mouse.y);
+    return angleTo(p.x, p.y, w.x, w.y);
+  }
+
+  screenToWorld(sx, sy) {
+    const scale = this.scale || 1;
+    return {
+      x: (sx - (this.viewW || 0) / 2) / scale + this.camera.x,
+      y: (sy - (this.viewH || 0) / 2) / scale + this.camera.y,
+    };
+  }
+  worldToScreen(wx, wy) {
+    const scale = this.scale || 1;
+    return {
+      x: (wx - this.camera.x) * scale + (this.viewW || 0) / 2,
+      y: (wy - this.camera.y) * scale + (this.viewH || 0) / 2,
+    };
+  }
+  _halfW() { return (this.viewW || 0) / (2 * (this.scale || 1)); }
+  _halfH() { return (this.viewH || 0) / (2 * (this.scale || 1)); }
+
+  _startReload(p) {
+    if (!p.weapon || p.reloading || p.weapon.ammo === p.weapon.magSize) return;
+    p.reloading = true;
+    p.reloadT = p.weapon.reloadTime;
+    sfx.reload();
+  }
+
+  _playerShoot(p) {
+    const w = p.weapon;
+    if (!w) return;
+    if (w.ammo <= 0) { this._startReload(p); return; }
+    w.ammo--;
+    p.fireCd = w.fireDelay;
+    const muzzle = this._muzzlePos(p, w);
+    const spread = w.spread * (p.sprinting ? 1.45 : 1);
+    for (let i = 0; i < w.pellets; i++) {
+      const a = p.angle + randRange(-spread, spread) * (w.pellets > 1 ? 1.6 : 1);
+      this.bullets.add({
+        x: muzzle.x, y: muzzle.y, angle: a, speed: w.speed, damage: w.damage,
+        ownerId: p.id, team: p.id, color: w.color, range: w.range,
+        falloff: w.falloff, big: w.id === 'sniper',
+      });
+    }
+    this._muzzleFx(muzzle.x, muzzle.y, p.angle, w);
+    p.alertT = 0.9;
+    for (const other of this.players) {
+      if (!other.alive || other === p || !other.isBot) continue;
+      if (dist2(p.x, p.y, other.x, other.y) < 520 * 520) other.alertT = Math.max(other.alertT || 0, 0.9);
+    }
+    p.vx -= Math.cos(p.angle) * w.kick * 26;
+    p.vy -= Math.sin(p.angle) * w.kick * 26;
+    this.camera.shake = Math.min(14, this.camera.shake + w.shake);
+    sfx.shoot(w.id);
+    this.particles.burst(muzzle.x, muzzle.y, 2, {
+      angle: p.angle, spread: 0.35, speed: randRange(80, 160),
+      color: '#fff3b0', life: 0.12, size: 2, glow: true, shape: 'circle',
+    });
+  }
+
+  _muzzlePos(p, w) {
+    const sx = (w.stats?.sx ?? 26) + (w.stats?.len ?? 24) * 0.55;
+    return {
+      x: p.x + Math.cos(p.angle) * sx - Math.sin(p.angle) * 2,
+      y: p.y + Math.sin(p.angle) * sx + Math.cos(p.angle) * 2,
+    };
+  }
+
+  _muzzleFx(x, y, angle, w) {
+    this.particles.spawn(x, y, {
+      vx: Math.cos(angle) * 40, vy: Math.sin(angle) * 40, life: 0.07,
+      size: w.id === 'shotgun' ? 14 : 8, color: '#ffe066', glow: true, drag: 10, shape: 'circle',
+    });
+  }
+
+  _swingPickaxe(p, mouse, destroyBuild = false) {
+    p.swingCd = destroyBuild ? 0.28 : 0.42;
+    p.swingT = 1;
+    sfx.swing();
+    const reach = 86;
+    const angle = this._aimAngle(p);
+    const hx = p.x + Math.cos(angle) * 34;
+    const hy = p.y + Math.sin(angle) * 34;
+    this.particles.burst(hx, hy, 3, {
+      angle, spread: 0.7, speed: randRange(60, 140), color: '#ffe9b0', life: 0.2, size: 2, shape: 'line',
+    });
+
+    // Build pieces first
+    let best = null;
+    let bestD = Infinity;
+    for (const piece of this.builds.list) {
+      if (piece.dead) continue;
+      const r = this.builds.rectOf(piece.cx, piece.cy);
+      const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+      const d = dist(p.x, p.y, cx, cy);
+      if (d < reach && d < bestD) { best = { piece, rect: r }; bestD = d; }
+    }
+    if (best) {
+      const isRamp = best.piece.layer === 'ramp';
+      const dmg = isRamp ? 44 : 50;
+      const broken = this.builds.damage(best.piece, dmg);
+      this.particles.burst(best.rect.x + best.rect.w / 2, best.rect.y + best.rect.h / 2, 6, {
+        color: best.piece.color, life: 0.4, size: 3, grav: 200, speed: 120,
+      });
+      if (broken) {
+        sfx.breakBuild();
+        this.particles.burst(best.rect.x + best.rect.w / 2, best.rect.y + best.rect.h / 2, 14, {
+          color: best.piece.color, life: 0.6, size: 4, grav: 260, speed: 180,
+        });
+      } else {
+        sfx.build();
+      }
+      return;
+    }
+
+    // Players in melee range
+    let victim = null, vd = Infinity;
+    for (const other of this.players) {
+      if (other === p || !other.alive) continue;
+      const d = dist(p.x, p.y, other.x, other.y);
+      if (d < reach + 10 && d < vd) { vd = d; victim = other; }
+    }
+    if (victim) {
+      const dmg = 24;
+      this._applyDamage(victim, dmg, p.id, 'melee', victim.x, victim.y);
+      this.particles.burst(victim.x, victim.y, 8, {
+        angle, spread: 0.9, speed: 140, color: '#ffd9a0', life: 0.3, size: 2.6, shape: 'line',
+      });
+      this.camera.shake = Math.min(10, this.camera.shake + 3);
+      return;
+    }
+
+    // Props (trees / rocks)
+    let prop = null;
+    for (const pr of this.props) {
+      if (pr.hp <= 0) continue;
+      if (dist(p.x, p.y, pr.x, pr.y) < pr.r + 46) { prop = pr; break; }
+    }
+    if (prop) {
+      const dmg = 34;
+      prop.hp -= dmg;
+      sfx.harvest();
+      const wood = randInt(12, 22);
+      p.mats = Math.min(999, p.mats + wood);
+      this.particles.text(p.x, p.y - 30, `+${wood}`, '#ffd166', 13);
+      this.particles.burst(prop.x, prop.y, 7, {
+        color: prop.kind === 'rock' ? '#aab2ba' : '#7ac47f', life: 0.45, size: 3, grav: 300, speed: 150,
+      });
+      if (prop.hp <= 0) {
+        this.particles.burst(prop.x, prop.y, 16, {
+          color: prop.kind === 'rock' ? '#939aa1' : '#4f9e63', life: 0.7, size: 4, grav: 320, speed: 220,
+        });
+      }
+      return;
+    }
+
+    // Nothing in range
+    if (!destroyBuild) {
+      this.particles.spawn(hx, hy, { life: 0.15, size: 2, color: '#ddd', vx: 0, vy: 0, shape: 'circle' });
+    }
+  }
+
+  _placeBuild(p, cx, cy, layer) {
+    const def = BUILD_PIECES[layer];
+    if (p.mats < def.cost) {
+      this.particles.text(p.x, p.y - 40, 'Нужны материалы!', '#ff9b9b', 13);
+      return;
+    }
+    const piece = this.builds.place(cx, cy, layer, { owner: p.id, color: p.isBot ? '#c98a4b' : '#e0a458' });
+    if (!piece) return;
+    p.mats -= def.cost;
+    p.buildCd = BUILD_COOLDOWN;
+    if (layer === 'ramp') piece.rot = p.rampRot;
+    const r = this.builds.rectOf(cx, cy);
+    this.particles.burst(r.x + r.w / 2, r.y + r.h / 2, 8, {
+      color: '#ffd08a', life: 0.35, size: 3, speed: 130, grav: 120,
+    });
+    sfx.build();
+  }
+
+  _tryPickup(p) {
+    // Chest?
+    for (const c of this.chests) {
+      if (c.opened) continue;
+      if (dist(p.x, p.y, c.x, c.y) < 64) {
+        c.opened = true;
+        sfx.chest();
+        const drops = rollChestLoot();
+        drops.forEach((d, i) => {
+          const a = (i / drops.length) * TAU;
+          this.loot.push(this._makeGroundItem(
+            c.x + Math.cos(a) * 34, c.y + Math.sin(a) * 34 + 10, d,
+          ));
+        });
+        this.particles.burst(c.x, c.y, 18, { color: '#ffe066', life: 0.7, size: 3, glow: true, speed: 180, grav: -40 });
+        this.particles.text(c.x, c.y - 40, 'Сундук открыт!', '#ffe066', 15);
+        return;
+      }
+    }
+    // Weapon/item
+    const item = this._nearestLoot(p, 62);
+    if (!item) {
+      this.particles.text(p.x, p.y - 44, 'Нечего подобрать', '#cfd8e3', 12);
+      return;
+    }
+    this._pickupLoot(p, item);
+  }
+
+  _nearestLoot(p, range) {
+    let best = null, bd = range * range;
+    for (const l of this.loot) {
+      if (l.taken) continue;
+      const d = dist2(p.x, p.y, l.x, l.y);
+      if (d < bd) { bd = d; best = l; }
+    }
+    return best;
+  }
+
+  _pickupLoot(p, item) {
+    if (item.type === 'weapon') {
+      const w = item.weapon;
+      const old = p.weapon;
+      if (p.isBot && this._gearScore({ weapon: w }) <= this._gearScore(p)) {
+        return false;
+      }
+      p.weapon = w;
+      p.reloading = false;
+      p.fireCd = 0.2;
+      item.taken = true;
+      if (old) {
+        this.loot.push(this._makeGroundItem(p.x + randRange(-20, 20), p.y + randRange(-10, 24),
+          { type: 'weapon', id: old.id, rarity: old.rarity }));
+      }
+      if (!p.isBot) {
+        sfx.pickup();
+        this.particles.text(p.x, p.y - 36, w.name, w.color, 13);
+        this._announce(`Подобрано: ${w.name}`, w.color, w.rarityLabel);
+      }
+      return true;
+    }
+    // consumables
+    if (item.itemId === 'shield') {
+      if (p.shield >= p.maxShield) {
+        if (!p.isBot) this.particles.text(p.x, p.y - 40, 'Щит уже полон', '#9ad0ff', 12);
+        return false;
+      }
+      p.shield = Math.min(p.maxShield, p.shield + item.amount);
+      item.taken = true;
+      if (!p.isBot) {
+        sfx.pickup();
+        this.particles.text(p.x, p.y - 36, `+${item.amount} щит`, '#59a8ff', 14);
+      }
+      this.particles.burst(p.x, p.y, 10, { color: '#66b3ff', life: 0.5, size: 3, glow: true, speed: 100 });
+      return true;
+    }
+    if (item.itemId === 'medkit') {
+      if (p.hp >= p.maxHp) {
+        if (!p.isBot) this.particles.text(p.x, p.y - 40, 'Здоровье полное', '#ff9b9b', 12);
+        return false;
+      }
+      p.hp = Math.min(p.maxHp, p.hp + item.amount);
+      item.taken = true;
+      if (!p.isBot) {
+        sfx.pickup();
+        this.particles.text(p.x, p.y - 36, `+${item.amount} HP`, '#5ee07a', 14);
+      }
+      this.particles.burst(p.x, p.y, 10, { color: '#6ee7a0', life: 0.5, size: 3, glow: true, speed: 100 });
+      return true;
+    }
+    return false;
+  }
+
+  _updateLoot(dt) {
+    this.loot = this.loot.filter((l) => !l.taken);
+    for (const l of this.loot) l.bob += dt * 2.2;
+    // Bots pick up nearby loot now and then
+    for (const b of this.players) {
+      if (!b.isBot || !b.alive) continue;
+      if (b.ai.lootCd > 0) { b.ai.lootCd -= dt; continue; }
+      const l = this._nearestLoot(b, 46);
+      if (!l) continue;
+      if (this._pickupLoot(b, l)) b.ai.lootCd = 1.4;
+      else b.ai.lootCd = 3;
+    }
+  }
+
+  _updateBots(dt) {
+    const s = this.storm;
+    for (const b of this.players) {
+      if (!b.isBot) continue;
+      if (!b.alive) continue;
+      const ai = b.ai;
+      if (!ai.lootCd) ai.lootCd = 0;
+
+      // Perception
+      const enemy = this._findEnemy(b, 620, dt);
+      if (enemy) {
+        if (ai.enemy !== enemy) ai.acquireT = randRange(0.5, 1.6);
+        ai.acquireT = Math.max(0, (ai.acquireT || 0) - dt);
+        ai.enemy = enemy;
+        ai.seenT = 0;
+        ai.mode = 'fight';
+      } else {
+        ai.seenT += dt;
+        if (ai.seenT > 1.4) { ai.enemy = null; if (ai.mode === 'fight') ai.mode = 'roam'; }
+      }
+
+      // Late game: actively hunt the nearest survivor
+      if (this.aliveCount <= 6 && ai.mode !== 'fight') {
+        let nearest = null, nd = Infinity;
+        for (const p of this.players) {
+          if (!p.alive || p.id === b.id) continue;
+          const dd = dist2(b.x, b.y, p.x, p.y);
+          if (dd < nd) { nd = dd; nearest = p; }
+        }
+        if (nearest) {
+          ai.mode = 'hunt';
+          ai.target = { x: nearest.x, y: nearest.y };
+        }
+      }
+
+      // Storm pressure: if outside or near the edge, run for the centre
+      const dToStorm = dist(b.x, b.y, s.x, s.y);
+      if (dToStorm > s.r * 0.8) {
+        ai.mode = 'storm';
+        ai.target = { x: s.x + randRange(-s.r * 0.25, s.r * 0.25), y: s.y + randRange(-s.r * 0.25, s.r * 0.25) };
+      } else if (ai.mode === 'storm' && dToStorm < s.r * 0.55) {
+        ai.mode = 'roam';
+      }
+
+      let moveX = 0, moveY = 0;
+      let desiredSpeed = 200;
+
+      if (ai.mode === 'fight' && ai.enemy) {
+        const e = ai.enemy;
+        if (!e.alive) { ai.enemy = null; ai.mode = 'roam'; }
+        else {
+          const d = dist(b.x, b.y, e.x, e.y);
+          const ang = angleTo(b.x, b.y, e.x, e.y);
+          const w = b.weapon;
+          const ideal = w ? (w.id === 'shotgun' ? 110 : w.id === 'sniper' ? 620 : w.id === 'smg' ? 150 : 330) : 220;
+          const toward = d > ideal + 30 ? 1 : d < ideal - 50 ? -1 : 0;
+          ai.strafeT -= dt;
+          if (ai.strafeT <= 0) {
+            ai.strafeT = randRange(0.7, 1.9);
+            ai.strafeDir *= -1;
+          }
+          const strafe = Math.sin(this.time * 2 + b.id) * 0.9 * ai.aggression;
+          const moveAng0 = angleTo(0, 0, Math.cos(ang) * toward + Math.cos(ang + Math.PI / 2) * strafe, Math.sin(ang) * toward + Math.sin(ang + Math.PI / 2) * strafe);
+          const moveAng = toward !== 0 ? this._steer(moveAng0, b.x, b.y, 70) : moveAng0;
+          moveX = Math.cos(moveAng);
+          moveY = Math.sin(moveAng);
+          const ml = Math.hypot(moveX, moveY) || 1;
+          moveX /= ml; moveY /= ml;
+
+          // aim with human-ish error
+          ai.aimError = damp(ai.aimError, randRange(-0.09, 0.09) * (1.4 - ai.accuracy), 5, dt);
+          const aimAt = this._predictAim(b, e, w);
+          const aimOffset = (1 - ai.accuracy) * 0.55 * Math.sin(this.time * 2.3 + b.id * 1.7);
+          b.angle = angleLerp(b.angle, aimAt + ai.aimError + aimOffset, (3 + ai.accuracy * 6) * dt);
+
+          const sees = d < (w ? w.range : 500) && this._canSee(b, e);
+          if (sees) ai.aimTime = (ai.aimTime || 0) + dt;
+          else ai.aimTime = 0;
+          if (sees && ai.aimTime > ai.reactT && (ai.acquireT || 0) <= 0) {
+            b.fireCd -= dt;
+            if (b.fireCd <= 0 && !b.reloading) {
+              if (w && w.ammo > 0) this._botShoot(b, ai);
+              else this._startReload(b);
+            }
+            // build cover under pressure
+            ai.buildT = (ai.buildT || 0) - dt;
+            if (b.hp < 62 && b.mats >= 10 && ai.buildT <= 0 && chance(dt * 0.8 * ai.aggression) && this.builds.canPlace(
+              this.builds.cellOf(b.x + Math.cos(ang) * 40, b.y + Math.sin(ang) * 40).cx,
+              this.builds.cellOf(b.x + Math.cos(ang) * 40, b.y + Math.sin(ang) * 40).cy, 'wall')) {
+              const c = this.builds.cellOf(b.x + Math.cos(ang) * 40, b.y + Math.sin(ang) * 40);
+              this._placeBuild(b, c.cx, c.cy, 'wall');
+              ai.buildT = randRange(5, 9);
+            }
+          }
+          if (b.reloading) {
+            b.reloadT -= dt;
+            if (b.reloadT <= 0) {
+              b.reloading = false;
+              if (b.weapon) b.weapon.ammo = b.weapon.magSize;
+            }
+          }
+        }
+      } else {
+        // roam / storm / heal
+        if (b.hp < 42 && this.time - ai.healT > 8) {
+          ai.healT = this.time;
+          b.hp = Math.min(b.maxHp, b.hp + 22);
+          this.particles.burst(b.x, b.y, 8, { color: '#5ee07a', life: 0.5, size: 3, glow: true, speed: 80 });
+        }
+        // go grab a better weapon if one lies nearby
+        if (!ai.lootTarget || ai.lootTarget.taken) {
+          ai.lootTarget = null;
+          if (!b.weapon || b.weapon.id === 'pistol' || b.weapon.rarity === 'common') {
+            let best = null, bd = 520 * 520;
+            for (const l of this.loot) {
+              if (l.taken || l.type !== 'weapon') continue;
+              const dd = dist2(b.x, b.y, l.x, l.y);
+              if (dd < bd && this._gearScore({ weapon: l.weapon }) > this._gearScore(b) * 1.02) { bd = dd; best = l; }
+            }
+            if (best) ai.lootTarget = best;
+          }
+          if (!ai.lootTarget) {
+            for (const l of this.loot) {
+              if (l.taken || l.type !== 'item') continue;
+              const need = l.itemId === 'shield' ? b.shield < 70 : b.hp < 70;
+              if (need && dist2(b.x, b.y, l.x, l.y) < 260 * 260) { ai.lootTarget = l; break; }
+            }
+          }
+        }
+        const t = ai.lootTarget || ai.target;
+        const d = dist(b.x, b.y, t.x, t.y);
+        if (d < 60 && ai.lootTarget) {
+          ai.lootTarget = null;
+        } else if (d < 60) {
+          ai.timer -= dt;
+          if (ai.timer <= 0) {
+            ai.timer = randRange(2, 6);
+            const near = choice(this.map.zones);
+            const off = this.storm.r * 0.6;
+            ai.target = {
+              x: clamp(this.storm.x + randRange(-off, off), 120, MAP_W - 120),
+              y: clamp(this.storm.y + randRange(-off, off), 120, MAP_H - 120),
+            };
+          }
+        } else {
+          const rawAng = angleTo(b.x, b.y, t.x, t.y);
+          const ang = this._steer(rawAng, b.x, b.y, 80);
+          moveX = Math.cos(ang); moveY = Math.sin(ang);
+          b.angle = angleLerp(b.angle, rawAng, 5 * dt);
+        }
+        desiredSpeed = ai.mode === 'storm' ? 305 : ai.mode === 'hunt' ? 285 : 190;
+        if (b.weapon && b.weapon.ammo < b.weapon.magSize * 0.2) this._startReload(b);
+        if (b.reloading) {
+          b.reloadT -= dt;
+          if (b.reloadT <= 0) {
+            b.reloading = false;
+            if (b.weapon) b.weapon.ammo = b.weapon.magSize;
+          }
+        }
+      }
+
+      // separation from other bots
+      for (const other of this.players) {
+        if (other === b || !other.alive) continue;
+        const d = dist(b.x, b.y, other.x, other.y);
+        if (d < 44 && d > 0.01) {
+          moveX += ((b.x - other.x) / d) * 0.7;
+          moveY += ((b.y - other.y) / d) * 0.7;
+        }
+      }
+      const ml = Math.hypot(moveX, moveY);
+      if (ml > 1) { moveX /= ml; moveY /= ml; }
+
+      b.vx = damp(b.vx, moveX * desiredSpeed, 10, dt);
+      b.vy = damp(b.vy, moveY * desiredSpeed, 10, dt);
+      b.sprinting = desiredSpeed > 250;
+      b.moving = ml > 0.1;
+      this._moveEntity(b, dt);
+      // stuck detection: if we wanted to move but barely did, pick a new destination
+      if (!ai.lastPos) ai.lastPos = { x: b.x, y: b.y };
+      ai.stuckT = (ai.stuckT || 0) + dt;
+      if (ai.stuckT > 1.2) {
+        const moved = dist(b.x, b.y, ai.lastPos.x, ai.lastPos.y);
+        if (ml > 0.2 && moved < 12 && ai.mode !== 'fight') {
+          const a2 = randRange(0, TAU);
+          const off = this.storm.r * 0.55;
+          ai.target = {
+            x: clamp(this.storm.x + Math.cos(a2) * off * Math.random(), 120, MAP_W - 120),
+            y: clamp(this.storm.y + Math.sin(a2) * off * Math.random(), 120, MAP_H - 120),
+          };
+          ai.timer = randRange(1, 3);
+        }
+        ai.lastPos = { x: b.x, y: b.y };
+        ai.stuckT = 0;
+      }
+    }
+  }
+
+  // Is the straight path from (x,y) along `angle` for `len` clear of walls?
+  _freeAhead(x, y, angle, len) {
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    const ex = x + dx * len, ey = y + dy * len;
+    for (const w of this.buildingWalls) {
+      if (segmentHitsRect(x, y, ex, ey, w)) return false;
+    }
+    // coarse check for player builds
+    const step = this.builds.cell;
+    const steps = Math.ceil(len / step);
+    for (let i = 1; i <= steps; i++) {
+      const px = x + dx * step * i, py = y + dy * step * i;
+      const c = this.builds.cellOf(px, py);
+      if (this.builds.get(c.cx, c.cy, 'wall')) return false;
+    }
+    return true;
+  }
+
+  // Pick a direction that is not blocked, preferring `angle`.
+  _steer(rawAngle, x, y, len = 90) {
+    if (this._freeAhead(x, y, rawAngle, len)) return rawAngle;
+    const offsets = [0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, 2.8, -2.8];
+    for (const o of offsets) {
+      const a = rawAngle + o;
+      if (this._freeAhead(x, y, a, len)) return a;
+    }
+    return rawAngle + Math.PI;
+  }
+
+  _gearScore(p) {
+    if (!p.weapon) return 0;
+    const tier = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4 }[p.weapon.rarity] || 0;
+    return p.weapon.damage * (1 + tier * 0.25);
+  }
+
+  _predictAim(b, e, w) {
+    const d = dist(b.x, b.y, e.x, e.y);
+    const flight = w ? d / w.speed : 0.2;
+    const px = e.x + e.vx * flight * 0.6;
+    const py = e.y + e.vy * flight * 0.6;
+    return angleTo(b.x, b.y, px, py);
+  }
+
+  _botShoot(b, ai) {
+    const w = b.weapon;
+    if (!w) return;
+    if (w.ammo <= 0) { this._startReload(b); return; }
+    w.ammo--;
+    b.fireCd = w.fireDelay * randRange(1.15, 1.7);
+    if (w.auto && Math.random() < 0.22) b.fireCd += randRange(0.35, 0.9);
+    const muzzle = this._muzzlePos(b, w);
+    const target = ai.enemy;
+    const distToTarget = target ? dist(b.x, b.y, target.x, target.y) : 300;
+    // Accuracy falls off with range: bots are deadly up close, sloppy at distance.
+    const rangeFactor = 0.6 + Math.min(2.6, distToTarget / 300);
+    const spread = w.spread * (2.1 - ai.accuracy) * 1.5 * rangeFactor;
+    for (let i = 0; i < w.pellets; i++) {
+      const a = b.angle + randRange(-spread, spread);
+      this.bullets.add({
+        x: muzzle.x, y: muzzle.y, angle: a, speed: w.speed,
+        damage: w.damage * (0.34 + ai.accuracy * 0.22),
+        ownerId: b.id, team: b.id, color: w.color, range: w.range,
+        falloff: w.falloff, big: w.id === 'sniper',
+      });
+    }
+    this._muzzleFx(muzzle.x, muzzle.y, b.angle, w);
+    b.vx -= Math.cos(b.angle) * w.kick * 18;
+    b.vy -= Math.sin(b.angle) * w.kick * 18;
+    b.swingT = 0;
+    // Only audible when reasonably close to the player.
+    const dp = dist(b.x, b.y, this.player.x, this.player.y);
+    if (dp < 1200) sfx.shoot(w.id);
+  }
+
+  _findEnemy(b, range, dt = 0) {
+    let best = null, bd = range * range;
+    for (const p of this.players) {
+      if (!p.alive || p.id === b.id) continue;
+      const d = dist2(b.x, b.y, p.x, p.y);
+      if (d >= bd) continue;
+      const alerted = p.alertT > 0 && d < (range * 1.5) * (range * 1.5);
+      if (!alerted && !this._canSee(b, p)) continue;
+      bd = d;
+      best = p;
+    }
+    return best;
+  }
+
+  _canSee(a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) return true;
+    const nx = dx / len, ny = dy / len;
+    // Building walls
+    for (const w of this.buildingWalls) {
+      const t = rayRect(a.x, a.y, nx, ny, w);
+      if (t < len) return false;
+    }
+    // Player builds
+    const walls = this.builds.nearbyWalls(a.x, a.y, len + 60);
+    for (const w of walls) {
+      const t = rayRect(a.x, a.y, nx, ny, w.rect);
+      if (t < len) return false;
+    }
+  
+    // Props (only chunky ones block sight)
+    for (const p of this.props) {
+      if (p.hp <= 0 || p.r < 15) continue;
+      const t = rayCircle(a.x, a.y, nx, ny, p.x, p.y, p.r * 0.85);
+      if (t < len) return false;
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------- physics
+  _moveEntity(p, dt) {
+    const px0 = p.x, py0 = p.y;
+    const nx = p.x + p.vx * dt;
+    p.x = nx;
+    this._collideEntity(p);
+    const ny = p.y + p.vy * dt;
+    p.y = ny;
+    this._collideEntity(p);
+    p.x = clamp(p.x, 40, MAP_W - 40);
+    p.y = clamp(p.y, 40, MAP_H - 40);
+
+    // ramps give a speed boost along their direction
+    const c = this.builds.cellOf(p.x, p.y);
+    const ramp = this.builds.get(c.cx, c.cy, 'ramp');
+    if (ramp) {
+      const rot = ramp.rot ?? 0;
+      const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+      const [dx, dy] = dirs[rot % 4];
+      const dot = (p.vx * dx + p.vy * dy) / (Math.hypot(p.vx, p.vy) || 1);
+      if (dot > 0.2) {
+        p.x += p.vx * dt * 0.55;
+        p.y += p.vy * dt * 0.55;
+      }
+    }
+
+    // Stuck assist: if we wanted to move but the wall ate all of it, slide.
+    const wanted = Math.hypot(p.vx, p.vy);
+    if (wanted > 30) {
+      const movedX = p.x - px0, movedY = p.y - py0;
+      const moved = Math.hypot(movedX, movedY);
+      if (moved < wanted * dt * 0.25) {
+        p.stuckT = (p.stuckT || 0) + dt;
+        if (p.stuckT > 0.18) {
+          const side = (p.id % 2 === 0 ? 1 : -1);
+          const nx = -p.vy / wanted * side, ny = p.vx / wanted * side;
+          p.x += nx * Math.min(140, wanted) * dt;
+          p.y += ny * Math.min(140, wanted) * dt;
+          this._collideEntity(p);
+        }
+      } else {
+        p.stuckT = 0;
+      }
+    } else {
+      p.stuckT = 0;
+    }
+
+    p.stepPhase += Math.hypot(p.vx, p.vy) * dt * 0.06;
+  }
+
+  _collideEntity(p) {
+    // props
+    for (const pr of this.props) {
+      if (pr.hp <= 0) continue;
+      const d = dist(p.x, p.y, pr.x, pr.y);
+      const min = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + p.r * 0.7;
+      if (d < min && d > 0.001) {
+        const push = min - d;
+        p.x += ((p.x - pr.x) / d) * push;
+        p.y += ((p.y - pr.y) / d) * push;
+      }
+    }
+    // buildings
+    for (const w of this.buildingWalls) {
+      resolveCircleRect(p, w);
+    }
+    // chests
+    for (const c of this.chests) {
+      resolveCircleRect(p, c.rect);
+    }
+    // player builds
+    for (const b of this.builds.blocksAt(p.x, p.y, p.r)) {
+      resolveCircleRect(p, b.rect);
+    }
+  }
+
+  // Called by bullets each step.
+  bulletHit(b, particles) {
+    const x1 = b.lastX ?? b.x, y1 = b.lastY ?? b.y;
+    const dx = b.x - x1, dy = b.y - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.0001) return;
+    const nx = dx / len, ny = dy / len;
+
+    // Player builds (walls & ramps)
+    let closestT = Infinity;
+    let closestPiece = null;
+    const walls = this.builds.nearbyWalls(x1, y1, len + 80);
+    for (const w of walls) {
+      const t = rayRect(x1, y1, nx, ny, w.rect);
+      if (t <= len && t < closestT) { closestT = t; closestPiece = w.piece; }
+    }
+    // building walls
+    for (const w of this.buildingWalls) {
+      const t = rayRect(x1, y1, nx, ny, w);
+      if (t <= len && t < closestT) { closestT = t; closestPiece = null; }
+    }
+    // props
+    let propHit = null;
+    for (const pr of this.props) {
+      if (pr.hp <= 0) continue;
+      const rr = pr.kind === 'tree' ? pr.r * 0.5 : pr.r;
+      const t = rayCircle(x1, y1, nx, ny, pr.x, pr.y, rr);
+      if (t <= len && t < closestT) { closestT = t; closestPiece = null; propHit = pr; }
+    }
+
+    // players
+    let hitPlayer = null;
+    let hitT = Infinity;
+    for (const p of this.players) {
+      if (!p.alive || p.id === b.ownerId) continue;
+      const t = rayCircle(x1, y1, nx, ny, p.x, p.y, p.r);
+      if (t <= len && t < hitT) { hitT = t; hitPlayer = p; }
+    }
+
+    if (hitPlayer && hitT <= closestT) {
+      const hx = x1 + nx * hitT, hy = y1 + ny * hitT;
+      const frac = clamp(b.travel / b.range, 0, 1);
+      const dmg = b.damage * (1 - b.falloff * frac * 0.75);
+      b.dead = true;
+      this._applyDamage(hitPlayer, dmg, b.ownerId, 'bullet', hx, hy);
+      particles.burst(hx, hy, 6, {
+        angle: Math.atan2(-ny, -nx), spread: 0.9, speed: randRange(70, 170),
+        color: '#ff8a80', life: 0.3, size: 2.4, shape: 'line',
+      });
+      particles.spawn(hx, hy, { life: 0.1, size: 9, color: '#fff', shape: 'circle', glow: true });
+      return;
+    }
+
+    if (closestT <= len && closestT !== Infinity) {
+      const hx = x1 + nx * closestT, hy = y1 + ny * closestT;
+      b.dead = true;
+      this.bullets.addMark(hx, hy);
+      if (closestPiece) {
+        const broken = this.builds.damage(closestPiece, b.damage * 0.85);
+        if (broken) sfx.breakBuild();
+        particles.burst(hx, hy, 4, {
+          angle: Math.atan2(-ny, -nx), spread: 0.8, speed: 90,
+          color: closestPiece.color, life: 0.3, size: 2.4,
+        });
+      } else if (propHit) {
+        propHit.hp -= b.damage;
+        particles.burst(hx, hy, 4, {
+          angle: Math.atan2(-ny, -nx), spread: 0.8, speed: 90,
+          color: propHit.kind === 'rock' ? '#aab2ba' : '#7ac47f', life: 0.3, size: 2.4,
+        });
+      } else {
+        particles.burst(hx, hy, 4, {
+          angle: Math.atan2(-ny, -nx), spread: 0.8, speed: 90,
+          color: '#d6cbb3', life: 0.3, size: 2,
+        });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- damage
+  _applyDamage(target, amount, fromId, kind = 'bullet', hx, hy) {
+    if (!target.alive) return;
+    let dmg = amount;
+    if (target.shield > 0) {
+      const absorbed = Math.min(target.shield, dmg);
+      target.shield -= absorbed;
+      dmg -= absorbed;
+      if (fromId != null) this._hitFeedback(fromId, target, absorbed, kind, true);
+    }
+    if (dmg > 0) {
+      target.hp -= dmg;
+      if (fromId != null) this._hitFeedback(fromId, target, dmg, kind, false);
+    }
+    if (kind === 'bullet' || kind === 'storm' || kind === 'melee') {
+      target.hurtT = 0.35;
+      if (fromId != null && fromId === this.player.id) {
+        this.hitMarker = 0.18;
+        sfx.hit();
+        this.particles.text(hx ?? target.x, (hy ?? target.y) - 18, `-${Math.round(amount)}`, '#ffe066', 15);
+      }
+    }
+    if (target === this.player) {
+      this.hitFlash = Math.min(1, this.hitFlash + (kind === 'storm' ? 0.18 : 0.5));
+      this.camera.shake = Math.min(16, this.camera.shake + (kind === 'storm' ? 1 : 4));
+      if (kind === 'bullet') sfx.hurt();
+    }
+    if (target.hp <= 0) this._eliminate(target, fromId);
+  }
+
+  _hitFeedback(fromId, target, dmg, kind, shield) {
+    if (fromId === this.player.id) {
+      this.particles.spawn(target.x, target.y, {
+        life: 0.25, size: 16, color: shield ? '#7cc4ff' : '#ff6b6b', shape: 'circle', glow: true, vx: 0, vy: 0, drag: 10,
+      });
+    }
+  }
+
+  _eliminate(target, killerId) {
+    if (!target.alive) return;
+    target.alive = false;
+    target.hp = 0;
+    this.aliveCount--;
+    sfx.eliminate();
+    this.particles.burst(target.x, target.y, 26, {
+      color: target.skin[0], life: 0.9, size: 4, speed: 220, grav: 120, glow: true,
+    });
+    this.particles.burst(target.x, target.y, 14, {
+      color: '#ffe066', life: 0.7, size: 3, speed: 160, glow: true,
+    });
+    // drop weapon
+    if (target.weapon) {
+      this.loot.push(this._makeGroundItem(target.x + randRange(-18, 18), target.y + randRange(-18, 18),
+        { type: 'weapon', id: target.weapon.id, rarity: target.weapon.rarity }));
+    }
+    const killer = this.players.find((p) => p && p.id === killerId);
+    if (killer && killer.id !== target.id) killer.kills++;
+    if (killer && killer.id === this.player.id) {
+      this.kills++;
+      this.player.mats = Math.min(999, this.player.mats + 120);
+      this.particles.text(target.x, target.y - 40, 'УСТРАНЁН +120', '#ffd166', 16);
+      this._announce(`Устранён: ${target.name}`, '#ffd166', `Осталось ${this.aliveCount}`);
+    } else {
+      this._pushFeed(`${killer ? killer.name : 'Шторм'} устранил ${target.name}`, killer ? '#ff8d8d' : '#b388ff');
+    }
+    if (target === this.player) {
+      this.spectateTarget = this.players.find((p) => p.alive && p.isBot) || null;
+    }
+  }
+
+  _checkEnd(dt = 1 / 60) {
+    if (this.state !== 'playing') return;
+    if (this.player.alive && this.aliveCount === 1) {
+      this.state = 'won';
+      this.result = { place: 1, kills: this.kills, time: this.time };
+      sfx.win();
+      return;
+    }
+    if (!this.player.alive && this.spectateTimer == null) {
+      this.spectateTimer = 2.6;
+    }
+    if (this.spectateTimer != null) {
+      this.spectateTimer -= dt;
+      if (this.spectateTimer <= 0) {
+        this.state = 'dead';
+        this.result = { place: this.aliveCount + 1, kills: this.kills, time: this.time };
+        sfx.lose();
+      }
+    }
+  }
+
+  attachInput(input) {
+    this.input = input;
+  }
+}
+
+export { STORM_PHASES, formatTime };

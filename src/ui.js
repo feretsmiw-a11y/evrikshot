@@ -1,0 +1,117 @@
+// DOM overlay: menu, pause, result screens + announcements.
+
+import { RARITIES } from './weapons.js';
+
+const $ = (id) => document.getElementById(id);
+
+export class UI {
+  constructor(game) {
+    this.game = game;
+    this.els = {
+      menu: $('menu'),
+      hud: $('hud'),
+      pause: $('pause'),
+      result: $('result'),
+      announce: $('announce'),
+      health: $('health-fill'),
+      shield: $('shield-fill'),
+      healthNum: $('health-num'),
+      shieldNum: $('shield-num'),
+      resultTitle: $('result-title'),
+      resultSub: $('result-sub'),
+      resultStats: $('result-stats'),
+      resultBtn: $('result-btn'),
+      best: $('best-score'),
+      pauseBtn: $('pause-btn'),
+      soundBtn: $('sound-btn'),
+      rarityList: $('rarity-list'),
+      stormWarn: $('storm-warn'),
+      spectate: $('spectate'),
+    };
+    this.announceTimer = 0;
+    this.buildBestLabel();
+    this.buildRarities();
+  }
+
+  buildRarities() {
+    const host = this.els.rarityList;
+    if (!host) return;
+    host.innerHTML = '';
+    for (const r of RARITIES) {
+      const d = document.createElement('div');
+      d.className = 'rarity';
+      d.innerHTML = `<span class="dot" style="background:${r.color};box-shadow:0 0 10px ${r.color}"></span><span>${r.label}</span>`;
+      host.appendChild(d);
+    }
+  }
+
+  buildBestLabel() {
+    const best = Number(localStorage.getItem('evrik-best') || 0);
+    if (this.els.best) {
+      this.els.best.textContent = best > 0 ? `Лучший результат: ${best} убийств` : '';
+    }
+  }
+
+  showState(state) {
+    this.els.menu.classList.toggle('hidden', state !== 'menu');
+    this.els.pause.classList.toggle('hidden', state !== 'paused');
+    this.els.result.classList.toggle('hidden', !(state === 'won' || state === 'dead'));
+    this.els.hud.classList.toggle('hidden', state === 'menu');
+  }
+
+  showResult(game) {
+    const r = game.result || { place: 1, kills: 0, time: 0 };
+    const best = Number(localStorage.getItem('evrik-best') || 0);
+    if (r.kills > best) {
+      localStorage.setItem('evrik-best', String(r.kills));
+      this.buildBestLabel();
+    }
+    const win = game.state === 'won';
+    this.els.resultTitle.textContent = win ? 'ПОБЕДА!' : 'Ты устранён';
+    this.els.resultTitle.className = win ? 'win' : 'lose';
+    this.els.resultSub.textContent = win
+      ? 'Ты последний выживший на острове.'
+      : `Место ${r.place} из 30.`;
+    const m = Math.floor(r.time / 60);
+    const s = Math.floor(r.time % 60).toString().padStart(2, '0');
+    this.els.resultStats.innerHTML = `
+      <div class="stat"><div class="stat-num">#${r.place}</div><div class="stat-label">МЕСТО</div></div>
+      <div class="stat"><div class="stat-num">${r.kills}</div><div class="stat-label">УБИЙСТВА</div></div>
+      <div class="stat"><div class="stat-num">${m}:${s}</div><div class="stat-label">ВРЕМЯ</div></div>
+    `;
+    this.els.resultBtn.textContent = win ? 'Играть снова' : 'Ещё попытка';
+  }
+
+  update(game) {
+    const p = game.player;
+    if (!p) return;
+    const hp = Math.max(0, Math.round(p.hp));
+    const sh = Math.max(0, Math.round(p.shield));
+    this.els.health.style.width = `${(hp / p.maxHp) * 100}%`;
+    this.els.shield.style.width = `${(sh / p.maxShield) * 100}%`;
+    this.els.healthNum.textContent = hp;
+    this.els.shieldNum.textContent = sh;
+    this.els.hud.classList.toggle('low', hp < 30);
+
+    // storm warning
+    const s = game.storm;
+    if (p.inStorm && p.alive) {
+      this.els.stormWarn.classList.remove('hidden');
+      this.els.stormWarn.textContent = 'ТЫ В ШТОРМЕ — БЕГИ К ЦЕНТРУ!';
+    } else {
+      this.els.stormWarn.classList.add('hidden');
+    }
+    this.els.spectate.classList.toggle('hidden', p.alive);
+  }
+
+  announce(ev) {
+    const el = this.els.announce;
+    el.innerHTML = `<div class="announce-title" style="color:${ev.color}">${ev.text}</div>${ev.sub ? `<div class="announce-sub">${ev.sub}</div>` : ''}`;
+    el.classList.remove('show');
+    // reflow for restart animation
+    void el.offsetWidth;
+    el.classList.add('show');
+    clearTimeout(this._annTimer);
+    this._annTimer = setTimeout(() => el.classList.remove('show'), 2400);
+  }
+}
