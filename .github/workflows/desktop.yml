@@ -41,13 +41,21 @@ jobs:
           SDL_AUDIODRIVER: dummy
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
+        shell: bash
         run: |
           set -o pipefail
-          python desktop/selftest.py --fast 2>&1 | tee selftest-fast.log
-          status=${PIPESTATUS[0]}
-          if [ "$status" -ne 0 ]; then
-            tail -40 selftest-fast.log | sed 's/^/::error::/'
-            exit "$status"
+          python desktop/selftest.py --fast > selftest-fast.log 2>&1 || status=$?
+          cat selftest-fast.log
+          if [ "${status:-0}" -ne 0 ]; then
+            echo "=== self-test failed, tail of log (also in job summary) ==="
+            tail -45 selftest-fast.log
+            {
+              echo "### Self-test failed on ${{ matrix.os }}"
+              echo '```'
+              tail -45 selftest-fast.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
       - name: Full self-test (медленный прогон матчей)
@@ -57,23 +65,8 @@ jobs:
           SDL_AUDIODRIVER: dummy
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
-        run: |
-          set -o pipefail
-          python desktop/selftest.py 2>&1 | tee selftest-full.log
-          status=${PIPESTATUS[0]}
-          if [ "$status" -ne 0 ]; then
-            tail -40 selftest-full.log | sed 's/^/::error::/'
-            exit "$status"
-          fi
-
-      - name: Upload self-test log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: selftest-log-${{ matrix.asset }}
-          path: '*.log'
-          if-no-files-found: ignore
-          retention-days: 7
+        shell: bash
+        run: python desktop/selftest.py
 
       - name: Capture demo frame
         env:
