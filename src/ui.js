@@ -4,6 +4,9 @@ import { RARITIES } from './weapons.js';
 
 const $ = (id) => document.getElementById(id);
 
+/** Сколько секунд после победы идёт взрыв и «ПОБЕДА!», прежде чем появится статистика. */
+export const WIN_STATS_DELAY = 10;
+
 export class UI {
   constructor(game) {
     this.game = game;
@@ -20,6 +23,9 @@ export class UI {
       resultTitle: $('result-title'),
       resultSub: $('result-sub'),
       resultStats: $('result-stats'),
+      resultBody: $('result-body'),
+      resultCount: $('result-count'),
+      resultPanel: document.querySelector('#result .result-panel'),
       resultBtn: $('result-btn'),
       best: $('best-score'),
       pauseBtn: $('pause-btn'),
@@ -67,6 +73,41 @@ export class UI {
     this.els.hud.classList.toggle('hidden', state === 'menu');
   }
 
+  /** Победа: сначала взрыв и «ПОБЕДА!», статистика — через WIN_STATS_DELAY. */
+  playVictorySequence(game) {
+    const win = game.state === 'won';
+    this.els.resultPanel?.classList.toggle('win', win);
+    if (!win) return;
+    const body = this.els.resultBody;
+    const count = this.els.resultCount;
+    body?.classList.remove('shown');
+    body?.classList.add('waiting');
+    count?.classList.remove('hidden');
+    clearInterval(this._winTimer);
+    const started = performance.now();
+    const total = WIN_STATS_DELAY;
+    const tick = () => {
+      const left = Math.max(0, total - (performance.now() - started) / 1000);
+      if (count) count.innerHTML = `статистика через <b>${left.toFixed(1)}</b> c`;
+      if (left <= 0) {
+        clearInterval(this._winTimer);
+        this.revealStats();
+      }
+    };
+    tick();
+    this._winTimer = setInterval(tick, 100);
+  }
+
+  /** Показать статистику сразу (по клику/Enter). */
+  revealStats() {
+    clearInterval(this._winTimer);
+    const body = this.els.resultBody;
+    if (!body) return;
+    body.classList.remove('waiting');
+    body.classList.add('shown');
+    this.els.resultCount?.classList.add('hidden');
+  }
+
   showResult(game) {
     const r = game.result || { place: 1, kills: 0, time: 0 };
     const modeKey = `evrik-best-${game.mode || 'classic'}`;
@@ -87,12 +128,18 @@ export class UI {
       : `Место ${r.place} из ${this.game.players.length}${tag ? ` · ${tag}` : ''}.`;
     const m = Math.floor(r.time / 60);
     const s = Math.floor(r.time % 60).toString().padStart(2, '0');
+    const st = game.stats || {};
+    const acc = Math.round((100 * (st.hits || 0)) / Math.max(1, st.shots || 0));
     this.els.resultStats.innerHTML = `
       <div class="stat"><div class="stat-num">#${r.place}</div><div class="stat-label">МЕСТО</div></div>
       <div class="stat"><div class="stat-num">${r.kills}</div><div class="stat-label">УБИЙСТВА</div></div>
       <div class="stat"><div class="stat-num">${m}:${s}</div><div class="stat-label">ВРЕМЯ</div></div>
+      <div class="stat"><div class="stat-num">${acc}%</div><div class="stat-label">ТОЧНОСТЬ</div></div>
+      <div class="stat"><div class="stat-num">${Math.round(st.damage || 0)}</div><div class="stat-label">УРОН</div></div>
+      <div class="stat"><div class="stat-num">${Math.round(st.built || 0)}</div><div class="stat-label">ПОСТРОЕК</div></div>
     `;
     this.els.resultBtn.textContent = win ? 'Играть снова' : 'Ещё попытка';
+    this.playVictorySequence(game);
   }
 
   update(game) {

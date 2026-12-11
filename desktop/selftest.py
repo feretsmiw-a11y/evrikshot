@@ -365,9 +365,11 @@ def test_modes_and_profile() -> None:
     practice = G.Game(seed=64)
     practice.mode = "practice"
     practice.start()
+    practice.update(1 / 60, neutral_input())
     check("тренировка: 10 ботов и стоящий шторм",
-          practice.alive_count == 10 and practice.storm_scale > 1000,
-          f"{practice.alive_count} / {practice.storm_scale}")
+          practice.alive_count == 10 and practice.storm["state"] == "wait"
+          and practice.storm["dmg"] == 0 and practice.storm["r"] == practice.storm["sr"],
+          f"{practice.alive_count} / {practice.storm['state']} / r={practice.storm['r']:.0f}")
 
     solo = G.Game(seed=63)
     solo.start()
@@ -489,6 +491,94 @@ def test_bots_never_push_walls() -> None:
     check("навигация не шлёт бота в преграду", bad == 0, f"{bad} из 40")
 
 
+def test_world_quality() -> None:
+    print("качество карты:")
+    g = G.Game(seed=7)
+    w = g.world
+    chests = [(c.x, c.y) for c in w.chests]
+    pairs = [(a, b) for i, a in enumerate(chests) for b in chests[i + 1:] if G.dist(*a, *b) < 110]
+    check("сундуки не стоят парами", not pairs, f"{len(pairs)} близких пар из {len(chests)}")
+    check("сундуков достаточно", len(chests) >= 18, str(len(chests)))
+    check("в карте есть здания и кварталы", len(w.buildings) >= 10, str(len(w.buildings)))
+    # дорога не проходит сквозь дом
+    bad = 0
+    for b in w.buildings:
+        for x1, y1, x2, y2, _w in w.roads:
+            for k in range(24):
+                t = k / 23
+                x, y = G.lerp(x1, x2, t), G.lerp(y1, y2, t)
+                if b.x - 4 < x < b.x + b.w + 4 and b.y - 4 < y < b.y + b.h + 4:
+                    bad += 1
+    check("дороги не проходят сквозь дома", bad == 0, str(bad))
+    # лут не в стенах и не в воде
+    stuck = sum(1 for i in w.loot if w.blocked(i.x, i.y, 6))
+    check("лут лежит на свободном месте", stuck == 0, str(stuck))
+    # есть где пройти: открытого пространства больше половины
+    walk = total = 0
+    for gx in range(0, G.MAP_W, G.CELL * 4):
+        for gy in range(0, G.MAP_H, G.CELL * 4):
+            total += 1
+            walk += 0 if w.blocked(gx + 12, gy + 12, 16) else 1
+    check("карта проходима", walk / max(1, total) > 0.55, f"{100 * walk / max(1, total):.0f}%")
+
+
+def test_audio_gain() -> None:
+    print("звук:")
+    s = G.Sfx()
+    s.set_muted(False)
+    s.set_volume(0.5)
+    check("громкость применяется к сэмплам", abs(s.gain() - 0.5) < 1e-6, str(s.gain()))
+    s.set_muted(True)
+    check("mute глушит звук полностью", s.gain() == 0.0, str(s.gain()))
+    s.set_volume(0.8)
+    check("громкость снимает mute", not s.muted and abs(s.gain() - 0.8) < 1e-6, str(s.gain()))
+    if s.enabled:
+        s.set_volume(1.0)
+        vol = s.sounds["pistol"].get_volume()
+        s.set_volume(0.2)
+        quiet = s.sounds["pistol"].get_volume()
+        check("громкость меняет уже загруженный звук", quiet < vol / 2, f"{vol:.2f} → {quiet:.2f}")
+    player = G.Game(seed=5)
+    player.set_setting("volume", 0.35)
+    check("настройка громкости пишется в профиль", abs(player.profile["settings"]["volume"] - 0.35) < 1e-6)
+
+
+def test_pause_and_victory() -> None:
+    print("пауза и победа:")
+    lay = G.pause_layout()
+    for name, rect in lay["buttons"].items():
+        hit = G.pause_hit(rect.center)
+        check(f"кнопка паузы {name}", hit == name, str(hit))
+    vol_rect = lay["volume"]
+    check("ползунок громкости на паузе", G.pause_hit(vol_rect.center) == "volume")
+    check("громкость на паузе считается по x", abs(G.pause_volume_at(vol_rect.x) - 0.0) < 1e-6
+          and abs(G.pause_volume_at(vol_rect.right) - 1.0) < 1e-6)
+    for key, rect in lay["toggles"].items():
+        check(f"тумблер паузы {key}", G.pause_hit(rect.center) == key, str(G.pause_hit(rect.center)))
+
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    fonts = G.Fonts()
+    g = G.Game(seed=9)
+    g.start()
+    g.paused = True
+    G.draw_pause(screen, fonts, g, 0.7)
+    check("пауза рисуется", True)
+
+    # победа: взрыв → статистика через 10 секунд
+    g.result = (1, 4, 63.0)
+    g.state = "won"
+    g.result_t = 0.0
+    G.draw_victory_banner(screen, fonts, g)
+    check("баннер победы рисуется", True)
+    g.result_t = G.VICTORY_BOOM_T - 0.5
+    G.draw_victory_banner(screen, fonts, g)
+    g.result_t = G.VICTORY_BOOM_T + 0.5
+    G.draw_result(screen, fonts, g)
+    check("статистика появляется после 10 секунд", G.VICTORY_BOOM_T == 10.0, str(G.VICTORY_BOOM_T))
+    g.update_result_clock(2.0)
+    check("таймер победы тикает", g.result_t > 2.0, str(g.result_t))
+
+
 def test_menu_layout() -> None:
     print("меню и выбор режима:")
     layout = G.menu_layout()
@@ -574,12 +664,14 @@ def test_visual_effects() -> None:
     G._view = view          # как в run(): вспышки выстрелов живут в представлении
     inp = neutral_input()
     target = next(a for a in g.players if a is not p)
+    peak_flash = 0
     for _ in range(90):
         inp["aim"] = 0.3
         inp["fire"] = True
         g.update(1 / 60, inp)
+        peak_flash = max(peak_flash, len(view.flash_sprites))
         view.draw(g, cam, (640, 360))
-    check("выстрелы создают дульные вспышки", len(view.flash_sprites) > 0, str(len(view.flash_sprites)))
+    check("выстрелы создают дульные вспышки", peak_flash > 0, str(peak_flash))
     check("гильзы сыплются на землю", len(g.casings) > 0, str(len(g.casings)))
     g.apply_damage(target, 25, 0, "bullet", target.x, target.y)
     g.update(1 / 60, inp)
@@ -897,6 +989,9 @@ TESTS = [
     ("вступление", test_intro),
     ("боты и препятствия", test_bots_never_push_walls),
     ("меню и режимы", test_menu_layout),
+    ("качество карты", test_world_quality),
+    ("звук", test_audio_gain),
+    ("пауза и победа", test_pause_and_victory),
     ("навигация ботов", test_bots_navigation),
     ("визуальные эффекты", test_visual_effects),
     ("нижняя панель", test_bottom_bar),

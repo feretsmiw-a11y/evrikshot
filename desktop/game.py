@@ -361,44 +361,12 @@ class World:
         self.landmarks = []
         self.roads = []      # (x1, y1, x2, y2, width) — для отрисовки и для ИИ
         self.clearing = []   # (x, y, r) открытые поляны: там не растёт лес
+        self.compounds = []  # (x, y, r) кварталы с дворами: лес внутрь не лезет
+        self.pois = []       # (x, y, kind) достопримечательности
 
-        # ---------- 1. регионы 3x3: ровная сетка, никаких наложений
-        cell_w, cell_h = MAP_W / 3, MAP_H / 3
-        names = ZONE_NAMES[:]
-        rnd.shuffle(names)
-        for gy in range(3):
-            for gx in range(3):
-                cx = cell_w * (gx + 0.5) + rnd.uniform(-90, 90)
-                cy = cell_h * (gy + 0.5) + rnd.uniform(-90, 90)
-                r = rnd.randint(230, 330)
-                self.zones.append((cx, cy, r, names[(gy * 3 + gx) % len(names)]))
-                self.clearing.append((cx, cy, r * 1.02))
-
+        # ---------- 0. вспомогательные проверки ------------------------------
         def in_lake(x, y, pad=0):
             return any(dist(x, y, lx, ly) < lr + pad for lx, ly, lr in self.lakes)
-
-        # ---------- 2. дороги: минимальное остовное дерево регионов + пара петель
-        pts = [(z[0], z[1]) for z in self.zones]
-        connected = [0]
-        edges = []
-        while len(connected) < len(pts):
-            best = None
-            for i in connected:
-                for j in range(len(pts)):
-                    if j in connected:
-                        continue
-                    d = dist(*pts[i], *pts[j])
-                    if best is None or d < best[0]:
-                        best = (d, i, j)
-            edges.append((best[1], best[2]))
-            connected.append(best[2])
-        # пара колец, чтобы карта не была «деревом»
-        for _ in range(3):
-            i, j = rnd.sample(range(len(pts)), 2)
-            if (i, j) not in edges and (j, i) not in edges:
-                edges.append((i, j))
-        for i, j in edges:
-            self.roads.append((pts[i][0], pts[i][1], pts[j][0], pts[j][1], ROAD_W))
 
         def near_road(x, y, pad):
             for x1, y1, x2, y2, w in self.roads:
@@ -410,203 +378,333 @@ class World:
             return False
 
         def road_clear(x, y, pad):
-            for x1, y1, x2, y2, w in self.roads:
-                dx, dy = x2 - x1, y2 - y1
-                L2 = dx * dx + dy * dy
-                t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / L2))
-                if dist(x, y, x1 + dx * t, y1 + dy * t) < w / 2 + pad:
-                    return False
-            return True
+            return not near_road(x, y, pad)
 
-        # ---------- 2b. озёра: только там, где нет дорог и далеко от центров
+        def far_from(points, x, y, gap):
+            return all(dist(x, y, px, py) >= gap for px, py in points)
+
+        # ---------- 1. регионы: 3×3 со смещением, имена по сторонам света -----
+        names = ZONE_NAMES[:]
+        rnd.shuffle(names)
+        cell_w, cell_h = MAP_W / 3, MAP_H / 3
+        for gy in range(3):
+            for gx in range(3):
+                cx = cell_w * (gx + 0.5) + rnd.uniform(-120, 120)
+                cy = cell_h * (gy + 0.5) + rnd.uniform(-120, 120)
+                r = rnd.randint(250, 340)
+                self.zones.append((cx, cy, r, names[(gy * 3 + gx) % len(names)]))
+                self.clearing.append((cx, cy, r * 0.95))
+
+        # ---------- 2. дороги: сетка между регионами + диагонали + скругления -
+        pts = [(z[0], z[1]) for z in self.zones]
+        segs = []
+        for row in range(3):
+            for col in range(3):
+                i = row * 3 + col
+                if col < 2:
+                    segs.append((i, i + 1))
+                if row < 2:
+                    segs.append((i, i + 3))
+        # две диагонали «через весь остров» — карта перестаёт быть решёткой
+        segs.append((0, 8))
+        segs.append((2, 6))
+        # добавляем случайный хорд, чтобы часть кварталов шла наискось
+        extra = rnd.sample([(0, 5), (1, 6), (3, 8), (1, 8), (2, 3), (5, 7)], 2)
+        segs.extend(extra)
+
+        def seg_cross(a, b, c, d):
+            """Пересекаются ли отрезки (без общих концов)."""
+            def cr(o, p, q):
+                return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+            d1, d2 = cr(c, d, a), cr(c, d, b)
+            d3, d4 = cr(a, b, c), cr(a, b, d)
+            return (d1 * d2 < 0) and (d3 * d4 < 0)
+
+        def seg_hits_rect(x1, y1, x2, y2, rect):
+            rx, ry, rw, rh = rect
+            # грубая, но достаточная проверка: сэмплы по отрезку
+            steps = max(2, int(dist(x1, y1, x2, y2) // 40))
+            for k in range(steps + 1):
+                t = k / steps
+                x, y = lerp(x1, x2, t), lerp(y1, y2, t)
+                if rx - 10 <= x <= rx + rw + 10 and ry - 10 <= y <= ry + rh + 10:
+                    return True
+            return False
+
+        def add_road(i, j, width=ROAD_W):
+            x1, y1 = pts[i]
+            x2, y2 = pts[j]
+            # сглаживаем: ломаная из двух сегментов со сдвигом середины
+            mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+            nx, ny = -(y2 - y1), (x2 - x1)
+            L = max(1.0, math.hypot(nx, ny))
+            bend = rnd.uniform(-0.16, 0.16)
+            mx += nx / L * bend * dist(x1, y1, x2, y2)
+            my += ny / L * bend * dist(x1, y1, x2, y2)
+            mx = clamp(mx, 260, MAP_W - 260)
+            my = clamp(my, 260, MAP_H - 260)
+            self.roads.append((x1, y1, mx, my, width))
+            self.roads.append((mx, my, x2, y2, width))
+
+        def road_links():
+            """Ломаные дороги — отдельные отрезки, чтобы скругление не ломало рельеф."""
+            return [(r[0], r[1], r[2], r[3]) for r in self.roads]
+
+        grid_edges = [(i, i + 1) for row in range(3) for i in range(row * 3, row * 3 + 2)]
+        grid_edges += [(i, i + 3) for col in range(3) for i in range(col, col + 6, 3)]
+        for i, j in grid_edges:
+            add_road(i, j)
+        # диагонали и хорды — только если не рубят уже проложенные улицы
+        for i, j in segs:
+            if (i, j) in grid_edges or (j, i) in grid_edges:
+                continue
+            if any(seg_cross(pts[i], pts[j], r[0:2], r[2:4]) for r in self.roads):
+                continue
+            add_road(i, j)
+
+        # ---------- 2b. озёра: в кварталах, не на дорогах и не в центре региона
         def zone_dist(x, y):
             return min(dist(x, y, z[0], z[1]) - z[2] for z in self.zones)
 
-        for _ in range(5):
-            for _try in range(80):
-                x = rnd.uniform(420, MAP_W - 420)
-                y = rnd.uniform(420, MAP_H - 420)
-                r = rnd.uniform(140, 230)
-                if zone_dist(x, y) < r + 120:
+        for _ in range(6):
+            for _try in range(120):
+                x = rnd.uniform(430, MAP_W - 430)
+                y = rnd.uniform(430, MAP_H - 430)
+                r = rnd.uniform(150, 240)
+                if zone_dist(x, y) < r + 130:
                     continue
-                if any(dist(x, y, lx, ly) < lr + r + 90 for lx, ly, lr in self.lakes):
+                if any(dist(x, y, lx, ly) < lr + r + 110 for lx, ly, lr in self.lakes):
                     continue
-                if not road_clear(x, y, r + 70):
+                if not road_clear(x, y, r + 80):
                     continue
                 self.lakes.append((x, y, r))
                 break
 
-        # ---------- 4. здания: по 1-2 у каждого региона + пара в глуши
-        def try_building(cx, cy, spread, big=False):
-            for _try in range(50):
-                bw = rnd.randint(190, 280) if big else rnd.randint(140, 230)
-                bh = rnd.randint(160, 240) if big else rnd.randint(120, 200)
-                bx = clamp(cx + rnd.uniform(-spread, spread), 220, MAP_W - bw - 220)
-                by = clamp(cy + rnd.uniform(-spread, spread), 220, MAP_H - bh - 220)
-                if in_lake(bx + bw / 2, by + bh / 2, max(bw, bh) * 0.62):
+        # ---------- 3. дорожная сеть должна обходить воду ---------------------
+        def cut_lakes_from_roads():
+            keep = []
+            for x1, y1, x2, y2, w in self.roads:
+                steps = max(2, int(dist(x1, y1, x2, y2) // 60))
+                wet = any(dist(lerp(x1, x2, k / steps), lerp(y1, y2, k / steps), lx, ly) < lr + 40
+                          for k in range(steps + 1) for lx, ly, lr in self.lakes)
+                if not wet:
+                    keep.append((x1, y1, x2, y2, w))
+            self.roads = keep
+
+        cut_lakes_from_roads()
+
+        # ---------- 4. кварталы: кластеры домов с дворами ---------------------
+        chest_pts = []
+        building_rects = []
+
+        def overlap_rect(rect, pad):
+            x, y, w, h = rect
+            return any(not (x + w + pad < ox or ox + ow + pad < x or
+                            y + h + pad < oy or oy + oh + pad < y)
+                       for ox, oy, ow, oh in building_rects)
+
+        def try_building(cx, cy, spread, big=False, allow_chest=True):
+            for _try in range(70):
+                bw = rnd.randint(210, 300) if big else rnd.randint(150, 240)
+                bh = rnd.randint(170, 250) if big else rnd.randint(130, 210)
+                bx = int(clamp(cx + rnd.uniform(-spread, spread), 260, MAP_W - bw - 260))
+                by = int(clamp(cy + rnd.uniform(-spread, spread), 260, MAP_H - bh - 260))
+                if in_lake(bx + bw / 2, by + bh / 2, max(bw, bh) * 0.55):
                     continue
-                # центр региона всегда остаётся открытой площадкой: здание его не перекрывает
-                if any(bx - 80 < z[0] < bx + bw + 80 and by - 80 < z[1] < by + bh + 80
-                       for z in self.zones):
+                if overlap_rect((bx, by, bw, bh), 70):
                     continue
-                if any(bx < o.x + o.w + 90 and bx + bw > o.x - 90 and
-                       by < o.y + o.h + 90 and by + bh > o.y - 90 for o in self.buildings):
+                # центр региона — открытая арена, дом её не перекрывает
+                if any(dist(bx + bw / 2, by + bh / 2, z[0], z[1]) < z[2] * 0.5 for z in self.zones):
                     continue
-                # дорога не должна проходить сквозь дом
-                if any(_seg_near_rect(x1, y1, x2, y2, bx - 26, by - 26, bw + 52, bh + 52)
-                       for (x1, y1, x2, y2, _w) in self.roads):
+                # дома не ставятся на дорогу, но стоят рядом с ней (вход с улицы)
+                if too_close_to_road((bx, by, bw, bh), 34):
                     continue
-                doors = [("top", rnd.uniform(0.3, 0.7)),
-                         (rnd.choice(("bottom", "left", "right")), rnd.uniform(0.3, 0.7))]
-                if rnd.random() < 0.45:
-                    doors.append((rnd.choice(("left", "right", "bottom")), rnd.uniform(0.3, 0.7)))
+                doors = [("top", rnd.uniform(0.25, 0.75)),
+                         (rnd.choice(("bottom", "left", "right")), rnd.uniform(0.25, 0.75))]
+                if rnd.random() < 0.5:
+                    doors.append((rnd.choice(("left", "right", "bottom")), rnd.uniform(0.25, 0.75)))
                 self.buildings.append(Building(bx, by, bw, bh, doors))
-                if rnd.random() < 0.75:
-                    self.chests.append(Chest(bx + rnd.uniform(40, bw - 40), by + rnd.uniform(40, bh - 40)))
+                building_rects.append((bx, by, bw, bh))
+                if allow_chest and rnd.random() < 0.8:
+                    chest_pts.append((bx + rnd.uniform(60, bw - 60), by + rnd.uniform(60, bh - 60)))
                 return True
             return False
 
+        def too_close_to_road(rect, pad=26):
+            x, y, w, h = rect
+            for x1, y1, x2, y2, _w in self.roads:
+                if _seg_near_rect(x1, y1, x2, y2, x - pad, y - pad, w + pad * 2, h + pad * 2):
+                    return True
+            return False
+
+        # кварталы вокруг каждого региона: 2–4 дома рядом, двор между ними
         for zx, zy, zr, _ in self.zones:
-            for _ in range(rnd.randint(1, 2)):
-                try_building(zx, zy, zr * 0.62, big=rnd.random() < 0.25)
-        for _ in range(4):
-            try_building(rnd.uniform(400, MAP_W - 400), rnd.uniform(400, MAP_H - 400), 260)
+            count = rnd.randint(3, 5)
+            placed = 0
+            ox, oy = zx + rnd.uniform(-zr * 0.45, zr * 0.45), zy + rnd.uniform(-zr * 0.45, zr * 0.45)
+            for k in range(count):
+                a = rnd.uniform(0, math.tau)
+                d = rnd.uniform(0, 170)
+                bx = ox + math.cos(a) * d
+                by = oy + math.sin(a) * d
+                if try_building(bx, by, 60, big=(k == 0 and rnd.random() < 0.3)):
+                    placed += 1
+            if placed >= 2:
+                self.compounds.append((ox, oy, 260))
+
+        # пара одиночных домов в глуши + один хутор
+        for _ in range(8):
+            try_building(rnd.uniform(500, MAP_W - 500), rnd.uniform(500, MAP_H - 500), 240)
 
         def near_building(x, y, pad):
             return any(b.x - pad <= x <= b.x + b.w + pad and b.y - pad <= y <= b.y + b.h + pad
                        for b in self.buildings)
 
         def free_spot(x, y, pad=36):
-            if x < 90 or y < 90 or x > MAP_W - 90 or y > MAP_H - 90:
+            if x < 100 or y < 100 or x > MAP_W - 100 or y > MAP_H - 100:
                 return False
             if in_lake(x, y, 26) or near_building(x, y, pad):
                 return False
-            if near_road(x, y, 8):
+            if near_road(x, y, 10):
                 return False
-            if any(dist(x, y, p.x, p.y) < 42 for p in self.props):
+            if any(dist(x, y, p.x, p.y) < 46 for p in self.props):
                 return False
             return True
 
-        def add_prop(x, y, kind=None):
+        def add_prop(x, y, kind=None, gap=46):
+            if any(dist(x, y, p.x, p.y) < gap for p in self.props):
+                return False
             if not free_spot(x, y):
-                return
-            kind = kind or ("rock" if rnd.random() < 0.18 else "tree")
+                return False
+            kind = kind or ("rock" if rnd.random() < 0.16 else "tree")
             if kind == "rock":
-                r = rnd.uniform(13, 22)
+                r = rnd.uniform(13, 23)
                 self.props.append(Prop(x, y, r, "rock", (141, 148, 155), 150, 150))
             else:
-                r = rnd.uniform(15, 24)
+                r = rnd.uniform(16, 26)
                 color = rnd.choice(((47, 125, 74), (38, 107, 62), (58, 143, 87), (34, 96, 74)))
                 self.props.append(Prop(x, y, r, "tree", color, 90, 90, rnd.uniform(0, 6.28)))
+            return True
 
-        # ---------- 5. лес: плотные рощи по краям регионов, поляны в центре
+        # ---------- 5. лес: плотные рощи, поляны у дорог и в кварталах --------
+        def in_compound(x, y, pad=30):
+            return any(dist(x, y, cx, cy) < cr + pad for cx, cy, cr in self.compounds)
+
         for zx, zy, zr, _ in self.zones:
-            for _ in range(rnd.randint(26, 38)):
+            for _ in range(rnd.randint(30, 44)):
                 a = rnd.uniform(0, math.tau)
-                d = rnd.uniform(zr * 0.55, zr * 1.15)   # лес по кольцу, центр открыт
-                add_prop(zx + math.cos(a) * d, zy + math.sin(a) * d)
-            # несколько деревьев-акцентов внутри
-            for _ in range(rnd.randint(3, 6)):
+                d = rnd.uniform(zr * 0.7, zr * 1.25)
+                x, y = zx + math.cos(a) * d, zy + math.sin(a) * d
+                if in_compound(x, y):
+                    continue
+                add_prop(x, y, gap=52)
+            for _ in range(rnd.randint(2, 5)):      # акценты внутри поляны
                 a = rnd.uniform(0, math.tau)
-                d = rnd.uniform(40, zr * 0.5)
-                if rnd.random() < 0.7:
-                    add_prop(zx + math.cos(a) * d, zy + math.sin(a) * d)
+                d = rnd.uniform(80, zr * 0.55)
+                add_prop(zx + math.cos(a) * d, zy + math.sin(a) * d, gap=150)
 
-        # кустарник вдоль дорог — но не на самой дороге
+        # кусты по обочинам: ровные аллеи вдоль дорог
         for x1, y1, x2, y2, w in self.roads:
-            steps = int(dist(x1, y1, x2, y2) // 90)
+            steps = int(dist(x1, y1, x2, y2) // 70)
             for k in range(steps):
                 t = (k + 0.5) / max(1, steps)
                 px, py = lerp(x1, x2, t), lerp(y1, y2, t)
-                if rnd.random() < 0.45:
+                if rnd.random() < 0.5:
                     side = rnd.choice((-1, 1))
                     a = math.atan2(y2 - y1, x2 - x1) + math.pi / 2 * side
-                    off = w / 2 + rnd.uniform(18, 70)
-                    add_prop(px + math.cos(a) * off, py + math.sin(a) * off)
+                    off = w / 2 + rnd.uniform(14, 40)
+                    add_prop(px + math.cos(a) * off, py + math.sin(a) * off, gap=44)
 
-        # дикий лес в промежутках
-        for _ in range(150):
-            add_prop(rnd.randint(140, MAP_W - 140), rnd.randint(140, MAP_H - 140))
+        # дикий лес в промежутках, но не в кварталах
+        for _ in range(320):
+            x, y = rnd.randint(130, MAP_W - 130), rnd.randint(130, MAP_H - 130)
+            if in_compound(x, y):
+                continue
+            add_prop(x, y, gap=58)
 
-        # ---------- 6. ящики, бочки, сундуки по регионам
+        # ---------- 6. ящики, бочки и сундуки: свои точки, без «гроздей» ------
+        def claim_chest(x, y, min_gap=130):
+            """Сундуки не ставятся ближе min_gap друг к другу и к стенам."""
+            if in_lake(x, y, 30) or near_building(x, y, -6):
+                return False
+            if not far_from(chest_pts, x, y, min_gap):
+                return False
+            chest_pts.append((x, y))
+            return True
+
         for zx, zy, zr, _ in self.zones:
+            # склад во дворе квартала: 2–3 контейнера рядом — это читаемый POI
             for _ in range(rnd.randint(2, 4)):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(40, zr * 0.8)
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(50, zr * 0.75)
                 x, y = zx + math.cos(a) * d, zy + math.sin(a) * d
                 if in_lake(x, y, 20) or near_building(x, y, 10):
                     continue
-                if rnd.random() < 0.55:
+                if rnd.random() < 0.6:
                     self.props.append(Prop(x, y, 14, "crate", (169, 119, 63), 70, 70))
-                    if rnd.random() < 0.5:
-                        self.chests.append(Chest(x + 30, y))
+                    if rnd.random() < 0.45 and claim_chest(x + 34, y, 150):
+                        pass
                 else:
                     self.props.append(Prop(x, y, 11, "barrel", (125, 135, 144), 70, 70))
-            for _ in range(rnd.randint(2, 4)):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(20, zr * 0.7)
-                self.chests.append(Chest(zx + math.cos(a) * d, zy + math.sin(a) * d))
+            for _ in range(rnd.randint(5, 7)):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(40, zr * 0.8)
+                claim_chest(zx + math.cos(a) * d, zy + math.sin(a) * d)
 
-        # ---------- 7. лут: у дорог, в регионах и у зданий
+        # ---------- 6b. достопримечательности: по одной на угол острова ------
+        corners = [self.zones[i] for i in (0, 2, 6, 8)]
+        for i, (zx, zy, zr, _name) in enumerate(corners[:len(LANDMARKS)]):
+            name = LANDMARKS[i]
+            self.zones = [(x, y, r, name if (x, y) == (zx, zy) else nm) for x, y, r, nm in self.zones]
+            self.landmarks.append((zx, zy, name))
+            self.pois.append((zx, zy, "arena"))
+            # открытая арена в центре POI
+            self.props = [p for p in self.props if dist(p.x, p.y, zx, zy) > zr * 0.5]
+            for _ in range(4):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(90, zr * 0.45)
+                claim_chest(zx + math.cos(a) * d, zy + math.sin(a) * d, 160)
+            for _ in range(6):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(80, zr * 0.5)
+                self.loot.append(GroundItem(zx + math.cos(a) * d, zy + math.sin(a) * d, "weapon",
+                                            Weapon(rnd.choice(list(WEAPONS)), roll_rarity(True)),
+                                            rnd.uniform(0, 6.28)))
+
+        # ---------- 7. лут: у дорог, в регионах, в домах ----------------------
         spots = []
         for zx, zy, zr, _ in self.zones:
-            for _ in range(rnd.randint(8, 13)):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(30, zr * 0.9)
+            for _ in range(rnd.randint(9, 14)):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(30, zr * 0.85)
                 x, y = zx + math.cos(a) * d, zy + math.sin(a) * d
                 if not in_lake(x, y, 10):
                     spots.append((x, y))
         for x1, y1, x2, y2, w in self.roads:
-            steps = int(dist(x1, y1, x2, y2) // 130)
+            steps = int(dist(x1, y1, x2, y2) // 120)
             for k in range(steps):
                 t = (k + 0.5) / max(1, steps)
-                if rnd.random() < 0.5:
-                    spots.append((lerp(x1, x2, t) + rnd.uniform(-26, 26),
-                                  lerp(y1, y2, t) + rnd.uniform(-26, 26)))
+                if rnd.random() < 0.45:
+                    spots.append((lerp(x1, x2, t) + rnd.uniform(-24, 24),
+                                  lerp(y1, y2, t) + rnd.uniform(-24, 24)))
         for b in self.buildings:
             for _ in range(rnd.randint(1, 3)):
-                spots.append((b.x + rnd.uniform(30, b.w - 30), b.y + rnd.uniform(30, b.h - 30)))
+                spots.append((b.x + rnd.uniform(40, b.w - 40), b.y + rnd.uniform(40, b.h - 40)))
 
-        def well_inside(x, y, margin=26):
-            """Точка внутри комнаты, отступив от стен здания."""
+        def well_inside(x, y, margin=30):
             return any(b.x + margin < x < b.x + b.w - margin and b.y + margin < y < b.y + b.h - margin
                        for b in self.buildings)
 
         for x, y in spots:
-            if rnd.random() > 0.9 or in_lake(x, y, 12):
+            if rnd.random() > 0.92 or in_lake(x, y, 12):
                 continue
-            # в зданиях лут лежит только в комнате, не в стене
             if near_building(x, y, 6) and not well_inside(x, y):
                 continue
-            if rnd.random() < 0.1:
+            if rnd.random() < 0.12:
                 kind = "shield" if rnd.random() < 0.5 else "medkit"
                 self.loot.append(GroundItem(x, y, kind, None, rnd.uniform(0, 6.28)))
-            elif rnd.random() < 0.14:
+            elif rnd.random() < 0.16:
                 self.loot.append(GroundItem(x, y, "ammo", None, rnd.uniform(0, 6.28)))
             else:
                 wid = rnd.choice(list(WEAPONS))
                 self.loot.append(GroundItem(x, y, "weapon", Weapon(wid, roll_rarity()), rnd.uniform(0, 6.28)))
 
-        # ---------- 8. достопримечательности: по одной в углах карты
-        corners = [self.zones[i] for i in (0, 2, 6, 8) if i < len(self.zones)]
-        rnd.shuffle(corners)
-        for i, (zx, zy, zr, _name) in enumerate(corners[:len(LANDMARKS)]):
-            name = LANDMARKS[i]
-            self.zones = [(x, y, r, name if (x, y) == (zx, zy) else nm) for x, y, r, nm in self.zones]
-            self.landmarks.append((zx, zy, name))
-            # открытая арена: убираем лес в центре
-            self.props = [p for p in self.props if dist(p.x, p.y, zx, zy) > zr * 0.75]
-            for _ in range(8):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(40, zr * 0.6)
-                self.chests.append(Chest(zx + math.cos(a) * d, zy + math.sin(a) * d))
-            for _ in range(6):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(60, zr * 0.7)
-                self.loot.append(GroundItem(zx + math.cos(a) * d, zy + math.sin(a) * d, "weapon",
-                                            Weapon(rnd.choice(list(WEAPONS)), roll_rarity(True)),
-                                            rnd.uniform(0, 6.28)))
-
-        # ---------- 8b. огромные чистые поляны-«арены» для боёв
-        for zx, zy, zr, _ in self.zones:
-            self.props = [p for p in self.props if dist(p.x, p.y, zx, zy) > 120 or p.kind != "tree"]
-
-        # ---------- 9. стены зданий
+        # ---------- 8. стены зданий ------------------------------------------
         self.walls = []
         t, gap = 14, 54
         for b in self.buildings:
@@ -637,7 +735,7 @@ class World:
                     else:
                         self.walls.append((b.x + b.w - t, s0, t, s1 - s0))
 
-        # ---------- 9b. финальная зачистка: ничего не застряло в стенах
+        # ---------- 9. зачистка: ничего не торчит из стен и воды ---------------
         def inside_wall(x, y, pad=2):
             for (wx, wy, ww, wh) in self.walls:
                 if wx - pad < x < wx + ww + pad and wy - pad < y < wy + wh + pad:
@@ -645,10 +743,11 @@ class World:
             return False
 
         self.loot = [i for i in self.loot if not inside_wall(i.x, i.y, 6) or not self.loot]
-        self.chests = [c for c in self.chests if not inside_wall(c.x, c.y, 6)]
+        chest_pts = [(x, y) for x, y in chest_pts if not inside_wall(x, y, 10)]
         self.props = [p for p in self.props if not inside_wall(p.x, p.y, 2)]
+        self.chests = [Chest(x, y) for x, y in chest_pts]
 
-        # ---------- 10. индекс для коллизий и видимости
+        # ---------- 10. индекс для коллизий и видимости -----------------------
         self.wall_grid = {}
         for rect in self.walls:
             wx, wy, ww, wh = rect
@@ -659,30 +758,35 @@ class World:
         for pr in self.props:
             self.prop_grid.setdefault((int(pr.x // CELL), int(pr.y // CELL)), []).append(pr)
 
-        # ---------- 10a. центры локаций — открытые площадки: убираем камни и мелочь
+        # ---------- 10a. центры локаций — открытые площадки -------------------
         for zx, zy, zr, _n in self.zones:
-            self.props = [p for p in self.props if dist(p.x, p.y, zx, zy) > 70]
+            self.props = [p for p in self.props if dist(p.x, p.y, zx, zy) > 80]
         self.prop_grid = {}
         for pr in self.props:
             self.prop_grid.setdefault((int(pr.x // CELL), int(pr.y // CELL)), []).append(pr)
 
-        # ---------- 10b. лут никогда не лежит в стене/дереве: сдвигаем в свободное место
-        def relocate(obj, tries=30):
-            if not self.blocked(obj.x, obj.y, 6):
+        # ---------- 10b. финальный раздвиг: сундуки и лут не в геометрии ------
+        def relocate(obj, tries=30, gap=0.0, others=()):
+            if not self.blocked(obj.x, obj.y, 8) and far_from(others, obj.x, obj.y, gap):
                 return
             for k in range(tries):
                 a = rnd.uniform(0, math.tau)
-                d = 26 + k * 14
-                nx = clamp(obj.x + math.cos(a) * d, 120, MAP_W - 120)
-                ny = clamp(obj.y + math.sin(a) * d, 120, MAP_H - 120)
-                if not self.blocked(nx, ny, 6):
+                d = 30 + k * 16
+                nx = clamp(obj.x + math.cos(a) * d, 130, MAP_W - 130)
+                ny = clamp(obj.y + math.sin(a) * d, 130, MAP_H - 130)
+                if not self.blocked(nx, ny, 8) and far_from(others, nx, ny, gap):
                     obj.x, obj.y = nx, ny
                     return
 
         for item in self.loot:
             relocate(item)
+        placed_chests = []
         for chest in self.chests:
-            relocate(chest)
+            relocate(chest, gap=130, others=placed_chests)
+            placed_chests.append((chest.x, chest.y))
+
+        # ---------- 10c. сколько всего получилось (для баланса и тестов) ------
+        self.chest_count = len(self.chests)
 
     # ---------------------------------------------------------------- запросы
     def near_road(self, x, y, pad=0.0):
@@ -899,6 +1003,7 @@ class Game:
         self.last_frame = None
         self.killcam = None
         self.best = 0
+        self.result_t = None      # сколько секунд прошло с конца матча
         self.load_best()
 
     # ---------------------------------------------------------------- профиль
@@ -982,8 +1087,7 @@ class Game:
         elif self.mode == "build":
             self.player_mats = 900
         elif self.mode == "practice":
-            self.practice = True
-            self.storm_scale = 1e6           # шторм стоит на месте
+            self.practice = True             # шторм стоит: см. update_storm()
             self.loot_bonus = 2
         w = self.world
         zones = list(w.zones)
@@ -1478,6 +1582,7 @@ class Game:
     # ---------------------------------------------------------------- update
     def update(self, dt, inputs):
         if self.state != "playing":
+            self.update_result_clock(dt)
             self.update_particles(dt)
             return
         self.time += dt
@@ -1504,6 +1609,17 @@ class Game:
 
     def update_storm(self, dt):
         s = self.storm
+        if getattr(self, "practice", False):
+            # тренировка: круг не движется и не наносит урона, таймер стоит
+            s["state"] = "wait"
+            s["phase"] = 0
+            s["x"], s["y"], s["r"] = s["sx"], s["sy"], s["sr"]
+            s["timer"] = STORM_PHASES[0]["wait"]
+            s["duration"] = s["timer"]
+            s["dmg"] = 0
+            for a in self.players:
+                a.in_storm = False
+            return
         cfg = STORM_PHASES[min(s["phase"], len(STORM_PHASES) - 1)]
         s["timer"] -= dt * getattr(self, "storm_scale", 1.0)
         if s["state"] == "wait" and s["timer"] <= 0:
@@ -2551,15 +2667,35 @@ class Game:
             t.y -= 46 * dt
         self.texts = [t for t in self.texts if t.life > 0]
 
+    def spawn_victory_fireworks(self):
+        """Салют победы: несколько вспышек по экрану для частиц и звука взрыва."""
+        p = self.player
+        if p is None:
+            return
+        for i in range(5):
+            a = i / 5 * math.tau
+            x = p.x + math.cos(a) * random.uniform(80, 220)
+            y = p.y + math.sin(a) * random.uniform(80, 220)
+            self.add_particles(x, y, 26, (255, 214, 130) if i % 2 else (255, 168, 88),
+                               speed=300, life=1.2, size=4.0)
+            self.add_text(x, y, "ПОБЕДА!", GOLD)
+
+    def update_result_clock(self, dt):
+        if self.state in ("won", "dead"):
+            self.result_t = (self.result_t or 0.0) + dt
+
     def check_end(self, dt):
         if self.state != "playing":
             return
         if self.player.alive and self.alive_count == 1:
             self.state = "won"
+            self.result_t = 0.0
             self.result = (1, self.kills, self.time)
             self.record_match()
+            self.shake = 12.0
             if _sfx:
                 _sfx.win()
+                _sfx.play("boom")
             return
         if not self.player.alive:
             if self.spectate_t is None:
@@ -2567,6 +2703,7 @@ class Game:
             self.spectate_t -= dt
             if self.spectate_t <= 0:
                 self.state = "dead"
+                self.result_t = 0.0
                 place = self.alive_count + 1
                 self.result = (place, self.kills, self.time)
                 self.record_match()
@@ -2630,6 +2767,7 @@ class Sfx:
     def __init__(self):
         self.enabled = False
         self.volume = 0.7
+        self.muted = False
         try:
             if not pygame.mixer.get_init():
                 pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
@@ -2659,6 +2797,12 @@ class Sfx:
             self.sounds["heal"] = self._arp([392, 523], 0.12, 0.15)
             self.sounds["lose"] = self._tone(300, 90, 0.5)
             self.sounds["win"] = self._arp([523, 659, 784, 1046], 0.18, 0.22)
+            self.sounds["click"] = self._tone(880, 660, 0.05, 0.12)
+            self.sounds["back"] = self._tone(520, 380, 0.06, 0.12)
+            self.sounds["toggle"] = self._tone(660, 990, 0.06, 0.14)
+            self.sounds["boom"] = self._boom()
+        # базовая громкость каждого сэмпла: мастер-громкость и mute применяются к ней
+        self.base = {k: 0.9 for k in self.sounds}
 
     def _tone(self, f0, f1, dur, volume=0.25):
         import array
@@ -2682,14 +2826,61 @@ class Sfx:
     def win(self):
         self.play("win")
 
-    def set_volume(self, volume):
-        self.volume = clamp(volume, 0.0, 1.0)
+    def gain(self):
+        """Итоговая громкость: 0 при mute, иначе мастер-громкость."""
+        if getattr(self, "muted", False):
+            return 0.0
+        return clamp(getattr(self, "volume", 0.7), 0.0, 1.0)
+
+    def apply_gain(self):
+        """Проставляет громкость всем сэмплам — в том числе уже играющим."""
+        g = self.gain()
+        for name, snd in self.sounds.items():
+            if name.startswith("_"):
+                continue
+            try:
+                snd.set_volume(g * self.base.get(name, 0.9))
+            except Exception:
+                pass
         try:
             ch = getattr(self, "_amb_channel", None)
             if ch:
-                ch.set_volume(0.55 * self.volume)
+                ch.set_volume(0.55 * g)
         except Exception:
             pass
+        if g <= 0.0:
+            try:
+                pygame.mixer.stop()
+            except Exception:
+                pass
+
+    def set_volume(self, volume):
+        self.volume = clamp(volume, 0.0, 1.0)
+        if self.volume > 0.0:
+            self.muted = False
+        self.apply_gain()
+
+    def set_muted(self, muted):
+        self.muted = bool(muted)
+        self.apply_gain()
+
+    def _boom(self):
+        """Взрыв победы: низкий удар + шумовой хвост."""
+        import array
+        rate = 22050
+        dur = 1.1
+        n = int(rate * dur)
+        data = array.array("h")
+        prev = 0.0
+        for i in range(n):
+            t = i / rate
+            k = i / n
+            env = math.exp(-3.2 * k)
+            noise = random.uniform(-1, 1)
+            prev += 0.25 * (noise - prev)
+            body = math.sin(2 * math.pi * (90 - 55 * k) * t) * (1 - k) ** 2
+            data.append(int(32767 * clamp(0.55 * env * (prev * 0.7 + body), -1, 1)))
+        return pygame.mixer.Sound(buffer=data.tobytes())
 
     def start_ambient(self):
         """Тихий ветер фоном: держит тишину «живой», без внешних файлов."""
@@ -2711,7 +2902,7 @@ class Sfx:
         snd = pygame.mixer.Sound(buffer=data.tobytes())
         self.sounds["_amb"] = snd
         ch = snd.play(loops=-1)
-        ch.set_volume(0.55 * getattr(self, "volume", 0.7))
+        ch.set_volume(0.55 * self.gain())
         self._amb_channel = ch
 
     def stop_ambient(self):
@@ -2792,10 +2983,14 @@ class Sfx:
         s = self.sounds.get(name)
         if not s:
             return
+        g = self.gain()
+        if g <= 0.0:
+            return
         vol = clamp(1.0 - distance / 1400.0, 0.0, 1.0)
         if vol <= 0.02:
             return
-        s.set_volume(vol * 0.9 * getattr(self, "volume", 0.7))
+        self.base[name] = clamp(vol * 0.9, 0.0, 1.0)
+        s.set_volume(self.base[name] * g)
         s.play()
 
 
@@ -3519,8 +3714,9 @@ class View:
             self.draw_bloom(game)
         self.draw_foreground(game, cam)
         self.draw_vignette()
-        self.draw_hud(game, mouse_screen)
-        self.draw_widgets(game, cam)
+        if not getattr(self, "hide_hud", False):
+            self.draw_hud(game, mouse_screen)
+            self.draw_widgets(game, cam)
 
     def draw_splats(self, game, cam):
         """Кровь и подпалины остаются на земле — следы боя."""
@@ -5987,95 +6183,274 @@ def _draw_menu_settings(screen, fonts, rects, settings):
     screen.blit(txt, (done.centerx - txt.get_width() / 2, done.centery - txt.get_height() / 2))
 
 
+VICTORY_BOOM_T = 10.0      # через сколько секунд после победы проявляется статистика
+
+
+def _victory_progress(game):
+    """Сколько секунд прошло с момента победы и в какой мы фазе."""
+    if game.result_t is None:
+        # кадр сразу после победы: считаем от нуля
+        return 0.0
+    return max(0.0, game.result_t)
+
+
+def _explosion(screen, cx, cy, age, seed=3):
+    """Взрыв победы: ударные кольца, вспышка, лучи и уходящие искры."""
+    if age < 0:
+        return
+    rnd = random.Random(seed)
+    # вспышка — короткая и умеренная. BLEND_RGB_ADD не учитывает альфу, поэтому
+    # цвет сразу умножаем на коэффициент: иначе кадр выжигается в белое.
+    if age < 0.42:
+        k = age / 0.42
+        rad = int(110 + 380 * k)
+        a = (1 - k) ** 2 * 0.55
+        if a > 0.01:
+            flash = pygame.Surface((rad * 2, rad * 2))
+            flash.fill((0, 0, 0))
+            steps = 14
+            for i in range(steps):
+                r = int(rad * (1 - i / steps))
+                if r < 2:
+                    continue
+                q = (i / steps)
+                col = (int(150 * a * (1 - q) ** 1.2), int(118 * a * (1 - q) ** 1.2),
+                       int(58 * a * (1 - q) ** 1.2))
+                pygame.draw.circle(flash, col, (rad, rad), r)
+            screen.blit(flash, (cx - rad, cy - rad), special_flags=pygame.BLEND_RGB_ADD)
+    # кольца
+    for i, delay in enumerate((0.0, 0.16, 0.34)):
+        k = (age - delay) / 1.5
+        if 0 <= k <= 1:
+            r = int(70 + 620 * (k ** 0.6))
+            alpha = int(140 * (1 - k) ** 1.5)
+            ring = pygame.Surface((r * 2 + 8, r * 2 + 8), pygame.SRCALPHA)
+            pygame.draw.circle(ring, (255, 210, 120, alpha), (r + 4, r + 4), r,
+                               max(2, int(16 * (1 - k))))
+            pygame.draw.circle(ring, (255, 255, 240, alpha // 2), (r + 4, r + 4), max(1, r - 10),
+                               max(1, int(5 * (1 - k))))
+            screen.blit(ring, (cx - r - 4, cy - r - 4))
+    # лучи
+    if age < 1.0:
+        k = age / 1.0
+        rays = pygame.Surface((WIDTH, HEIGHT))
+        rays.fill((0, 0, 0))
+        n = 18
+        strength = 0.5 * (1 - k) ** 1.3
+        for i in range(n):
+            a = i / n * math.tau + random.Random(seed + i).uniform(-0.1, 0.1)
+            length = (110 + 460 * (i % 5) / 4) * (1 + k * 0.5)
+            w = max(1, int(9 * (1 - k)))
+            x1, y1 = cx + math.cos(a) * 56, cy + math.sin(a) * 56
+            x2, y2 = cx + math.cos(a) * (56 + length), cy + math.sin(a) * (56 + length)
+            col = (int(150 * strength), int(120 * strength), int(60 * strength))
+            pygame.draw.line(rays, col, (x1, y1), (x2, y2), w)
+        screen.blit(rays, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+    # искры и осколки
+    for i in range(46):
+        rr = random.Random(seed * 31 + i)
+        a = rr.uniform(0, math.tau)
+        speed = rr.uniform(180, 760)
+        life = rr.uniform(0.7, 1.9)
+        if age > life:
+            continue
+        t = age
+        x = cx + math.cos(a) * speed * t
+        y = cy + math.sin(a) * speed * t + 0.5 * 520 * t * t
+        fade = 1 - age / life
+        col = (255, 236, 190) if i % 3 else (255, 176, 96)
+        pygame.draw.circle(screen, col, (int(x), int(y)), max(1, int(6 * fade) + 1))
+        pygame.draw.line(screen, (*col, int(120 * fade)), (x, y),
+                         (x - math.cos(a) * 14 * fade, y - math.sin(a) * 14 * fade), 2)
+
+
+def draw_victory_banner(screen, fonts, game):
+    """Первые 10 секунд после победы: взрыв, «ПОБЕДА!» и место для статистики."""
+    age = _victory_progress(game)
+    # тёплое затемнение
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill((6, 10, 18, 96))
+    for i in range(24):
+        a = int(120 * (i / 24) ** 1.5)
+        pygame.draw.rect(overlay, (6, 10, 18, a), (0, i * HEIGHT // 24, WIDTH, HEIGHT // 24 + 2))
+    screen.blit(overlay, (0, 0))
+
+    cx, cy = WIDTH / 2, HEIGHT * 0.42
+    _explosion(screen, cx, cy, age)
+
+    # «ПОБЕДА!» вылетает из взрыва с пружиной
+    pop = 0.0 if age < 0.12 else clamp((age - 0.12) / 0.5, 0, 1)
+    ease = 1 - (1 - pop) ** 3
+    scale = 0.45 + 0.55 * ease + 0.06 * math.sin(pop * math.pi)
+    title = fonts.big.render("ПОБЕДА!", True, (255, 240, 205))
+    shadow = fonts.big.render("ПОБЕДА!", True, (255, 170, 60))
+    tw = int(title.get_width() * scale)
+    th = int(title.get_height() * scale)
+    title = pygame.transform.smoothscale(title, (max(1, tw), max(1, th)))
+    shadow = pygame.transform.smoothscale(shadow, (max(1, tw), max(1, th)))
+    # ореол
+    glow = pygame.Surface((tw + 160, th + 120), pygame.SRCALPHA)
+    for i in range(10):
+        a = int(26 * (1 - i / 10) * ease)
+        pygame.draw.ellipse(glow, (255, 190, 90, a), glow.get_rect().inflate(-i * 10, -i * 8))
+    screen.blit(glow, (cx - glow.get_width() / 2, cy - glow.get_height() / 2))
+    screen.blit(shadow, (cx - tw / 2 + 4, cy - th / 2 + 4))
+    screen.blit(title, (cx - tw / 2, cy - th / 2))
+
+    # подпись
+    if age > 0.7:
+        k = clamp((age - 0.7) / 0.6, 0, 1)
+        place, kills, secs = game.result or (1, 0, 0)
+        lines = [
+            (f"Ты последний выживший · {kills} убийств", fonts.mid, (235, 240, 250)),
+            (f"место 1 из {len(game.players)} · {int(secs // 60)}:{int(secs % 60):02d} в матче",
+             fonts.small, (170, 186, 206)),
+        ]
+        for i, (text, font, col) in enumerate(lines):
+            sur = font.render(text, True, col)
+            sur.set_alpha(int(255 * k))
+            screen.blit(sur, (WIDTH / 2 - sur.get_width() / 2, cy + 92 + i * 34))
+
+    # таймер до статистики
+    if age < VICTORY_BOOM_T:
+        left = max(0.0, VICTORY_BOOM_T - age)
+        label = fonts.small.render("СТАТИСТИКА ЧЕРЕЗ", True, (150, 166, 186))
+        screen.blit(label, (WIDTH / 2 - label.get_width() / 2, HEIGHT - 120))
+        num = fonts.title.render(f"{left:0.1f} c", True, GOLD)
+        screen.blit(num, (WIDTH / 2 - num.get_width() / 2, HEIGHT - 96))
+        bar = pygame.Rect(WIDTH / 2 - 140, HEIGHT - 48, 280, 8)
+        pygame.draw.rect(screen, (26, 34, 48), bar, border_radius=4)
+        done = bar.width * (1 - left / VICTORY_BOOM_T)
+        pygame.draw.rect(screen, GOLD, (bar.x, bar.y, done, bar.height), border_radius=4)
+        hint = fonts.tiny.render("Enter — статистика сразу · Esc — в меню", True, MUTED)
+        screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 32))
+    else:
+        hint = fonts.tiny.render("считаем статистику…", True, MUTED)
+        screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 40))
+
+
 def draw_result(screen, fonts, game):
-    """Итоги матча: затемнение, заголовок, шесть карточек и рекорд."""
+    """Экран итогов: пьедестал с местом, карточки статистики, рекорд и кнопки."""
     won = game.state == "won"
-    if getattr(game, "last_frame", None) is not None:
+    if not won and getattr(game, "last_frame", None) is not None:
         ghost = game.last_frame.copy()
-        ghost.set_alpha(70)
+        ghost.set_alpha(60)
         screen.blit(ghost, (0, 0))
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((5, 9, 16, 215))
+    overlay.fill((5, 9, 16, 226))
     screen.blit(overlay, (0, 0))
+
+    t = _victory_progress(game) if won else 0.0
+    appear = clamp((t - VICTORY_BOOM_T) / 0.45, 0, 1) if won else 1.0
+    ease = 1 - (1 - appear) ** 3
+    dy = int((1 - ease) * 26)
+    alpha = int(255 * ease)
+    shown = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+
     place, kills, secs = game.result or (1, 0, 0)
+    accent = GOLD if won else (255, 143, 155)
 
-    # заголовок с плашкой (плашка рисуется первой, текст — поверх)
-    title = fonts.big.render("ПОБЕДА!" if won else "Ты устранён", True, GOLD if won else (255, 143, 155))
-    crown = pygame.Surface((title.get_width() + 80, 92), pygame.SRCALPHA)
-    pygame.draw.rect(crown, (255, 209, 102, 30) if won else (255, 95, 109, 22),
-                     (0, 0, crown.get_width(), 92), border_radius=20)
-    pygame.draw.rect(crown, (255, 209, 102, 90) if won else (255, 95, 109, 70),
-                     (0, 0, crown.get_width(), 92), 1, border_radius=20)
-    screen.blit(crown, (WIDTH / 2 - crown.get_width() / 2, 44))
-    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, 62))
+    # ---------------------------------------------------------- шапка
+    head = fonts.big.render("ПОБЕДА!" if won else "Ты устранён", True, accent)
+    head_y = 34 - dy
+    shown.blit(head, (WIDTH / 2 - head.get_width() / 2, head_y))
+    sub_txt = ("Ты последний выживший на острове." if won
+               else f"Место {place} из {len(game.players)}")
+    sub = fonts.mid.render(sub_txt, True, (208, 218, 232))
+    shown.blit(sub, (WIDTH / 2 - sub.get_width() / 2, head_y + 66))
 
-    sub = fonts.mid.render("Ты последний выживший на острове." if won else f"Место {place} из {TOTAL_PLAYERS}",
-                           True, (205, 216, 230))
-    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 150))
+    # крупный бейдж места
+    badge = pygame.Surface((150, 150), pygame.SRCALPHA)
+    pygame.draw.circle(badge, (14, 20, 32, 235), (75, 75), 72)
+    pygame.draw.circle(badge, (*accent, 210), (75, 75), 72, 3)
+    pygame.draw.circle(badge, (*accent, 40), (75, 75), 62)
+    num = fonts.title.render("#" + str(place), True, accent)
+    big = pygame.transform.smoothscale(num, (int(num.get_width() * 1.3), int(num.get_height() * 1.3)))
+    badge.blit(big, (75 - big.get_width() / 2, 52))
+    lab = fonts.tiny.render("МЕСТО", True, MUTED)
+    badge.blit(lab, (75 - lab.get_width() / 2, 96))
+    shown.blit(badge, (WIDTH / 2 - 75, head_y + 100))
 
+    # ---------------------------------------------------------- карточки
     acc = 100.0 * game.stats["hits"] / max(1, game.stats["shots"])
     stats = [
-        ("#" + str(place), "МЕСТО", WHITE),
         (str(kills), "УБИЙСТВА", GOLD),
         (f"{int(secs // 60)}:{int(secs % 60):02d}", "ВРЕМЯ", WHITE),
         (str(int(game.xp_total)), "ОПЫТ", (150, 220, 255)),
         (f"{int(acc)}%", "ТОЧНОСТЬ", (150, 255, 180)),
         (str(int(game.stats["damage"])), "УРОН", (255, 170, 150)),
+        (str(game.stats.get("built", 0)), "ПОСТРОЕК", (190, 200, 255)),
     ]
-    cw, ch, gap = 168, 92, 16
+    cw, ch, gap = 168, 76, 14
     total = cw * 3 + gap * 2
     x0 = WIDTH / 2 - total / 2
+    base_y = head_y + 266
     for i, (value, label, col) in enumerate(stats):
         col_i, row = i % 3, i // 3
+        delay = clamp((appear - i * 0.05) / 0.6, 0, 1)
+        off = int((1 - delay) * 22)
         x = x0 + col_i * (cw + gap)
-        y = 196 + row * (ch + 14)
+        y = base_y + row * (ch + 10) + off
         box = pygame.Surface((cw, ch), pygame.SRCALPHA)
-        pygame.draw.rect(box, (14, 20, 32, 200), (0, 0, cw, ch), border_radius=14)
-        pygame.draw.rect(box, (*col, 26), (0, 0, cw, ch // 2), border_radius=14)
-        pygame.draw.rect(box, (*col, 120), (0, 0, cw, ch), 1, border_radius=14)
-        pygame.draw.line(box, (*col, 170), (14, 1), (cw - 14, 1), 2)
-        screen.blit(box, (x, y))
+        pygame.draw.rect(box, (13, 19, 31, 220), (0, 0, cw, ch), border_radius=14)
+        pygame.draw.rect(box, (*col, 24), (0, 0, cw, ch // 2), border_radius=14)
+        pygame.draw.rect(box, (*col, 120), (0, 0, cw, ch), 2, border_radius=14)
+        pygame.draw.line(box, (*col, 190), (14, 1), (cw - 14, 1), 2)
+        shown.blit(box, (x, y))
         v = fonts.title.render(value, True, col)
-        # длинное число (опыт/урон) вписываем в карточку
-        while v.get_width() > cw - 24 and fonts.title.get_height() > 18:
-            v = pygame.transform.smoothscale(v, (int(v.get_width() * 0.92), int(v.get_height() * 0.92)))
-        screen.blit(v, (x + cw / 2 - v.get_width() / 2, y + 16))
+        while v.get_width() > cw - 26 and v.get_height() > 16:
+            v = pygame.transform.smoothscale(v, (int(v.get_width() * 0.9), int(v.get_height() * 0.9)))
+        shown.blit(v, (x + cw / 2 - v.get_width() / 2, y + 9))
         lab = fonts.tiny.render(label, True, MUTED)
-        screen.blit(lab, (x + cw / 2 - lab.get_width() / 2, y + 62))
+        shown.blit(lab, (x + cw / 2 - lab.get_width() / 2, y + ch - 22))
+        shown.set_alpha(255)
 
+    # ---------------------------------------------------------- рекорд
     mode_name = MODES.get(game.mode, MODES["solo"])["name"]
     mode_best = game.best_for_mode()
     new_rec = kills > 0 and kills >= mode_best
-    best_txt = (f"Рекорд {mode_name}: {mode_best} убийств"
-                + ("  ·  НОВЫЙ РЕКОРД!" if new_rec else "")
-                + f"   ·   побед: {game.profile.get('wins', 0)} из {game.profile.get('matches', 0)}")
-    b = View._fit(fonts, best_txt, WIDTH - 160, GOLD)
-    screen.blit(b, (WIDTH / 2 - b.get_width() / 2, 404))
+    prof = game.profile
+    best_txt = (f"{mode_name} · рекорд {mode_best} убийств"
+                + ("  ·  НОВЫЙ РЕКОРД!" if new_rec else ""))
+    b = View._fit(fonts, best_txt, WIDTH - 200, GOLD if new_rec else (200, 214, 232))
+    shown.blit(b, (WIDTH / 2 - b.get_width() / 2, base_y + 2 * (ch + 10) + 6))
+    sub2 = fonts.tiny.render(
+        f"матчей {prof.get('matches', 0)} · побед {prof.get('wins', 0)} · "
+        f"убийств {prof.get('kills', 0)}", True, MUTED)
+    shown.blit(sub2, (WIDTH / 2 - sub2.get_width() / 2, base_y + 2 * (ch + 10) + 30))
 
-    # две кнопки: ещё попытка и выход в меню (обе кликабельны)
-    for rect, label, col, hot in ((result_buttons()[0], "ENTER — ЕЩЁ РАЗ", GOLD, True),
-                                  (result_buttons()[1], "МЕНЮ", (210, 220, 234), False)):
+    # ---------------------------------------------------------- кнопки
+    for rect, label, hot, col in ((result_buttons()[0], "ENTER — ЕЩЁ РАЗ", True, GOLD),
+                                  (result_buttons()[1], "В МЕНЮ", False, (210, 220, 234))):
         txt = fonts.mid.render(label, True, (36, 26, 3) if hot else WHITE)
         card = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
         if hot:
-            pulse = 0.5 + 0.5 * math.sin(game.time * 3.0)
+            pulse = 0.5 + 0.5 * math.sin((game.result_t or 0) * 3.0)
             pygame.draw.rect(card, (*[int(c * (0.86 + 0.14 * pulse)) for c in GOLD], 255),
                              (0, 0, rect.width, rect.height), border_radius=14)
+            pygame.draw.rect(card, (255, 244, 214, 140), (2, 2, rect.width - 4, rect.height // 2),
+                             border_radius=12)
         else:
-            pygame.draw.rect(card, (18, 24, 36, 225), (0, 0, rect.width, rect.height), border_radius=14)
-            pygame.draw.rect(card, (200, 214, 232, 120), (0, 0, rect.width, rect.height), 1,
+            pygame.draw.rect(card, (18, 24, 36, 235), (0, 0, rect.width, rect.height), border_radius=14)
+            pygame.draw.rect(card, (200, 214, 232, 130), (0, 0, rect.width, rect.height), 2,
                              border_radius=14)
-        screen.blit(card, rect.topleft)
-        screen.blit(txt, (rect.centerx - txt.get_width() / 2, rect.centery - txt.get_height() / 2))
+        shown.blit(card, rect.topleft)
+        shown.blit(txt, (rect.centerx - txt.get_width() / 2, rect.centery - txt.get_height() / 2))
     hint = fonts.tiny.render("Enter — ещё раз · Backspace — в меню · F11 — полный экран", True, MUTED)
-    screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, 526))
+    shown.blit(hint, (WIDTH / 2 - hint.get_width() / 2, result_buttons()[0].bottom + 18))
+
+    if alpha < 255:
+        shown.set_alpha(alpha)
+    elif won and appear <= 0:
+        return
+    screen.blit(shown, (0, 0))
 
 
 def result_buttons():
     """Две кнопки на экране результата: «ещё раз» и «в меню»."""
     h = 54
-    play = pygame.Rect(WIDTH / 2 - 260, 446, 244, h)
-    menu = pygame.Rect(WIDTH / 2 + 16, 446, 244, h)
+    play = pygame.Rect(WIDTH / 2 - 260, 528, 244, h)
+    menu = pygame.Rect(WIDTH / 2 + 16, 528, 244, h)
     return (play, menu)
 
 
@@ -6089,61 +6464,210 @@ def result_hit(pos):
     return None
 
 
-def draw_pause(screen, fonts, game=None, volume=0.7):
+def self_xp_need(game, player):
+    """Сколько опыта нужно до следующего уровня (та же формула, что в game.add_xp)."""
+    return getattr(game, "XP_PER_LEVEL", 100) * max(1, player.level)
+
+
+def pause_layout():
+    """Геометрия паузы: статистика слева, звук и настройки справа, кнопки снизу."""
+    card = pygame.Rect(90, 84, WIDTH - 180, HEIGHT - 168)
+    left = pygame.Rect(card.x + 28, card.y + 92, 470, card.height - 190)
+    right = pygame.Rect(left.right + 28, card.y + 92, card.right - left.right - 56, left.height)
+    volume = pygame.Rect(right.x + 118, right.y + 54, right.width - 190, 16)
+    buttons = {
+        "resume": pygame.Rect(card.x + 28, card.bottom - 82, 236, 54),
+        "menu": pygame.Rect(card.x + 28 + 252, card.bottom - 82, 200, 54),
+        "quit": pygame.Rect(card.right - 28 - 200, card.bottom - 82, 200, 54),
+    }
+    toggles = {}
+    labels = ("muted", "show_fps", "screen_shake", "aim_assist")
+    for i, key in enumerate(labels):
+        toggles[key] = pygame.Rect(right.x + 16 + (i % 2) * (right.width // 2),
+                                   right.y + 100 + (i // 2) * 52, 52, 26)
+    return dict(card=card, left=left, right=right, volume=volume, buttons=buttons, toggles=toggles)
+
+
+def pause_hit(pos):
+    """Что нажали на паузе: resume / menu / quit / volume / ключ настройки."""
+    lay = pause_layout()
+    for name, rect in lay["buttons"].items():
+        if rect.collidepoint(pos):
+            return name
+    if lay["volume"].inflate(10, 22).collidepoint(pos):
+        return "volume"
+    for name, rect in lay["toggles"].items():
+        if rect.inflate(140, 18).collidepoint(pos):
+            return name
+    return None
+
+
+def pause_volume_at(x):
+    lay = pause_layout()
+    return clamp((x - lay["volume"].x) / max(1, lay["volume"].width), 0.0, 1.0)
+
+
+def _pause_toggle(screen, rect, on, fonts, label, hint=""):
+    col = GOLD if on else (104, 118, 138)
+    pygame.draw.rect(screen, (18, 26, 38) if not on else (58, 45, 17), rect, border_radius=rect.height // 2)
+    pygame.draw.rect(screen, col, rect, 2, border_radius=rect.height // 2)
+    knob = 20
+    kx = rect.right - knob - 3 if on else rect.left + 3
+    pygame.draw.rect(screen, col, (kx, rect.y + 3, knob, rect.height - 6), border_radius=knob // 2)
+    txt = fonts.small.render(label, True, (222, 232, 244) if on else (150, 164, 182))
+    screen.blit(txt, (rect.right + 12, rect.centery - txt.get_height() / 2))
+    if hint:
+        h = fonts.tiny.render(hint, True, MUTED)
+        screen.blit(h, (rect.right + 12, rect.centery + 8))
+
+
+def draw_pause(screen, fonts, game=None, volume=0.7, dragging=False):
+    """Пауза 2.0: стеклянная карточка, живая статистика, звук и настройки без выхода в меню."""
     # размытие заднего плана: уменьшение и мягкое растяжение = дешёвое стекло
-    small = pygame.transform.smoothscale(screen, (WIDTH // 8, HEIGHT // 8))
+    small = pygame.transform.smoothscale(screen, (WIDTH // 10, HEIGHT // 10))
     blurred = pygame.transform.smoothscale(small, (WIDTH, HEIGHT))
     screen.blit(blurred, (0, 0))
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((6, 10, 20, 170))
+    overlay.fill((4, 8, 15, 186))
     screen.blit(overlay, (0, 0))
-    title = fonts.big.render("ПАУЗА", True, WHITE)
-    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, 96))
-    sub = fonts.small.render("матч остановлен · прогресс сохранён", True, MUTED)
-    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 158))
 
-    # текущая статистика матча
-    if game:
+    lay = pause_layout()
+    card = lay["card"]
+    _panel(screen, card, (12, 19, 30), alpha=232, stroke=(96, 116, 142), radius=24, width=2)
+    # золотая линия-акцент сверху карточки
+    accent = pygame.Surface((card.width - 60, 3), pygame.SRCALPHA)
+    for i in range(accent.get_width()):
+        a = int(200 * (1 - abs(i / accent.get_width() - 0.5) * 2) ** 1.5)
+        pygame.draw.line(accent, (*GOLD, a), (i, 0), (i, 3))
+    screen.blit(accent, (card.x + 30, card.y + 2))
+
+    title = fonts.big.render("ПАУЗА", True, (255, 248, 228))
+    screen.blit(title, (card.x + 30, card.y + 20))
+    sub = fonts.small.render("матч остановлен · Enter — продолжить", True, (150, 166, 186))
+    screen.blit(sub, (card.x + 34, card.y + 74))
+    if game is not None and getattr(game, "player", None) is not None:
+        team = fonts.small.render(
+            f"{MODES.get(game.mode, MODES['solo'])['name']} · "
+            f"{DIFF_META.get(game.difficulty, DIFF_META['normal'])['label']}",
+            True, GOLD)
+        screen.blit(team, (card.right - 30 - team.get_width(), card.y + 28))
+        tsec = int(game.time)
+        tm = fonts.tiny.render(f"{tsec // 60}:{tsec % 60:02d} в матче", True, (150, 166, 186))
+        screen.blit(tm, (card.right - 30 - tm.get_width(), card.y + 56))
+
+    # ---------------------------------------------------------- статистика
+    left = lay["left"]
+    _panel(screen, left, (16, 24, 38), alpha=170, stroke=(66, 84, 106), radius=18, width=1)
+    head = fonts.small.render("ЭТОТ МАТЧ", True, GOLD)
+    screen.blit(head, (left.x + 18, left.y + 14))
+    if game is not None:
+        p = game.player
         acc = 100.0 * game.stats["hits"] / max(1, game.stats["shots"])
-        rows = [(str(game.kills), "УБИЙСТВА", GOLD), (str(game.alive_count), "ЖИВЫХ", WHITE),
-                (f"{int(acc)}%", "ТОЧНОСТЬ", (150, 255, 180)),
-                (f"{game.player.level if game.player else 1}", "УРОВЕНЬ", (150, 220, 255))]
-        cw, gap = 150, 14
-        x0 = WIDTH / 2 - (cw * 4 + gap * 3) / 2
-        for i, (value, label, col) in enumerate(rows):
-            x = x0 + i * (cw + gap)
-            box = pygame.Surface((cw, 74), pygame.SRCALPHA)
-            pygame.draw.rect(box, (16, 24, 38, 190), (0, 0, cw, 74), border_radius=12)
-            pygame.draw.rect(box, (*col, 26), (0, 0, cw, 34), border_radius=12)
-            pygame.draw.rect(box, (*col, 120), (0, 0, cw, 74), 1, border_radius=12)
-            pygame.draw.line(box, (*col, 170), (12, 1), (cw - 12, 1), 2)
-            screen.blit(box, (x, 196))
+        cells = [
+            (str(game.kills), "УБИЙСТВА", GOLD),
+            (f"#{game.alive_count}", "ЖИВЫХ", WHITE),
+            (f"{int(acc)}%", "ТОЧНОСТЬ", (150, 255, 180)),
+            (f"{int(p.hp) if p else 0}", "ЗДОРОВЬЕ", (255, 150, 150)),
+            (f"{int(game.xp_total)}", "ОПЫТ", (150, 220, 255)),
+            (f"{int(game.stats['damage'])}", "УРОН", (255, 190, 150)),
+        ]
+        cw, ch, gap = (left.width - 36 - 20) // 3, 74, 10
+        for i, (value, label, col) in enumerate(cells):
+            col_i, row = i % 3, i // 3
+            x = left.x + 18 + col_i * (cw + gap)
+            y = left.y + 48 + row * (ch + 12)
+            box = pygame.Surface((cw, ch), pygame.SRCALPHA)
+            pygame.draw.rect(box, (12, 18, 29, 210), (0, 0, cw, ch), border_radius=12)
+            pygame.draw.rect(box, (*col, 28), (0, 0, cw, ch // 2), border_radius=12)
+            pygame.draw.rect(box, (*col, 110), (0, 0, cw, ch), 1, border_radius=12)
+            screen.blit(box, (x, y))
             v = fonts.title.render(value, True, col)
-            screen.blit(v, (x + cw / 2 - v.get_width() / 2, 208))
+            while v.get_width() > cw - 16 and v.get_width() > 24:
+                v = pygame.transform.smoothscale(v, (int(v.get_width() * 0.9), int(v.get_height() * 0.9)))
+            screen.blit(v, (x + cw / 2 - v.get_width() / 2, y + 12))
             lab = fonts.tiny.render(label, True, MUTED)
-            screen.blit(lab, (x + cw / 2 - lab.get_width() / 2, 248))
+            screen.blit(lab, (x + cw / 2 - lab.get_width() / 2, y + 52))
+        # прогресс уровня
+        lvl_y = left.bottom - 44
+        if p:
+            k = clamp(p.xp / max(1.0, self_xp_need(game, p)), 0, 1)
+            screen.blit(fonts.tiny.render(f"УРОВЕНЬ {p.level}", True, (150, 220, 255)),
+                        (left.x + 18, lvl_y - 4))
+            bar = pygame.Rect(left.x + 118, lvl_y + 2, left.width - 150, 10)
+            pygame.draw.rect(screen, (20, 28, 42), bar, border_radius=5)
+            pygame.draw.rect(screen, (150, 220, 255), (bar.x, bar.y, bar.width * k, bar.height),
+                             border_radius=5)
 
-    # громкость
-    bar_x, bar_y, bar_w = WIDTH / 2 - 120, 318, 240
+    # -------------------------------------------------------------- звук
+    right = lay["right"]
+    _panel(screen, right, (16, 24, 38), alpha=170, stroke=(66, 84, 106), radius=18, width=1)
+    screen.blit(fonts.small.render("ЗВУК И УПРАВЛЕНИЕ", True, GOLD), (right.x + 18, right.y + 14))
     muted = bool(game.setting("muted")) if game is not None and hasattr(game, "setting") else False
-    lbl = fonts.small.render("ЗВУК" if not muted else "ТИХО", True, GOLD if not muted else (240, 150, 146))
-    screen.blit(lbl, (bar_x - 70, bar_y - 6))
-    pygame.draw.rect(screen, (22, 30, 44), (bar_x, bar_y, bar_w, 12), border_radius=6)
-    pygame.draw.rect(screen, (150, 220, 255), (bar_x, bar_y, bar_w * clamp(volume, 0, 1), 12), border_radius=6)
-    knob = bar_x + bar_w * clamp(volume, 0, 1)
-    pygame.draw.circle(screen, WHITE, (int(knob), bar_y + 6), 8)
-    vhint = fonts.tiny.render("[ и ] — тише / громче", True, MUTED)
-    screen.blit(vhint, (bar_x + bar_w + 16, bar_y - 2))
+    vol = lay["volume"]
+    lab = fonts.small.render("Громкость", True, (216, 226, 240))
+    screen.blit(lab, (right.x + 18, vol.centery - lab.get_height() / 2))
+    pygame.draw.rect(screen, (20, 28, 42), (vol.x, vol.centery - 5, vol.width, 10), border_radius=5)
+    filled = vol.width * (0.0 if muted else clamp(volume, 0, 1))
+    pygame.draw.rect(screen, (255, 150, 146) if muted else GOLD,
+                     (vol.x, vol.centery - 5, max(4, filled), 10), border_radius=5)
+    if not muted:
+        pygame.draw.circle(screen, WHITE, (int(vol.x + filled), vol.centery), 8 if not dragging else 10)
+    pct = fonts.tiny.render("ТИХО" if muted else f"{int(volume * 100)}%", True,
+                            (240, 150, 146) if muted else GOLD)
+    screen.blit(pct, (vol.right + 10, vol.centery - pct.get_height() / 2))
 
-    rows = [("Esc", "продолжить"), ("Backspace", "выйти в меню"), ("F11", "полный экран"),
-            ("M", "без звука")]
-    y = 372
-    for key, desc in rows:
-        ks = fonts.small.render(key, True, GOLD)
-        ds = fonts.small.render(desc, True, (205, 216, 230))
-        screen.blit(ks, (WIDTH / 2 - 150, y))
-        screen.blit(ds, (WIDTH / 2 - 20, y))
-        y += 30
+    if game is not None and hasattr(game, "setting"):
+        for key, label, hint in (("muted", "Без звука", "M"),
+                                 ("show_fps", "Показывать fps", "F3"),
+                                 ("screen_shake", "Тряска камеры", ""),
+                                 ("aim_assist", "Помощь прицела", "")):
+            rect = lay["toggles"][key]
+            _pause_toggle(screen, rect, bool(game.setting(key, False)), fonts, label, hint)
+
+    # ------------------------------------------------------- клавиши и статус
+    ky = right.y + 214
+    screen.blit(fonts.tiny.render("УПРАВЛЕНИЕ В БОЮ", True, (150, 166, 186)), (right.x + 18, ky))
+    key_rows = (("WASD", "движение"), ("ЛКМ / ПКМ", "огонь / постройка"),
+                ("B", "режим стройки"), ("1–3", "кирка и оружие"),
+                ("G / H", "аптечка / щит"), ("Shift", "бег"), ("Space", "рывок"))
+    for i, (k, what) in enumerate(key_rows):
+        cx = right.x + 18 + (i % 2) * (right.width // 2)
+        cy = ky + 22 + (i // 2) * 20
+        screen.blit(fonts.tiny.render(k, True, GOLD), (cx, cy))
+        screen.blit(fonts.tiny.render(what, True, (186, 200, 218)), (cx + 74, cy))
+    if game is not None:
+        st = game.storm
+        p = game.player
+        inzone = p is None or dist(p.x, p.y, st["x"], st["y"]) <= st["r"]
+        danger = not inzone and st["dmg"] > 0
+        if game.storm["dmg"] <= 0:
+            status = "шторм ещё не начался"
+        else:
+            status = "в безопасной зоне" if inzone else "в шторме!"
+        sline = f"Шторм: радиус {int(st['r'])} · {status}"
+        sc = (255, 150, 146) if danger else (150, 255, 180)
+        screen.blit(fonts.tiny.render(sline, True, sc),
+                    (right.x + 18, right.bottom - 28))
+
+    # ------------------------------------------------------------ кнопки
+    def button(rect, text, hot=False, danger=False):
+        if hot:
+            _panel(screen, rect, (255, 209, 102), alpha=255, stroke=GOLD, radius=14, width=2)
+            col = (40, 28, 4)
+        elif danger:
+            _panel(screen, rect, (34, 20, 24), alpha=235, stroke=(196, 96, 92), radius=14, width=2)
+            col = (240, 160, 156)
+        else:
+            _panel(screen, rect, (22, 30, 44), alpha=235, stroke=(110, 130, 154), radius=14, width=2)
+            col = (222, 232, 244)
+        txt = fonts.mid.render(text, True, col)
+        screen.blit(txt, (rect.centerx - txt.get_width() / 2, rect.centery - txt.get_height() / 2))
+
+    button(lay["buttons"]["resume"], "ПРОДОЛЖИТЬ", hot=True)
+    button(lay["buttons"]["menu"], "В МЕНЮ")
+    button(lay["buttons"]["quit"], "ВЫЙТИ ИЗ ИГРЫ", danger=True)
+    hint = fonts.tiny.render("Esc / Enter — продолжить · M — без звука · ← → — громкость", True, MUTED)
+    screen.blit(hint, (card.x + 28, card.bottom - 112))
 
 
 # Small helpers hung on Fonts for badge drawing
@@ -6197,13 +6721,16 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     fps = 60.0
     menu_tab = "play"          # вкладка меню: play / settings
     menu_drag = None           # какой ползунок в настройках тянем мышью
+    pause_drag = None          # тянем ползунок громкости на паузе
     menu_flash, menu_flash_t = "", 0.0   # короткое подтверждение в настройках
     show_fps = bool(game.setting("show_fps", False))
     quality = game.setting("quality", "high")
     view.quality = quality
     volume = float(game.setting("volume", 0.7) or 0.7)
+    muted = bool(game.setting("muted", False))
     if _sfx:
         _sfx.set_volume(volume)
+        _sfx.set_muted(muted)
     frames = 0
 
     if demo:
@@ -6261,15 +6788,21 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 elif event.key in (pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET) and game.state != "menu":
                     volume = clamp(volume + (0.1 if event.key == pygame.K_RIGHTBRACKET else -0.1), 0.0, 1.0)
                     game.set_setting("volume", round(volume, 2))
-                    game.set_setting("muted", volume <= 0.001)
+                    muted = volume <= 0.001
+                    game.set_setting("muted", muted)
                     if _sfx:
-                        _sfx.set_volume(0.0 if game.setting("muted") else volume)
+                        _sfx.set_volume(volume)
+                        _sfx.set_muted(muted)
                 elif event.key == pygame.K_BACKSPACE and (game.paused or game.state in ("won", "dead")):
                     game.paused = False
                     game.state = "menu"
                     menu_tab = "play"
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                    if game.state in ("menu", "won", "dead"):
+                    if game.paused and game.state == "playing":
+                        game.paused = False
+                    elif game.state == "won" and (game.result_t or 0.0) < VICTORY_BOOM_T:
+                        game.result_t = VICTORY_BOOM_T      # статистика сразу
+                    elif game.state in ("menu", "won", "dead"):
                         game.reset()
                         view.bind(game)
                         game.start()
@@ -6279,6 +6812,12 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 elif event.key == pygame.K_F3 and game.state != "menu":
                     show_fps = not show_fps
                     game.set_setting("show_fps", show_fps)
+                elif event.key == pygame.K_m:
+                    muted = not muted
+                    game.set_setting("muted", muted)
+                    if _sfx:
+                        _sfx.set_muted(muted)
+                        _sfx.set_volume(volume)
                 elif game.state == "menu" and event.key == pygame.K_TAB:
                     menu_tab = "settings" if menu_tab == "play" else "play"
                     if _sfx:
@@ -6307,15 +6846,13 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         step = 1 if event.key in (pygame.K_RIGHT, pygame.K_EQUALS, pygame.K_RIGHTBRACKET) else -1
                         volume = clamp(volume + 0.05 * step, 0.0, 1.0)
                         game.set_setting("volume", round(volume, 2))
-                        game.set_setting("muted", volume <= 0.001)
+                        muted = volume <= 0.001
+                        game.set_setting("muted", muted)
                         if _sfx:
-                            _sfx.set_volume(0.0 if game.setting("muted") else volume)
-                    elif menu_tab == "settings" and event.key == pygame.K_m:
-                        game.set_setting("muted", not game.setting("muted"))
-                        if _sfx:
-                            _sfx.set_volume(0.0 if game.setting("muted") else volume)
+                            _sfx.set_volume(volume)
+                            _sfx.set_muted(muted)
                     if _sfx:
-                        _sfx.play("switch_gun")
+                        _sfx.play("click")
                     continue
                 inp.take_press(event)
             elif event.type == pygame.MOUSEBUTTONDOWN:
@@ -6340,9 +6877,11 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         if kind == "volume":
                             volume = clamp(_slider_value(kind, event.pos[0]), 0.0, 1.0)
                             game.set_setting("volume", round(volume, 2))
-                            game.set_setting("muted", volume <= 0.001)
+                            muted = volume <= 0.001
+                            game.set_setting("muted", muted)
                             if _sfx:
-                                _sfx.set_volume(0.0 if game.setting("muted") else volume)
+                                _sfx.set_volume(volume)
+                                _sfx.set_muted(muted)
                         else:
                             game.set_setting("sensitivity", round(_slider_value(kind, event.pos[0]), 2))
                         continue
@@ -6350,7 +6889,8 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         val = not bool(game.setting(kind, DEFAULT_SETTINGS[kind]))
                         game.set_setting(kind, val)
                         if kind == "muted" and _sfx:
-                            _sfx.set_volume(0.0 if val else volume)
+                            _sfx.set_muted(val)
+                            _sfx.set_volume(volume)
                         if kind == "show_fps":
                             show_fps = val
                         if _sfx:
@@ -6382,7 +6922,43 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         if _sfx:
                             _sfx.start_ambient()
                         continue
+                elif game.state == "playing" and game.paused and event.button == 1:
+                    what = pause_hit(event.pos)
+                    if what == "resume":
+                        game.paused = False
+                        if _sfx:
+                            _sfx.play("click")
+                    elif what == "menu":
+                        game.paused = False
+                        game.state = "menu"
+                        menu_tab = "play"
+                        if _sfx:
+                            _sfx.play("back")
+                    elif what == "quit":
+                        running = False
+                    elif what == "volume":
+                        pause_drag = "volume"
+                        volume = pause_volume_at(event.pos[0])
+                        game.set_setting("volume", round(volume, 2))
+                        muted = volume <= 0.001
+                        game.set_setting("muted", muted)
+                        if _sfx:
+                            _sfx.set_volume(volume)
+                            _sfx.set_muted(muted)
+                    elif what in ("muted", "show_fps", "screen_shake", "aim_assist"):
+                        val = not bool(game.setting(what, DEFAULT_SETTINGS[what]))
+                        game.set_setting(what, val)
+                        if what == "muted" and _sfx:
+                            _sfx.set_muted(val)
+                        if what == "show_fps":
+                            show_fps = val
+                        if _sfx:
+                            _sfx.play("toggle")
+                    continue
                 elif game.state in ("won", "dead") and event.button == 1:
+                    if game.state == "won" and (game.result_t or 0.0) < VICTORY_BOOM_T:
+                        game.result_t = VICTORY_BOOM_T
+                        continue
                     what = result_hit(event.pos)
                     if what:
                         if what == "menu":
@@ -6406,13 +6982,25 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 inp.take_press(event)
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 menu_drag = None
+                pause_drag = None
+            elif event.type == pygame.MOUSEMOTION and pause_drag and game.paused:
+                volume = clamp(pause_volume_at(event.pos[0]), 0.0, 1.0)
+                game.set_setting("volume", round(volume, 2))
+                muted = volume <= 0.001
+                game.set_setting("muted", muted)
+                if _sfx:
+                    _sfx.set_volume(volume)
+                    _sfx.set_muted(muted)
+                continue
             elif event.type == pygame.MOUSEMOTION and menu_drag and game.state == "menu":
                 if menu_drag == "volume":
                     volume = clamp(_slider_value("volume", event.pos[0]), 0.0, 1.0)
                     game.set_setting("volume", round(volume, 2))
-                    game.set_setting("muted", volume <= 0.001)
+                    muted = volume <= 0.001
+                    game.set_setting("muted", muted)
                     if _sfx:
-                        _sfx.set_volume(0.0 if game.setting("muted") else volume)
+                        _sfx.set_volume(volume)
+                        _sfx.set_muted(muted)
                 else:
                     game.set_setting("sensitivity", round(_slider_value("sensitivity", event.pos[0]), 2))
                 continue
@@ -6458,10 +7046,16 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             menu_flash_t = max(0.0, menu_flash_t - raw_dt)
         else:
             view.quality = game.setting("quality", "high")
+            view.hide_hud = game.state == "won" and (game.result_t or 0.0) < VICTORY_BOOM_T
             view.draw(game, cam, mouse_screen)
             if game.paused:
-                draw_pause(screen, view.fonts, game, volume)
-            elif game.state in ("won", "dead"):
+                draw_pause(screen, view.fonts, game, volume, dragging=pause_drag == "volume")
+            elif game.state == "won":
+                if (game.result_t or 0.0) < VICTORY_BOOM_T:
+                    draw_victory_banner(screen, view.fonts, game)
+                else:
+                    draw_result(screen, view.fonts, game)
+            elif game.state == "dead":
                 draw_result(screen, view.fonts, game)
         if show_fps:
             t = view.fonts.small.render(f"{int(fps)} fps · builds {len(game.builds)}", True, GREEN)
