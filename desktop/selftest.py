@@ -495,6 +495,46 @@ def test_visual_effects() -> None:
     check("корпус бойцов предрендерен", len(view._body_cache) > 0, str(len(view._body_cache)))
 
 
+def test_text_fit() -> None:
+    print("текст вписан в рамки:")
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    fonts = G.Fonts()
+    # _fit гарантирует, что длинная строка не выходит за отведённую ширину
+    for limit in (120, 210, 300):
+        surf = G.View._fit(fonts, "Шершень → Метеор (дробовик, 38 м) — очень длинная строка для проверки", limit, G.WHITE)
+        check(f"длинный текст вписан в {limit} px", surf.get_width() <= limit, f"{surf.get_width()} px")
+    # горячая панель: аммуниция и подписи слотов внутри плиток
+    g = G.Game(seed=45)
+    g.start()
+    g.player.weapons[0] = G.Weapon("sniper", "legendary")
+    g.player.weapons[0].ammo = 5
+    view = G.View(screen)
+    view.bind(g)
+    cam = G.Camera()
+    cam.x, cam.y = g.player.x, g.player.y
+    view.draw(g, cam, (640, 360))
+    slot = 60
+    for gun in g.player.weapons:
+        if gun:
+            label = fonts.small.render(f"{gun.ammo}", True, G.WHITE)
+            res = fonts.tiny.render(f"/{g.player.ammo}", True, G.MUTED)
+            check("патроны в плитке не вылезают", label.get_width() / 2 + res.get_width() <= slot - 10,
+                  f"{label.get_width() / 2 + res.get_width():.0f} px / {slot - 10}")
+    # мировой текст не рисуется под HUD
+    check("HUD-зоны перекрывают мировые подписи",
+          G.View._hud_blocked(G.WIDTH / 2, G.HEIGHT - 20)
+          and G.View._hud_blocked(G.WIDTH - 60, 80)
+          and not G.View._hud_blocked(G.WIDTH / 2, G.HEIGHT / 2))
+    # экран результата: карточки и подпись рекорда влезают по ширине
+    g.state = "dead"
+    g.result = (3, 9, 61)
+    surf = pygame.Surface((G.WIDTH, G.HEIGHT))
+    G.draw_result(surf, fonts, g)
+    best_txt = "Рекорд СТРОЙ-БАТЛ: 12 убийств  ·  НОВЫЙ РЕКОРД!   ·   побед: 3 из 10"
+    fitted = G.View._fit(fonts, best_txt, G.WIDTH - 160, G.GOLD)
+    check("подпись рекорда влезает в экран", fitted.get_width() <= G.WIDTH - 160, f"{fitted.get_width()} px")
+
+
 def test_bots_navigation() -> None:
     print("навигация ботов:")
     g = G.Game(seed=17)
@@ -553,6 +593,7 @@ TESTS = [
     ("меню и режимы", test_menu_layout),
     ("навигация ботов", test_bots_navigation),
     ("визуальные эффекты", test_visual_effects),
+    ("текст в рамках", test_text_fit),
     ("баланс", test_balance),
     ("рендер", test_render),
 ]
