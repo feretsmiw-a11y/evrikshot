@@ -173,4 +173,6 @@ npm run build:single    # + release/evrikshot-vX.Y.Z.html (один файл, б
   пол и рампа. Первый запуск — вступление с сундуком, любая клавиша/тап его пропускают.
 - **Собрать самому:** `npm i && npm run build:android`, дальше `cd android && ./gradlew assembleDebug`
   (нужен JDK 21 и Android SDK). APK появится в `android/app/build/outputs/apk/debug/`.
+- **Раскладка:** `docs/android-layout.png` — как выглядят стики и кнопки в landscape
+  (генерируется `node tools/android-preview.mjs`).
 - **CI:** `.github/workflows/android.yml` собирает APK на каждый тег `v*` и прикрепляет его к релизу.
