@@ -36,6 +36,15 @@ jobs:
           pip install -r desktop/requirements.txt pytest
 
       - name: Headless self-test (симуляция, стройка, лут, рендер)
+        continue-on-error: true
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: '1'
+        run: python desktop/selftest.py --fast
+
+      - name: Full self-test (медленный прогон матчей)
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy

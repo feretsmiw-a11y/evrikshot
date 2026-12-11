@@ -419,19 +419,38 @@ def test_render() -> None:
     check("HUD с инвентарём и виджетами рисуется", True)
 
 
+TESTS = [
+    ("мир", test_world),
+    ("строительство", test_building),
+    ("бой и шторм", test_combat_and_storm),
+    ("финал матча", test_win_condition),
+    ("лут", test_loot),
+    ("новые механики", test_new_systems),
+    ("инвентарь", test_inventory),
+    ("режимы и профиль", test_modes_and_profile),
+    ("обратная связь боя", test_feedback),
+    ("баланс", test_balance),
+    ("рендер", test_render),
+]
+
+
 def main() -> int:
     print(f"pygame-ce {pygame.version.ver} · SDL {'.'.join(map(str, pygame.get_sdl_version()))}")
-    test_world()
-    test_building()
-    test_combat_and_storm()
-    test_win_condition()
-    test_loot()
-    test_new_systems()
-    test_inventory()
-    test_modes_and_profile()
-    test_feedback()
-    test_balance()
-    test_render()
+    print(f"платформа: {sys.platform} · CPU: {os.cpu_count()}")
+    fast = "--fast" in sys.argv
+    if fast:
+        print("быстрый режим: без длинных прогонов матчей")
+    # каждый блок изолирован: одно падение не скрывает остальные результаты
+    for name, fn in TESTS:
+        if fast and name in ("баланс", "бой и шторм"):
+            continue
+        try:
+            fn()
+        except Exception:
+            import traceback
+            print(f"\n  ИСКЛЮЧЕНИЕ в блоке «{name}»:")
+            traceback.print_exc()
+            FAILS.append(name)
     print()
     if FAILS:
         print(f"ПРОВАЛЕНО: {len(FAILS)} — " + ", ".join(FAILS))
