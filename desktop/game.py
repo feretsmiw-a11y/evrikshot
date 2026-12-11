@@ -312,6 +312,15 @@ class Particle:
 
 
 @dataclass
+class Flash:
+    """Короткая дульная вспышка: свет и свечение в bloom."""
+    x: float
+    y: float
+    life: float = 5.0
+    max_life: float = 5.0
+
+
+@dataclass
 class FloatText:
     x: float
     y: float
@@ -836,6 +845,8 @@ class Game:
         self.player: Actor | None = None
         self.bullets: list[Bullet] = []
         self.particles: list[Particle] = []
+        self.splats: list[dict] = []      # кровь/подпалины на земле
+        self.casings: list[Particle] = []  # гильзы/пыль от шагов
         self.texts: list[FloatText] = []
         self.builds: dict[tuple[int, int, str], BuildPiece] = {}
         self.feed: list[list] = []
@@ -1005,6 +1016,12 @@ class Game:
         if len(self.particles) > 900:
             del self.particles[:len(self.particles) - 900]
 
+    def add_splat(self, x, y, r, color):
+        """Пятно на земле (кровь, подпалина) — живёт ~14 секунд."""
+        self.splats.append(dict(x=x, y=y, r=r, color=color, t=self.time))
+        if len(self.splats) > 90:
+            del self.splats[:len(self.splats) - 90]
+
     def popup(self, text, color=GOLD, life=1.6):
         self.popups.append(dict(text=text, color=color, t=self.time, life=life))
         del self.popups[:-4]
@@ -1045,8 +1062,18 @@ class Game:
                                        falloff=w.falloff, big=w.id == "sniper"))
         a.vx -= math.cos(a.angle) * w.kick * (18 if a.is_bot else 26)
         a.vy -= math.sin(a.angle) * w.kick * (18 if a.is_bot else 26)
-        self.add_particles(mx, my, 3, (255, 240, 150), speed=150, life=0.12, size=2.5,
+        self.add_particles(mx, my, 4, (255, 240, 150), speed=170, life=0.13, size=2.6,
                            angle=a.angle, spread=0.4)
+        if _view is not None and len(_view.flash_sprites) < 40:
+            ang_life = 5 + random.randint(0, 2)
+            _view.flash_sprites.append(Flash(mx, my, ang_life, ang_life))
+        # гильза летит в сторону
+        side = a.angle + math.pi / 2 + random.uniform(-0.4, 0.4)
+        self.casings.append(Particle(mx, my, math.cos(side) * random.uniform(60, 130),
+                                     math.sin(side) * random.uniform(60, 130), 0.7, 0.7,
+                                     1.6, (226, 190, 96), 6.0, 40.0))
+        if len(self.casings) > 120:
+            del self.casings[:len(self.casings) - 120]
         self.shake = min(14, self.shake + (1.2 if a.is_bot else w.shake))
         if not a.is_bot:
             a.alert_t = 0.9
@@ -1096,6 +1123,12 @@ class Game:
             target.hp -= dmg
         if kind in ("bullet", "storm", "melee"):
             target.hurt_t = 0.35
+            self.add_splat(target.x + random.uniform(-10, 10), target.y + random.uniform(-6, 10),
+                           random.uniform(7, 13), (132, 22, 30))
+            self.add_particles(hx or target.x, (hy or target.y), 3, (196, 46, 52),
+                               speed=140, life=0.32, size=2.4, angle=math.atan2(
+                                   target.y - (hy or target.y), target.x - (hx or target.x)) if hx else None,
+                               spread=0.8)
             if target is self.player:
                 self.hurt_flash = min(1.0, getattr(self, "hurt_flash", 0.0) + min(0.6, amount / 70))
         if kind != "storm":
@@ -2240,6 +2273,19 @@ class Game:
             p.y += p.vy * dt
             alive.append(p)
         self.particles = alive
+        cas = []
+        for p in self.casings:
+            p.life -= dt
+            if p.life <= 0:
+                continue
+            f = math.exp(-p.drag * dt)
+            p.vx *= f
+            p.vy *= f
+            p.vy += p.grav * dt
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            cas.append(p)
+        self.casings = cas
         for t in self.texts:
             t.life -= dt
             t.y -= 46 * dt
@@ -2494,6 +2540,7 @@ class Sfx:
 
 
 _sfx: Sfx | None = None
+_view: "View | None" = None
 
 
 # --------------------------------------------------------------------------
@@ -2612,18 +2659,33 @@ class View:
         self._vignette = None
         self._storm_overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._lights = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        self._haze = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        self._haze.fill((120, 168, 210, 12))
-        self._warm = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._bloom = pygame.Surface((WIDTH // 2, HEIGHT // 2), pygame.SRCALPHA)
+        self._fg = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._wave = pygame.Surface((1024, 1024), pygame.SRCALPHA)
+        self._atmos = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._bloom_big = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._cloud_tile = self._build_cloud_tile()
+        self.last_cam = None
+        self._vignette2 = self._build_vignette2()
+        # атмосфера: дымка + тёплый солнечный блик одним слоем
+        self._atmos.fill((120, 168, 210, 12))
         for i in range(10):
-            a = 8 - i
+            a = 9 - i
             if a > 0:
-                pygame.draw.circle(self._warm, (255, 226, 168, a),
-                                   (int(WIDTH * 0.82), int(HEIGHT * 0.12)), 420 - i * 36)
+                pygame.draw.circle(self._atmos, (255, 228, 170, a),
+                                   (int(WIDTH * 0.82), int(HEIGHT * 0.12)), 430 - i * 38)
+        # виньетка вклеена в тот же слой — HUD остаётся вне затемнения
+        self._atmos.blit(self._vignette2, (0, 0))
         self._dust = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._hurt = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self.flash_sprites = []
         self.flash_bolts = []
+        self._splat_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._body_cache = {}
+        self._tree_cache = {}
+        self._decals = {}        # x,y -> (тип, слой) следы на земле (кровь, гильзы)
+        self._splats = []        # ограниченный список для отрисовки
+        self._leaf_t = 0.0
         self.widgets = []
 
     def _road_path(self, world, a, b):
@@ -2641,6 +2703,57 @@ class View:
             pts.append((u * u * a[0] + 2 * u * t * cx + t * t * b[0],
                         u * u * a[1] + 2 * u * t * cy + t * t * b[1]))
         return pts
+
+    def _build_grass_tile(self, seed):
+        """Плитка травы 512×512: пучки с тёмным основанием и светлыми кончиками,
+        клевер, камешки и цветы. Повторяется по карте, поэтому деталь плотная."""
+        size = 512
+        tile = pygame.Surface((size, size), pygame.SRCALPHA)
+        rnd = random.Random(seed)
+        # тонкая пятнистость, чтобы плитка не была плоской
+        for _ in range(90):
+            x, y = rnd.randrange(size), rnd.randrange(size)
+            r = rnd.randint(20, 70)
+            tone = (52, 106, 56, 16) if rnd.random() < 0.5 else (150, 202, 122, 12)
+            patch = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+            pygame.draw.ellipse(patch, tone, (0, 0, r * 2, r * 2))
+            tile.blit(patch, (x - r, y - r))
+        # пучки травы: мягкие тёмные мазки со светлой верхушкой (без «палочек»)
+        for _ in range(400):
+            bx = rnd.randrange(size)
+            by = rnd.randrange(size)
+            dark = (46, 96, 52) if rnd.random() < 0.65 else (56, 110, 58)
+            for b in range(rnd.randint(2, 3)):
+                h = rnd.randint(2, 5)
+                x2 = bx + rnd.randint(-3, 3)
+                pygame.draw.line(tile, dark, (bx + rnd.randint(-1, 1), by), (x2, by - h), 2)
+                pygame.draw.circle(tile, (96, 156, 84), (x2, by - h - 1), 1)
+        # клевер и мелкие листики
+        for _ in range(160):
+            x, y = rnd.randrange(size), rnd.randrange(size)
+            for k in range(3):
+                a = k * 2.1 + rnd.uniform(0, 0.6)
+                pygame.draw.circle(tile, (96, 168, 88), (int(x + math.cos(a) * 3), int(y + math.sin(a) * 3)), 2)
+        # камешки и цветы
+        for _ in range(18):
+            x, y = rnd.randrange(size), rnd.randrange(size)
+            r = rnd.randint(1, 3)
+            pygame.draw.circle(tile, (156, 158, 146), (x, y), r)
+            pygame.draw.circle(tile, (192, 194, 180), (x - 1, y - 1), max(1, r - 1))
+        for _ in range(14):
+            x, y = rnd.randrange(size), rnd.randrange(size)
+            petal = rnd.choice(((248, 232, 168), (246, 194, 208), (206, 214, 244), (252, 220, 150)))
+            for k in range(4):
+                a = k * math.pi / 2 + rnd.uniform(0, 0.4)
+                pygame.draw.circle(tile, petal, (int(x + math.cos(a) * 2), int(y + math.sin(a) * 2)), 2)
+            pygame.draw.circle(tile, (250, 236, 150), (x, y), 1)
+        return tile
+
+    @staticmethod
+    def _offset_pt(a, b, off):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dx, dy) or 1
+        return (b[0] - dy / ln * off, b[1] + dx / ln * off)
 
     def _render_ground(self):
         """Предрендер карты: биом, детали травы, дороги, поляны, озёра, здания, лендмарки."""
@@ -2665,17 +2778,14 @@ class View:
             for k in range(6):
                 pygame.draw.ellipse(rel, tone, (k * 8, k * 6, rw * 2 - k * 16, rh * 2 - k * 12))
             surf.blit(rel, (cx - rw, cy - rh))
-        # --- мелкая трава: короткие штрихи + тёмные прожилки
-        for _ in range(24000):
-            x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
-            c = rnd.choice(((64, 124, 66), (142, 196, 112), (78, 142, 72), (160, 206, 126), (54, 112, 60)))
-            pygame.draw.line(surf, c, (x, y), (x + rnd.randint(-2, 2), y - rnd.randint(3, 8)))
-        for _ in range(2600):
-            x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
-            r = rnd.randint(3, 9)
-            patch = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
-            pygame.draw.circle(patch, (52, 104, 56, 40), (r, r), r)
-            surf.blit(patch, (x - r, y - r))
+        # --- плотная травяная текстура: 4 плитки 512×512, накрывают карту
+        tiles = [self._build_grass_tile(world.seed * 31 + i * 977) for i in range(4)]
+        for ty in range(0, MAP_H, 512):
+            for tx in range(0, MAP_W, 512):
+                tile = tiles[((tx // 512) * 3 + (ty // 512) * 7) % 4]
+                if rnd.random() < 0.5:
+                    tile = pygame.transform.flip(tile, rnd.random() < 0.5, rnd.random() < 0.5)
+                surf.blit(tile, (tx, ty), special_flags=0)
         # --- пучки высокой травы (тёмные/светлые гнёзда, читаемее, чем точки)
         for _ in range(3400):
             cx0, cy0 = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
@@ -2735,6 +2845,12 @@ class View:
                 pygame.draw.lines(surf, (176, 158, 120), False, pts, ROAD_W)
                 pygame.draw.lines(surf, (194, 176, 137), False, pts, int(ROAD_W * 0.62))
                 pygame.draw.lines(surf, (208, 192, 154), False, pts, 3)
+                # две колеи: дорога выглядит наезженной
+                for side in (-1, 1):
+                    off = [self._offset_pt(a, b, side * 9) for a, b in zip(pts, pts[1:])]
+                    ruts = [pts[0]] + off
+                    pygame.draw.lines(surf, (166, 148, 112), False, ruts, 3)
+                    pygame.draw.lines(surf, (184, 166, 128), False, [(x, y - 1) for x, y in ruts], 1)
                 for i in range(0, len(pts), 3):
                     x, y = pts[i]
                     for _ in range(2):
@@ -2783,12 +2899,15 @@ class View:
     # ---------------------------------------------------------------- draw
     def draw(self, game, cam, mouse_screen):
         screen = self.screen
+        self.last_cam = cam
         # виджеты живут поверх всего кадра (урон, киллфид, попапы, метки урона)
         self.widgets = []
         screen.fill((26, 52, 33))
         ox, oy = cam.to_screen(0, 0)
         screen.blit(self.ground, (ox, oy))
         self.draw_storm(game, cam)
+        self.draw_water(game, cam)
+        self.draw_splats(game, cam)
         self.draw_loot(game, cam)
         self.draw_builds(game, cam, under=True)
         self.draw_props(game, cam, max_y=game.player.y if game.player else MAP_H)
@@ -2803,30 +2922,187 @@ class View:
             self.draw_ghost(game, cam)
         self.draw_actors(game, cam)
         self.draw_bullets(game, cam)
+        self.draw_casings(game, cam)
         self.draw_particles(game, cam)
         self.draw_texts(game, cam)
         self.draw_lighting(game, cam)
+        self.draw_canopy(game, cam)
         self.draw_post(game)
+        self.draw_bloom(game)
+        self.draw_foreground(game, cam)
+        self.draw_vignette()
         self.draw_hud(game, mouse_screen)
         self.draw_widgets(game, cam)
 
+    def draw_splats(self, game, cam):
+        """Кровь и подпалины остаются на земле — следы боя."""
+        surf = self._splat_surface
+        surf.fill((0, 0, 0, 0))
+        any_ = False
+        for sp in game.splats:
+            age = game.time - sp["t"]
+            if age > 14:
+                continue
+            sx, sy = cam.to_screen(sp["x"], sp["y"])
+            if not (-60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60):
+                continue
+            fade = max(0.0, 1.0 - age / 14)
+            r = sp["r"]
+            col = sp["color"]
+            pygame.draw.ellipse(surf, (*col, int(90 * fade)), (sx - r, sy - r * 0.6, r * 2, r * 1.2))
+            pygame.draw.ellipse(surf, (*col, int(60 * fade)), (sx - r * 1.6, sy - r * 0.3, r, r * 0.7))
+            pygame.draw.circle(surf, (*col, int(70 * fade)), (int(sx + r * 0.9), int(sy)), max(1, r // 3))
+            any_ = True
+        if any_:
+            self.screen.blit(surf, (0, 0))
+
+    def draw_water(self, game, cam):
+        """Анимированная вода: бегущие блики и рябь от ветра."""
+        t = game.time
+        for lx, ly, lr in game.world.lakes:
+            sx, sy = cam.to_screen(lx, ly)
+            if sx + lr < -40 or sx - lr > WIDTH + 40 or sy + lr < -40 or sy - lr > HEIGHT + 40:
+                continue
+            rr = int(lr)
+            clip = pygame.Rect(int(sx - rr), int(sy - rr), rr * 2, rr * 2)
+            if clip.width <= 0 or clip.height <= 0:
+                continue
+            wave = self._wave
+            wave.fill((0, 0, 0, 0))
+            for k in range(5):
+                phase = t * 0.55 + k * 1.3 + lx * 0.01
+                yoff = (math.sin(phase) * 0.5) * rr * 0.7
+                wdt = int(rr * (0.35 + 0.28 * math.sin(phase * 0.7 + k)))
+                xx = rr + math.cos(phase) * rr * 0.3
+                yy = rr + yoff
+                pygame.draw.ellipse(wave, (200, 240, 255, 46), (xx - wdt, yy - 3, wdt * 2, 5), 2)
+            for k in range(9):
+                phase = t * 1.4 + k * 2.7 + lx
+                gx = rr + math.cos(phase * 0.6 + k) * rr * 0.72
+                gy = rr + math.sin(phase * 0.9 + k * 1.7) * rr * 0.72
+                a = int(120 + 110 * math.sin(t * 4 + k * 2))
+                if a > 0:
+                    pygame.draw.line(wave, (235, 250, 255, min(180, a)),
+                                     (gx, gy), (gx + 10 - k, gy), 2)
+            circle_mask = pygame.Surface((rr * 2, rr * 2), pygame.SRCALPHA)
+            pygame.draw.circle(circle_mask, (255, 255, 255, 255), (rr, rr), rr)
+            wave.blit(circle_mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            self.screen.blit(wave, (clip.x, clip.y), (0, 0, clip.width, clip.height))
+
+    def draw_bloom(self, game):
+        """Свечение только от источников света: пули, вспышки, лут, взрывы."""
+        self._bloom_parity = 1 - getattr(self, "_bloom_parity", 0)
+        if self._bloom_parity and getattr(self, "_bloom_ready", False):
+            self.screen.blit(self._bloom_big, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+            return
+        mini = self._bloom
+        mini.fill((0, 0, 0, 0))
+        drew = False
+        for b in game.bullets[-40:]:
+            sx, sy = self.last_cam.to_screen(b.x, b.y) if self.last_cam else (0, 0)
+            if -40 < sx < WIDTH + 40 and -40 < sy < HEIGHT + 40:
+                pygame.draw.circle(mini, (*b.color[:3], 80), (int(sx / 2), int(sy / 2)),
+                                   6 if b.big else 4)
+                drew = True
+        for f in self.flash_sprites:
+            sx, sy = self.last_cam.to_screen(f.x, f.y) if self.last_cam else (0, 0)
+            k = max(0.0, f.life / max(1.0, f.max_life))
+            pygame.draw.circle(mini, (255, 240, 200, int(120 * k)), (int(sx / 2), int(sy / 2)),
+                               int(9 + 6 * k))
+            drew = True
+        for item in game.world.loot:
+            if item.taken:
+                continue
+            sx, sy = self.last_cam.to_screen(item.x, item.y) if self.last_cam else (0, 0)
+            if -30 < sx < WIDTH + 30 and -30 < sy < HEIGHT + 30:
+                col = item.weapon.color if item.weapon else item.color
+                pygame.draw.circle(mini, (*col[:3], 30), (int(sx / 2), int(sy / 2)), 3)
+                drew = True
+        for p in game.particles[-120:]:
+            if p.life / max(0.001, p.max_life) < 0.3:
+                continue
+            sx, sy = self.last_cam.to_screen(p.x, p.y) if self.last_cam else (0, 0)
+            if -20 < sx < WIDTH + 20 and -20 < sy < HEIGHT + 20:
+                pygame.draw.circle(mini, (*p.color[:3], 60), (int(sx / 2), int(sy / 2)),
+                                   max(2, int(p.size * 0.7)))
+                drew = True
+        if not drew:
+            return
+        big = self._bloom_big
+        pygame.transform.smoothscale(mini, (WIDTH, HEIGHT), big)
+        big.set_alpha(80)
+        self._bloom_ready = True
+        self.screen.blit(big, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+
+    def _build_cloud_tile(self):
+        """Мягкая плитка облачных теней (один раз, потом только сдвиг)."""
+        size = 1024
+        tile = pygame.Surface((size, size), pygame.SRCALPHA)
+        rnd = random.Random(1337)
+        for _ in range(26):
+            cx, cy = rnd.randrange(size), rnd.randrange(size)
+            rx, ry = rnd.randint(90, 240), rnd.randint(60, 150)
+            for k in range(5):
+                a = 12 - k * 2
+                pygame.draw.ellipse(tile, (16, 34, 28, max(2, a)),
+                                    (cx - rx + k * 8, cy - ry + k * 5, rx * 2 - k * 16, ry * 2 - k * 10))
+        return tile
+
+    def draw_canopy(self, game, cam):
+        """Облачные тени плывут по земле с параллаксом — карта кажется огромной."""
+        tile = self._cloud_tile
+        size = tile.get_width()
+        speed = game.time * 14
+        ox = (-cam.x * 0.12 + speed) % size
+        oy = (-cam.y * 0.12 + speed * 0.4) % size
+        x0 = int(ox) - size
+        y0 = int(oy) - size
+        # 4 блита максимум покрывают экран
+        for tx in (x0, x0 + size):
+            for ty in (y0, y0 + size):
+                self.screen.blit(tile, (tx, ty))
+
+    def draw_foreground(self, game, cam):
+        """Передний план: редкие травинки у нижней кромки, для глубины кадра."""
+        ox, oy = cam.x - WIDTH / 2, cam.y - HEIGHT / 2
+        rnd = random.Random(int(ox) // 41 + int(oy) // 41 * 7919 + 4)
+        fg = self._fg
+        fg.fill((0, 0, 0, 0))
+        for i in range(22):
+            x = rnd.randint(-20, WIDTH + 20)
+            h = rnd.randint(18, 46)
+            lean = rnd.randint(-14, 14)
+            sway = math.sin(game.time * 1.4 + i * 1.1) * 4
+            col = rnd.choice(((46, 104, 56, 150), (58, 124, 64, 130), (38, 92, 48, 160)))
+            pygame.draw.lines(fg, col, False, [(x, HEIGHT + 6),
+                                               (x + lean * 0.4 + sway * 0.5, HEIGHT - h * 0.55),
+                                               (x + lean + sway, HEIGHT - h)], rnd.choice((3, 4)))
+            if rnd.random() < 0.22:
+                pygame.draw.circle(fg, (250, 238, 186, 170), (int(x + lean + sway), int(HEIGHT - h)), 3)
+        self.screen.blit(fg, (0, 0))
+
+    def draw_vignette(self):
+        """Виньетка уже вклеена в слой атмосферы (один блит вместо двух)."""
+        pass
+
     def draw_post(self, game):
         """Пост-обработка: воздушная дымка, тёплый блик, виньетка и вспышка урона."""
-        # лёгкая дымка и тёплый блик (готовые слои, без пересоздания каждый кадр)
-        self.screen.blit(self._haze, (0, 0))
-        self.screen.blit(self._warm, (0, 0))
+        # лёгкая дымка и тёплый блик одним готовым слоем
+        self.screen.blit(self._atmos, (0, 0))
         # пылинки в воздухе
         t = game.time
         dust = self._dust
         dust.fill((0, 0, 0, 0))
-        for i in range(34):
+        for i in range(20):
             dx = (math.sin(t * 0.3 + i * 1.7) * 0.5 + 0.5) * WIDTH
             dy = (math.cos(t * 0.22 + i * 2.3) * 0.5 + 0.5) * HEIGHT
             a = 26 + int(20 * math.sin(t * 1.6 + i))
             pygame.draw.circle(dust, (255, 250, 226, max(0, a)), (int(dx), int(dy)), 2)
         self.screen.blit(dust, (0, 0))
         if game.hurt_flash > 0:
-            self._hurt.fill((190, 30, 30, int(min(0.55, game.hurt_flash) * 150)))
+            v = min(0.55, game.hurt_flash)
+            self._hurt.fill((190, 30, 30, int(v * 110)))
+            pygame.draw.rect(self._hurt, (120, 0, 0, int(v * 120)), (0, 0, WIDTH, HEIGHT), 46)
             self.screen.blit(self._hurt, (0, 0))
 
     def draw_storm(self, game, cam):
@@ -2862,38 +3138,75 @@ class View:
             self.flash_bolts.append(pts)
 
     def draw_lighting(self, game, cam):
-        """Мягкий свет: тёмная виньетка + свет от выстрелов, сундуков и рамп."""
-        dark = self._vignette if self._vignette else self._build_vignette()
-        self.screen.blit(dark, (0, 0))
+        """Динамический свет: тёплые источники, дульные вспышки и холодный шторм."""
         lights = self._lights
         lights.fill((0, 0, 0, 0))
         drew = False
-        for b in game.bullets[-40:]:
+        # дульные вспышки выстрелов — самые яркие
+        for f in self.flash_sprites:
+            fx, fy = cam.to_screen(f.x, f.y)
+            k = max(0.0, f.life / max(1.0, f.max_life))
+            pygame.draw.circle(lights, (255, 228, 150, int(120 * k)), (int(fx), int(fy)), int(46 + 26 * k))
+            pygame.draw.circle(lights, (255, 252, 225, int(150 * k)), (int(fx), int(fy)), int(16 + 8 * k))
+            drew = True
+        # светящиеся пули
+        for b in game.bullets[-45:]:
             sx, sy = cam.to_screen(b.x, b.y)
-            if -40 < sx < WIDTH + 40 and -40 < sy < HEIGHT + 40:
-                pygame.draw.circle(lights, (*b.color, 46), (int(sx), int(sy)), 26)
+            if -50 < sx < WIDTH + 50 and -50 < sy < HEIGHT + 50:
+                pygame.draw.circle(lights, (*b.color, 60), (int(sx), int(sy)), 30)
+                pygame.draw.circle(lights, (*b.color, 40), (int(sx), int(sy)), 12)
                 drew = True
+        # сундуки пульсируют золотом
         for c in game.world.chests:
             if c.opened:
                 continue
             sx, sy = cam.to_screen(c.x, c.y)
-            if -60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60:
+            if -90 < sx < WIDTH + 90 and -90 < sy < HEIGHT + 90:
                 pulse = 0.6 + 0.4 * math.sin(game.time * 2.2 + c.x)
-                pygame.draw.circle(lights, (255, 208, 120, int(28 * pulse)), (int(sx), int(sy)), 52)
+                pygame.draw.circle(lights, (255, 196, 96, int(26 * pulse)), (int(sx), int(sy)), 62)
+                pygame.draw.circle(lights, (255, 232, 168, int(34 * pulse)), (int(sx), int(sy)), 26)
                 drew = True
+        # лут-маячки и конусы света от построек-колпаков
+        for item in game.world.loot:
+            if item.taken:
+                continue
+            sx, sy = cam.to_screen(item.x, item.y)
+            if -50 < sx < WIDTH + 50 and -50 < sy < HEIGHT + 50:
+                col = item.weapon.color if item.weapon else item.color
+                pygame.draw.circle(lights, (*col[:3], 30), (int(sx), int(sy)), 22)
+                drew = True
+        # игрок — тёплый круг, боты — слабый
         for a in game.players:
             if not a.alive:
                 continue
             sx, sy = cam.to_screen(a.x, a.y)
-            if -60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60:
-                pygame.draw.circle(lights, (255, 255, 255, 10), (int(sx), int(sy)), 60)
+            if -80 < sx < WIDTH + 80 and -80 < sy < HEIGHT + 80:
+                if a is game.player:
+                    pygame.draw.circle(lights, (255, 244, 210, 30), (int(sx), int(sy)), 96)
+                    pygame.draw.circle(lights, (255, 250, 230, 22), (int(sx), int(sy)), 52)
+                else:
+                    pygame.draw.circle(lights, (220, 236, 255, 12), (int(sx), int(sy)), 54)
                 drew = True
         if drew:
             self.screen.blit(lights, (0, 0))
-        # вспышки выстрелов
+        # вспышки выстрелов живут несколько кадров и плавно гаснут
         for p in self.flash_sprites:
             p.life -= 1
         self.flash_sprites = [p for p in self.flash_sprites if p.life > 0]
+
+    def _build_vignette2(self):
+        """Мягкая кинематографичная виньетка (радиальная, а не рамка)."""
+        surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        rings = 26
+        for i in range(rings):
+            k = i / rings
+            alpha = int(6 + 74 * k ** 2.4)
+            wdt = int(WIDTH * (0.5 - k * 0.5) / 1.6)
+            hgt = int(HEIGHT * (0.5 - k * 0.5) / 1.6)
+            pygame.draw.ellipse(surf, (6, 12, 22, alpha),
+                                (WIDTH / 2 - WIDTH * 0.5 + i * 6, HEIGHT / 2 - HEIGHT * 0.5 + i * 4,
+                                 WIDTH - i * 12, HEIGHT - i * 8), 14)
+        return surf
 
     def _build_vignette(self):
         surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
@@ -2915,13 +3228,16 @@ class View:
                 glow = pygame.Surface((44, 44), pygame.SRCALPHA)
                 pygame.draw.circle(glow, (*col, 40), (22, 22), 21)
                 self.screen.blit(glow, (sx - 22, sy - 22))
-                pygame.draw.circle(self.screen, shade(col, -0.55), (int(sx), int(sy)), 14, 2)
+                pygame.draw.circle(self.screen, shade(col, -0.62), (int(sx), int(sy)), 14, 2)
+                pygame.draw.circle(self.screen, shade(col, -0.2), (int(sx), int(sy)), 11, 1)
                 pygame.draw.rect(self.screen, col, (int(sx) - 12, int(sy) - 3, 24, 6), border_radius=3)
-                pygame.draw.circle(self.screen, WHITE, (int(sx), int(sy)), 2)
-                tag = item.weapon.short
-                if rarity(item.weapon.rarity)[0] in ("epic", "legendary"):
-                    tag = "★ " + tag
-                self.fonts.tiny_badge(self.screen, tag, int(sx), int(sy) + 20, col)
+                pygame.draw.rect(self.screen, shade(col, 0.45), (int(sx) - 10, int(sy) - 2, 20, 2),
+                                 border_radius=1)
+                if game.player and dist(item.x, item.y, game.player.x, game.player.y) < 300:
+                    tag = item.weapon.short
+                    if rarity(item.weapon.rarity)[0] in ("epic", "legendary"):
+                        tag = "★ " + tag
+                    self.fonts.tiny_badge(self.screen, tag, int(sx), int(sy) + 20, col)
             elif item.kind == "ammo":
                 pygame.draw.rect(self.screen, (60, 46, 20), (int(sx) - 11, int(sy) - 8, 22, 16), border_radius=3)
                 pygame.draw.rect(self.screen, GOLD, (int(sx) - 9, int(sy) - 6, 18, 12), border_radius=2)
@@ -3052,6 +3368,8 @@ class View:
                 self.draw_rock(p, sx, sy)
             elif p.kind == "crate":
                 self.draw_crate(p, sx, sy)
+            elif p.kind == "barrel":
+                self.draw_barrel(p, sx, sy)
             else:
                 self.draw_bush(p, sx, sy)
             if p.hp < p.max_hp:
@@ -3060,12 +3378,40 @@ class View:
                                  (sx - p.r * 0.5, sy - p.r * 1.5, p.r * (p.hp / p.max_hp), 4))
 
     # ------------------------------------------------------------- детали
+    def _tree_sprite(self, color, r):
+        """Предрендеренная крона: слои листвы, листовая фактура и блики."""
+        key = (color, int(r))
+        cached = self._tree_cache.get(key)
+        if cached is not None:
+            return cached
+        rr = int(r * 2.1)
+        surf = pygame.Surface((rr * 2, rr * 2), pygame.SRCALPHA)
+        c = rr
+        rnd = random.Random(int(color[0] * 131 + color[1] * 17 + color[2] * 7 + r))
+        layers = ((1.0, -0.32), (0.86, -0.16), (0.68, 0.04), (0.46, 0.22))
+        for i, (k, amt) in enumerate(layers):
+            rad = int(r * 0.92 * k)
+            off = int(r * 0.12 * i)
+            pygame.draw.circle(surf, shade(color, amt), (c + off, c + off - int(r * 0.1)), rad)
+        # листовая фактура: мелкие пятна светлее и темнее
+        for _ in range(int(46 + r * 2)):
+            a = rnd.uniform(0, math.tau)
+            d = rnd.uniform(0, r * 0.86)
+            x = c + math.cos(a) * d
+            y = c + math.sin(a) * d
+            amt = rnd.choice((0.22, 0.3, 0.4, -0.24))
+            pygame.draw.circle(surf, shade(color, amt), (int(x), int(y)), rnd.randint(1, max(2, int(r * 0.1))))
+        # общий контур для читаемости на фоне травы
+        pygame.draw.circle(surf, shade(color, -0.5), (c, c - int(r * 0.1)), int(r * 0.92), 2)
+        self._tree_cache[key] = surf
+        return surf
+
     def draw_tree(self, game, p, sx, sy):
         """Дерево: ствол с корнями, несколько слоёв кроны и блики."""
         r = p.r
         sway = math.sin(game.time * 1.1 + p.sway) * (1.6 + r * 0.05)
         top = sy - r * 0.35
-        self.draw_shadow(sx + r * 0.24, sy + r * 0.82, int(r * 1.2), int(r * 0.46), 78)
+        self.draw_shadow(sx + r * 0.62, sy + r * 0.96, int(r * 1.42), int(r * 0.5), 104)
         # корни и ствол
         pygame.draw.polygon(self.screen, (78, 54, 32), [(sx - r * 0.2, sy + r * 0.95), (sx + r * 0.2, sy + r * 0.95),
                                                        (sx + r * 0.13, top + r * 0.3), (sx - r * 0.13, top + r * 0.3)])
@@ -3075,29 +3421,14 @@ class View:
             a = -0.9 + k * 0.9
             pygame.draw.line(self.screen, (96, 66, 38), (sx, sy + r * 0.62),
                              (sx + math.cos(a) * r * 0.34, sy + r * 0.95 + math.sin(a) * r * 0.1), 3)
-        # крона: тёмная база, средний слой, светлый верх, точечные блики
-        layers = ((1.0, 0.9, -0.3, 0.0, 0.0),
-                  (0.82, 0.98, 0.03, -0.12, 0.1),
-                  (0.56, 0.72, 0.24, -0.26, 0.24),
-                  (0.3, 0.4, 0.42, -0.4, 0.34))
-        for rr, rr2, amt, ox, oy in layers:
-            c = shade(p.color, amt)
-            cx = int(sx + ox * r + sway * (0.5 + rr))
-            cy = int(top + oy * r - r * 0.15)
-            pygame.draw.circle(self.screen, c, (cx, cy), int(r * rr * 0.78))
-            pygame.draw.circle(self.screen, c, (cx - int(r * rr2 * 0.34), cy + int(r * rr * 0.2)), int(r * rr * 0.5))
-        # блики листвы
-        for i in range(5):
-            a = p.sway + i * 1.26
-            hx = sx + math.cos(a) * r * 0.52 + sway * 0.7
-            hy = top - r * 0.22 + math.sin(a * 1.7) * r * 0.42
-            pygame.draw.circle(self.screen, shade(p.color, 0.34), (int(hx), int(hy)), max(2, int(r * 0.14)))
-        # контур
-        pygame.draw.circle(self.screen, shade(p.color, -0.5), (int(sx), int(top - r * 0.1)), int(r * 0.92), 2)
+        # крона одним предрендеренным спрайтом + покачивание от ветра
+        canopy = self._tree_sprite(p.color, r)
+        size = canopy.get_width()
+        self.screen.blit(canopy, (int(sx - size / 2 + sway * 0.8), int(top - size / 2 - r * 0.12)))
 
     def draw_rock(self, p, sx, sy):
         r = p.r
-        self.draw_shadow(sx + r * 0.2, sy + r * 0.72, int(r * 1.05), int(r * 0.4), 74)
+        self.draw_shadow(sx + r * 0.46, sy + r * 0.8, int(r * 1.16), int(r * 0.42), 94)
         base = [(sx - r, sy + r * 0.45), (sx - r * 0.72, sy - r * 0.55), (sx - r * 0.1, sy - r),
                 (sx + r * 0.62, sy - r * 0.6), (sx + r, sy + r * 0.2), (sx + r * 0.5, sy + r * 0.86),
                 (sx - r * 0.45, sy + r * 0.9)]
@@ -3126,17 +3457,43 @@ class View:
         for cx_, cy_ in ((sx - r, sy - r), (sx + r, sy - r), (sx - r, sy + r), (sx + r, sy + r)):
             pygame.draw.circle(self.screen, (214, 202, 176), (int(cx_), int(cy_)), 2)
 
+    def draw_barrel(self, p, sx, sy):
+        """Бочка: металлические обручи, блик и ржавые потёки."""
+        r = p.r
+        self.draw_shadow(sx + r * 0.5, sy + r * 0.95, int(r * 1.02), int(r * 0.36), 84)
+        body = pygame.Rect(int(sx - r * 0.78), int(sy - r * 1.25), int(r * 1.56), int(r * 2.0))
+        pygame.draw.rect(self.screen, shade(p.color, -0.35), body, border_radius=4)
+        pygame.draw.rect(self.screen, p.color, body.inflate(-3, -3), border_radius=4)
+        # вертикальный блик
+        pygame.draw.rect(self.screen, shade(p.color, 0.35),
+                         (body.x + 3, body.y + 3, max(2, body.width // 4), body.height - 6),
+                         border_radius=3)
+        for k in (0.24, 0.62):
+            yy = body.y + int(body.height * k)
+            pygame.draw.rect(self.screen, (86, 94, 104), (body.x - 1, yy, body.width + 2, 4))
+            pygame.draw.rect(self.screen, (146, 154, 164), (body.x - 1, yy, body.width + 2, 1))
+        pygame.draw.rect(self.screen, (44, 50, 58), body, 2, border_radius=4)
+        # ржавчина
+        pygame.draw.line(self.screen, (138, 92, 58), (body.x + body.width - 5, body.y + 6),
+                         (body.x + body.width - 7, body.y + body.height // 2), 2)
+
     def draw_bush(self, p, sx, sy):
         r = p.r
         self.draw_shadow(sx + r * 0.2, sy + r * 0.8, int(r * 1.1), int(r * 0.35), 60)
-        for i, (ox, oy, rr, amt) in enumerate(((-0.4, 0.1, 0.7, -0.18), (0.35, 0.15, 0.66, -0.1),
-                                               (0.0, -0.35, 0.8, 0.06), (-0.1, 0.0, 0.72, 0.18))):
-            pygame.draw.circle(self.screen, shade(p.color, amt),
+        base = (52, 118, 64) if p.color[1] > 120 else p.color
+        for i, (ox, oy, rr, amt) in enumerate(((-0.42, 0.12, 0.66, -0.34), (0.38, 0.16, 0.62, -0.26),
+                                               (0.0, -0.38, 0.74, 0.02), (-0.12, 0.02, 0.7, 0.16),
+                                               (0.16, -0.18, 0.42, 0.34))):
+            pygame.draw.circle(self.screen, shade(base, amt),
                                (int(sx + ox * r), int(sy + oy * r)), int(r * rr))
-        for i in range(4):
-            a = i * 1.6
-            pygame.draw.circle(self.screen, (236, 148, 168),
-                               (int(sx + math.cos(a) * r * 0.5), int(sy + math.sin(a) * r * 0.45)), 2)
+        for i in range(6):
+            a = i * 1.05
+            px_, py_ = sx + math.cos(a) * r * 0.62, sy + math.sin(a) * r * 0.52
+            pygame.draw.line(self.screen, shade(base, 0.42), (px_, py_), (px_ + 3, py_ - 5), 2)
+        for i in range(3):
+            a = i * 2.1 + 0.6
+            pygame.draw.circle(self.screen, (206, 74, 92),
+                               (int(sx + math.cos(a) * r * 0.46), int(sy + math.sin(a) * r * 0.4)), 2)
 
     def draw_buildings(self, game, cam):
         for b in game.world.buildings:
@@ -3192,6 +3549,35 @@ class View:
         pygame.draw.ellipse(surf, (6, 14, 10, alpha), (0, 0, rx * 2, ry * 2))
         self.screen.blit(surf, (sx - rx, sy - ry))
 
+    def _actor_body(self, a):
+        """Предрендеренный корпус бойца: градиент, затенение, блик и ободок."""
+        key = (a.skin_main, int(a.r))
+        cached = self._body_cache.get(key)
+        if cached is not None:
+            return cached
+        r = int(a.r)
+        size = int(r * 2.6)
+        surf = pygame.Surface((size, size), pygame.SRCALPHA)
+        c = size // 2
+        # база с вертикальным градиентом (снизу темнее)
+        for i in range(r, 0, -1):
+            k = i / r
+            py_ = c + int((1 - k) * r * 0.55)
+            tone = shade(a.skin_main, -0.30 + 0.34 * (1 - k))
+            pygame.draw.circle(surf, tone, (c, py_), i)
+        pygame.draw.circle(surf, shade(a.skin_main, -0.62), (c, c), r, 2)
+        # блик сверху-слева
+        pygame.draw.circle(surf, shade(a.skin_main, 0.42), (c - int(r * 0.32), c - int(r * 0.36)),
+                           max(2, int(r * 0.34)))
+        pygame.draw.circle(surf, shade(a.skin_main, 0.6), (c - int(r * 0.4), c - int(r * 0.44)),
+                           max(1, int(r * 0.16)))
+        # складки ткани
+        for dy in (-0.1, 0.2):
+            pygame.draw.arc(surf, shade(a.skin_main, -0.3),
+                            (c - r * 0.7, c + dy * r, r * 1.4, r * 0.7), 0.4, 2.6, 2)
+        self._body_cache[key] = surf
+        return surf
+
     def draw_actor(self, game, cam, a):
         sx, sy = cam.to_screen(a.x, a.y)
         if not (-90 < sx < WIDTH + 90 and -90 < sy < HEIGHT + 90):
@@ -3206,7 +3592,8 @@ class View:
         fx, fy = math.cos(ang), math.sin(ang)
         px, py = -fy, fx  # перпендикуляр
 
-        self.draw_shadow(sx, cam.to_screen(a.x, a.y)[1] + r * 0.75, int(r * 1.15), int(r * 0.5), 76)
+        self.draw_shadow(sx + r * 0.45, cam.to_screen(a.x, a.y)[1] + r * 0.92,
+                         int(r * 1.28), int(r * 0.44), 96)
 
         # ноги
         if a.moving:
@@ -3222,28 +3609,28 @@ class View:
         bx, by = sx - fx * r * 0.75, sy - fy * r * 0.75 + 2
         pygame.draw.circle(self.screen, shade(a.skin_main, -0.5), (int(bx), int(by)), int(r * 0.52))
 
-        # корпус: тень-обводка, основной тон, объёмный градиент бликов
-        pygame.draw.circle(self.screen, shade(a.skin_main, -0.66), (int(sx), int(sy) + 1), int(r) + 3)
-        pygame.draw.circle(self.screen, shade(a.skin_main, -0.18), (int(sx), int(sy)), int(r))
-        pygame.draw.circle(self.screen, a.skin_main, (int(sx - r * 0.12), int(sy - r * 0.14)), int(r * 0.82))
-        pygame.draw.circle(self.screen, shade(a.skin_main, 0.3),
-                           (int(sx - r * 0.34), int(sy - r * 0.38)), int(r * 0.42))
-        pygame.draw.circle(self.screen, shade(a.skin_main, 0.52),
-                           (int(sx - r * 0.44), int(sy - r * 0.48)), int(r * 0.2))
-        # бронежилет: две пластины и стропы
-        vest = shade(a.skin_main, -0.36)
-        for side in (-1, 1):
-            vxc = sx + px * side * r * 0.34 + fx * r * 0.16
-            vyc = sy + py * side * r * 0.34 + fy * r * 0.16
-            pygame.draw.ellipse(self.screen, vest, (vxc - r * 0.34, vyc - r * 0.4, r * 0.68, r * 0.8))
-        pygame.draw.line(self.screen, shade(a.skin_main, -0.5),
-                         (sx + px * r * 0.72, sy + py * r * 0.72), (sx - px * r * 0.72, sy - py * r * 0.72), 4)
-        pygame.draw.line(self.screen, shade(a.skin_main, -0.16),
-                         (sx + px * r * 0.72, sy + py * r * 0.72), (sx - px * r * 0.72, sy - py * r * 0.72), 1)
+        # плечи под корпусом: силуэт «человек в броне», а не круг
+        pygame.draw.ellipse(self.screen, (20, 24, 32),
+                            (sx - r * 1.12, sy - r * 0.7, r * 2.24, r * 1.3))
+        pygame.draw.ellipse(self.screen, shade(a.skin_main, -0.28),
+                            (sx - r * 1.05, sy - r * 0.62, r * 2.1, r * 1.14))
+        # корпус: тёплый низ, светлый верх, ободок — читается как объёмный цилиндр
+        body = self._actor_body(a)
+        self.screen.blit(body, (int(sx - r * 1.3), int(sy - r * 1.3)))
+        # нагрудная пластина с болтами
+        plate = shade(a.skin_main, -0.34)
+        pygame.draw.ellipse(self.screen, plate, (sx - r * 0.66, sy - r * 0.5, r * 1.32, r * 1.0))
+        pygame.draw.ellipse(self.screen, shade(a.skin_main, 0.14), (sx - r * 0.5, sy - r * 0.42, r * 1.0, r * 0.5))
+        for k in (-1, 1):
+            pygame.draw.circle(self.screen, (30, 36, 44),
+                               (int(sx + px * k * r * 0.44), int(sy + py * k * r * 0.44)), 2)
         # ремень с подсумком
-        pygame.draw.line(self.screen, (62, 52, 44), (sx - r * 0.7, sy + r * 0.36),
-                         (sx + r * 0.7, sy + r * 0.3), 3)
-        pygame.draw.circle(self.screen, (78, 66, 54), (int(sx + px * r * 0.3), int(sy + r * 0.34)), int(r * 0.22))
+        pygame.draw.line(self.screen, (52, 44, 38), (sx - r * 0.72, sy + r * 0.38),
+                         (sx + r * 0.72, sy + r * 0.28), 3)
+        pygame.draw.circle(self.screen, (84, 70, 56), (int(sx + px * r * 0.34), int(sy + r * 0.36)),
+                           int(r * 0.24))
+        pygame.draw.circle(self.screen, (36, 30, 26), (int(sx + px * r * 0.34), int(sy + r * 0.36)),
+                           int(r * 0.24), 1)
 
         # руки с оружием
         hand_x, hand_y = sx + fx * (r * 0.95) + px * r * 0.5, sy + fy * (r * 0.95) + py * r * 0.5
@@ -3304,6 +3691,17 @@ class View:
                                (int(r * 2), int(r * 2)), int(r))
             self.screen.blit(over, (sx - r * 2, sy - r * 2))
 
+        # брызги и рябь, если боец стоит в воде
+        in_water = any(dist(a.x, a.y, lx, ly) < lr for lx, ly, lr in game.world.lakes)
+        if in_water:
+            t = game.time * 3 + a.id
+            for k in range(2):
+                rr = int(8 + 7 * ((math.sin(t + k * 1.7) * 0.5 + 0.5)))
+                ring = pygame.Surface((rr * 2 + 4, rr * 2 + 4), pygame.SRCALPHA)
+                pygame.draw.ellipse(ring, (222, 244, 255, 90 - k * 30), (0, 0, rr * 2 + 4, rr * 2),
+                                    2)
+                self.screen.blit(ring, (sx - rr - 2, sy + r * 0.4 - rr * 0.6))
+
         if a is not game.player:
             bw = 46
             by_ = sy - r - 26
@@ -3353,6 +3751,15 @@ class View:
                 surf = pygame.Surface((int(size * 2) + 2, int(size * 2) + 2), pygame.SRCALPHA)
                 pygame.draw.circle(surf, (*p.color[:3], int(255 * a)), (int(size) + 1, int(size) + 1), int(size))
                 self.screen.blit(surf, (sx - size, sy - size))
+
+    def draw_casings(self, game, cam):
+        for p in game.casings:
+            sx, sy = cam.to_screen(p.x, p.y)
+            if -12 < sx < WIDTH + 12 and -12 < sy < HEIGHT + 12:
+                a = max(0.15, p.life / p.max_life)
+                pygame.draw.line(self.screen, shade(p.color, -0.25 * (1 - a)), (sx, sy),
+                                 (sx + 3, sy - 2), 2)
+                pygame.draw.circle(self.screen, (255, 246, 214), (int(sx), int(sy)), 1)
 
     def draw_texts(self, game, cam):
         for t in game.texts:
@@ -3836,17 +4243,60 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
     if far is None:
         far = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         rnd = random.Random(11)
-        for layer, col in ((0, (16, 30, 46)), (1, (20, 38, 56))):
+        # небо: от тёмно-синего вверху к тёплому горизонту
+        for y in range(HEIGHT):
+            k = y / HEIGHT
+            col = (int(14 + 52 * k ** 1.6), int(26 + 46 * k ** 1.5), int(54 + 22 * k))
+            pygame.draw.line(far, col, (0, y), (WIDTH, y))
+        # солнце и его ореол
+        sun = pygame.Surface((900, 900), pygame.SRCALPHA)
+        # ореол: мягкий градиент наружу (накладываем как обычный слой)
+        steps = 40
+        for i in range(steps, 0, -1):
+            k = i / steps               # 1 = внешний край
+            a = int(52 * (1 - k) ** 1.7 + 2)
+            pygame.draw.circle(sun, (255, 190, 112, a), (450, 450), int(44 + 116 * k))
+        pygame.draw.circle(sun, (255, 214, 148, 210), (450, 450), 44)
+        pygame.draw.circle(sun, (255, 244, 212, 245), (450, 450), 33)
+        pygame.draw.circle(sun, (255, 255, 250, 255), (450, 450), 24)
+        far.blit(sun, (WIDTH - 620, -250))
+        # дальние горы — три слоя с разной высотой
+        for layer, col, base, amp in ((0, (34, 52, 84), 300, 150), (1, (26, 44, 72), 240, 120),
+                                     (2, (18, 34, 58), 190, 90)):
             pts = [(0, HEIGHT)]
-            for x in range(0, WIDTH + 80, 80):
-                pts.append((x, HEIGHT - 150 - layer * 60 + rnd.randint(-40, 40)))
-            pts.append((WIDTH, HEIGHT))
+            step = 260
+            heights = [HEIGHT - base + rnd.randint(-amp // 2, amp // 2) for _ in range(WIDTH // step + 3)]
+            for i, h in enumerate(heights):
+                x = -60 + i * step
+                pts.append((x, h))
+                pts.append((x + step / 2, h + rnd.randint(-30, 10)))
+            pts.append((WIDTH + 60, HEIGHT))
             pygame.draw.polygon(far, col, pts)
-        glow = pygame.Surface((700, 700), pygame.SRCALPHA)
-        pygame.draw.circle(glow, (120, 80, 220, 46), (350, 350), 340)
-        far.blit(glow, (WIDTH - 620, -160))
+        # туман у горизонта
+        fog = pygame.Surface((WIDTH, 240), pygame.SRCALPHA)
+        for y in range(240):
+            a = int(70 * (1 - y / 240))
+            pygame.draw.line(fog, (140, 168, 210, a), (0, y), (WIDTH, y))
+        far.blit(fog, (0, HEIGHT - 330))
+        # лес: тёмные ели силуэтом
+        trees = pygame.Surface((WIDTH, 200), pygame.SRCALPHA)
+        for x in range(-20, WIDTH + 30, 26):
+            h = rnd.randint(60, 150)
+            w = rnd.randint(16, 30)
+            y0 = 200
+            pygame.draw.polygon(trees, (10, 26, 30), [(x, y0), (x + w / 2, y0 - h), (x + w, y0)])
+            pygame.draw.polygon(trees, (16, 38, 40), [(x + 3, y0), (x + w / 2, y0 - h * 0.8),
+                                                      (x + w - 3, y0)])
+        far.blit(trees, (0, HEIGHT - 200))
         _MENU_CACHE["far"] = far
     screen.blit(far, (0, 0))
+    # медленные птицы
+    for i in range(5):
+        bx = (t * (16 + i * 6) + i * 300) % (WIDTH + 120) - 60
+        by = 120 + i * 34 + math.sin(t * 0.6 + i) * 10
+        wing = math.sin(t * 6 + i * 1.7) * 5
+        pygame.draw.lines(screen, (18, 26, 38), False,
+                          [(bx - 8, by + wing), (bx, by), (bx + 8, by + wing)], 2)
 
     for i in range(7):
         x = (t * (26 + i * 11) + i * 205) % (WIDTH + 260) - 130
@@ -4016,8 +4466,12 @@ def draw_result(screen, fonts, game):
 
 
 def draw_pause(screen, fonts, game=None, volume=0.7):
+    # размытие заднего плана: уменьшение и мягкое растяжение = дешёвое стекло
+    small = pygame.transform.smoothscale(screen, (WIDTH // 8, HEIGHT // 8))
+    blurred = pygame.transform.smoothscale(small, (WIDTH, HEIGHT))
+    screen.blit(blurred, (0, 0))
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((5, 9, 16, 205))
+    overlay.fill((6, 10, 20, 170))
     screen.blit(overlay, (0, 0))
     title = fonts.big.render("ПАУЗА", True, WHITE)
     screen.blit(title, (WIDTH / 2 - title.get_width() / 2, 96))
@@ -4035,8 +4489,10 @@ def draw_pause(screen, fonts, game=None, volume=0.7):
         for i, (value, label, col) in enumerate(rows):
             x = x0 + i * (cw + gap)
             box = pygame.Surface((cw, 74), pygame.SRCALPHA)
-            pygame.draw.rect(box, (255, 255, 255, 16), (0, 0, cw, 74), border_radius=12)
-            pygame.draw.rect(box, (*col, 70), (0, 0, cw, 74), 1, border_radius=12)
+            pygame.draw.rect(box, (16, 24, 38, 190), (0, 0, cw, 74), border_radius=12)
+            pygame.draw.rect(box, (*col, 26), (0, 0, cw, 34), border_radius=12)
+            pygame.draw.rect(box, (*col, 120), (0, 0, cw, 74), 1, border_radius=12)
+            pygame.draw.line(box, (*col, 170), (12, 1), (cw - 12, 1), 2)
             screen.blit(box, (x, 196))
             v = fonts.title.render(value, True, col)
             screen.blit(v, (x + cw / 2 - v.get_width() / 2, 208))
@@ -4068,8 +4524,8 @@ def draw_pause(screen, fonts, game=None, volume=0.7):
 def _tiny_badge(self, surf, text, x, y, color):
     s = self.tiny.render(text, True, color)
     panel = pygame.Surface((s.get_width() + 12, s.get_height() + 4), pygame.SRCALPHA)
-    pygame.draw.rect(panel, (10, 12, 20, 200), (0, 0, panel.get_width(), panel.get_height()), border_radius=4)
-    pygame.draw.rect(panel, (*color, 120), (0, 0, panel.get_width(), panel.get_height()), 1, border_radius=4)
+    pygame.draw.rect(panel, (10, 12, 20, 150), (0, 0, panel.get_width(), panel.get_height()), border_radius=4)
+    pygame.draw.rect(panel, (*color, 90), (0, 0, panel.get_width(), panel.get_height()), 1, border_radius=4)
     surf.blit(panel, (x - panel.get_width() / 2, y - panel.get_height() / 2))
     surf.blit(s, (x - s.get_width() / 2, y - s.get_height() / 2))
 
@@ -4091,7 +4547,7 @@ def make_icon(size=64):
 # Main loop
 # --------------------------------------------------------------------------
 def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
-    global _sfx
+    global _sfx, _view
     pygame.init()
     pygame.display.set_caption("ЭВРИКШОТ — 2D battle royale")
     screen = pygame.display.set_mode((WIDTH, HEIGHT))
@@ -4107,6 +4563,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     game = Game(seed=7) if demo else Game()
     view = View(screen)
     view.bind(game)
+    _view = view
     fullscreen = False
     cam = Camera()
     inp = Input()
