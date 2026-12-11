@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 # Windows-консоль по умолчанию cp1251/cp1252 и падает на кириллице — принудительно UTF-8
@@ -26,6 +27,9 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import pygame  # noqa: E402
+
+# проверки не должны трогать настоящий профиль игрока
+os.environ.setdefault("XDG_DATA_HOME", os.path.join(tempfile.gettempdir(), "evrikshot-selftest"))
 
 pygame.init()
 pygame.display.set_mode((320, 200))
@@ -287,6 +291,90 @@ def test_balance() -> None:
               f"{g.stats['shots']} / {g.stats['hits']}")
 
 
+def test_inventory() -> None:
+    print("инвентарь:")
+    g = G.Game(seed=51)
+    g.start()
+    p = g.player
+    check("два слота оружия", len(p.weapons) == 2 and p.weapons[0] is not None, str([w.id if w else None for w in p.weapons]))
+    second = G.GroundItem(p.x, p.y, "weapon", G.Weapon("rifle", "rare"))
+    g.pickup(p, second)
+    check("второй ствол попадает во второй слот", p.weapons[1] is not None and p.weapons[1].id == "rifle")
+    inp = neutral_input()
+    g.update(1 / 60, {**inp, "switch": True})
+    check("переключение слота по 3", p.slot == 0, f"slot={p.slot}")
+    g.update(1 / 60, {**inp, "switch": True})
+    check("переключение обратно", p.slot == 1, f"slot={p.slot}")
+
+    # расходники
+    p.hp = 30
+    kit = G.GroundItem(p.x, p.y, "medkit", None)
+    g.pickup(p, kit)
+    check("аптечка идёт в рюкзак", p.items["medkit"] == 1, str(p.items))
+    g.update(1 / 60, {**inp, "heal": True})
+    check("лечение начинается", p.use_t > 0, f"{p.use_t:.2f}")
+    for _ in range(120):
+        g.update(1 / 60, inp)
+    check("аптечка восстанавливает HP", p.hp > 60 and p.items["medkit"] == 0, f"hp={p.hp:.0f}")
+    p.shield = 0
+    shield = G.GroundItem(p.x, p.y, "shield", None)
+    g.pickup(p, shield)
+    g.update(1 / 60, {**inp, "shieldkit": True})
+    for _ in range(120):
+        g.update(1 / 60, inp)
+    check("щит восстанавливается", p.shield >= 45, f"{p.shield:.0f}")
+
+    # прерывание лечения выстрелом
+    p.hp = 20
+    p.items["medkit"] = 1
+    g.update(1 / 60, {**inp, "heal": True})
+    g.update(1 / 60, {**inp, "fire": True})
+    check("выстрел прерывает лечение", p.use_t == 0 and p.items["medkit"] == 1, f"hp={p.hp:.0f}")
+
+
+def test_modes_and_profile() -> None:
+    print("режимы и профиль:")
+    blitz = G.Game(seed=61)
+    blitz.mode = "blitz"
+    blitz.start()
+    check("блиц: меньше бойцов", blitz.alive_count == 20, str(blitz.alive_count))
+    check("блиц: шторм быстрее", blitz.storm_scale < 1.0, f"{blitz.storm_scale}")
+
+    build = G.Game(seed=62)
+    build.mode = "build"
+    build.start()
+    check("строй-батл: много материалов", build.player.stock["wood"] >= 500,
+          str(build.player.stock))
+    check("строй-батл: 24 бойца", build.alive_count == 24, str(build.alive_count))
+
+    solo = G.Game(seed=63)
+    solo.start()
+    check("соло: 30 бойцов", solo.alive_count == G.TOTAL_PLAYERS, str(solo.alive_count))
+
+    # профиль и рекорды
+    solo.result = (1, 6, 100.0)
+    solo.record_match()
+    check("победа пишется в профиль", solo.profile["wins"] >= 1, str(solo.profile.get("wins")))
+    check("рекорд режима сохраняется", solo.best_for_mode("solo") >= 6, str(solo.profile.get("records")))
+    check("матч учтён", solo.profile["matches"] >= 1, str(solo.profile["matches"]))
+
+
+def test_feedback() -> None:
+    print("обратная связь боя:")
+    g = G.Game(seed=71)
+    g.start()
+    p = g.player
+    victim = next(a for a in g.players if a is not p)
+    g.apply_damage(victim, 25, 0, "bullet", victim.x, victim.y)
+    check("цифры урона появляются", len(g.damage_numbers) > 0, str(len(g.damage_numbers)))
+    g.apply_damage(p, 15, victim.id, "bullet", p.x, p.y)
+    check("метка направления урона", len(g.hit_marks) > 0, str(len(g.hit_marks)))
+    g.eliminate(victim, 0)
+    check("киллфид заполняется", len(g.kill_feed) > 0, g.kill_feed[-1]["text"])
+    g.popup("ТЕСТ", G.GOLD, 1.0)
+    check("попап добавляется", len(g.popups) == 1)
+
+
 def test_render() -> None:
     print("рендер:")
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
@@ -311,10 +399,24 @@ def test_render() -> None:
     check("режим стройки переключается", p.build_mode)
 
     surf = pygame.Surface((G.WIDTH, G.HEIGHT), pygame.SRCALPHA)
-    G.draw_menu(surf, view.fonts, 7)
-    G.draw_pause(surf, view.fonts)
+    G.draw_menu(surf, view.fonts, 7, 1.0, "normal", "blitz")
+    G.draw_pause(surf, view.fonts, g, 0.6)
     G.draw_result(surf, view.fonts, g)
     check("экраны меню/паузы/результата рисуются", True)
+
+    # HUD с полным инвентарём и виджетами боя
+    p.items = dict(medkit=2, shield=1)
+    p.weapons[1] = G.Weapon("lmg", "epic")
+    p.slot = 1
+    p.use_t = 0.7
+    p.use_kind = "medkit"
+    victim = next(a for a in g.players if a is not p)
+    g.apply_damage(victim, 30, 0, "bullet", victim.x, victim.y)
+    g.kill_feed.append(dict(text="Ты → Тест", color=G.GOLD, t=g.time))
+    g.popup("СЕРИЯ ×3", G.GOLD, 1.5)
+    for _ in range(3):
+        view.draw(g, cam, (700, 300))
+    check("HUD с инвентарём и виджетами рисуется", True)
 
 
 def main() -> int:
@@ -325,6 +427,9 @@ def main() -> int:
     test_win_condition()
     test_loot()
     test_new_systems()
+    test_inventory()
+    test_modes_and_profile()
+    test_feedback()
     test_balance()
     test_render()
     print()
