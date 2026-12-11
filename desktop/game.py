@@ -2684,6 +2684,22 @@ def _fit_text(font, text, max_w, color, sizes=(12, 11, 10, 9)):
     return _bar_font(sizes[-1]).render(txt + "…", True, color)
 
 
+def _ammo_pair(mag, ammo, max_w, low=False):
+    """Пара «магазин / запас», гарантированно влезающая в max_w."""
+    res_col = GOLD if low else (152, 166, 184)
+    for big, small in ((15, 10), (14, 10), (13, 9), (12, 9), (11, 8), (10, 8)):
+        mag_s = _bar_font(big).render(str(mag), True, WHITE)
+        res_s = _bar_font(small).render(f"/{ammo}", True, res_col)
+        if mag_s.get_width() + res_s.get_width() <= max_w:
+            return mag_s, res_s
+    # крайний случай: при очень крупном системном шрифте режем запас
+    mag_s = _bar_font(10).render(str(mag), True, WHITE)
+    txt = f"/{ammo}"
+    while txt and mag_s.get_width() + _bar_font(8).render(txt, True, res_col).get_width() > max_w:
+        txt = txt[:-1]
+    return mag_s, _bar_font(8).render(txt, True, res_col)
+
+
 def _slot_label(screen, rect, text, color):
     """Подпись в нижней строке плитки: всегда по центру и в пределах ширины."""
     surf = _fit_text(_bar_font(10), text, rect.width - 10, color, sizes=(10, 9))
@@ -4254,9 +4270,8 @@ class View:
                     pygame.draw.rect(sp, (6, 9, 15, 205), (0, 0, strip.width, strip.height),
                                      border_radius=5)
                     self.screen.blit(sp, strip.topleft)
-                    mag_s = _bar_font(15 if gun.mag < 10 else 14).render(str(gun.mag), True, WHITE)
-                    res_s = _bar_font(10).render(f"/{p.ammo}", True,
-                                                 GOLD if p.ammo <= 15 else (152, 166, 184))
+                    mag_s, res_s = _ammo_pair(gun.mag, p.ammo, strip.width - 10,
+                                              low=p.ammo <= 15)
                     self.screen.blit(mag_s, (strip.x + 4, strip.y - 1))
                     self.screen.blit(res_s, (strip.right - res_s.get_width() - 4, strip.y + 3))
                     if p.reloading and p.weapon is gun:
