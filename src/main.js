@@ -18,7 +18,7 @@ game.touchMode = false;
 // ------------------------------------------------------------------ PWA
 buildFavicons();
 injectManifest(iconPNG);
-registerServiceWorker('1.1.0');
+registerServiceWorker('1.9.0');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -40,6 +40,8 @@ function resize() {
   touch.layout();
 }
 window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+window.visualViewport?.addEventListener('resize', resize);
 resize();
 
 let showFps = false;
@@ -91,8 +93,19 @@ document.addEventListener('touchmove', (e) => {
   if (touch.enabled) e.preventDefault();
 }, { passive: false });
 
+/** На телефоне просим полноэкранный режим и прячем адресную строку. */
+function enterImmersive() {
+  const el = document.documentElement;
+  const want = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!want || document.fullscreenElement) return;
+  want.call(el).then(() => {
+    screen.orientation?.lock?.('landscape').catch(() => {});
+  }).catch(() => {});
+}
+
 function startGame() {
   sfx.init();
+  if (touch.enabled) enterImmersive();
   input.releaseAllVirtual();
   game.begin();
   ui.showState('playing');
@@ -150,6 +163,20 @@ window.addEventListener('keydown', (e) => {
     else if (game.state === 'playing') togglePause(true);
   }
 });
+
+// Android-кнопка «Назад»: MainActivity спрашивает, что делать. Во время матча —
+// пауза, в паузе — продолжить, после матча — в меню, в меню — выйти из приложения.
+window.__evrikBack = () => {
+  if (game.state === 'playing') { togglePause(true); return 'handled'; }
+  if (game.state === 'paused') { togglePause(false); return 'handled'; }
+  if (game.state === 'won' || game.state === 'dead') {
+    ui.showState('menu');
+    game.reset();
+    ui.buildBestLabel();
+    return 'handled';
+  }
+  return 'exit';
+};
 
 // ------------------------------------------------------------------ loop
 let last = performance.now();

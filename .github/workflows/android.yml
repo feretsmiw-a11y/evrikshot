@@ -1,0 +1,84 @@
+name: Android APK
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Android SDK уже предустановлен на ubuntu-latest — не скачиваем его заново.
+      - name: Use preinstalled Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          ls "$SDK" || true
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+      - run: npm ci
+
+      - name: Tests (симуляция + тач-управление)
+        run: npm test
+
+      - name: Build web bundle and sync into Android
+        run: |
+          npm run build
+          node tools/make-android-icons.mjs
+          npx cap sync android
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Name the artifact
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          # слэши из имени ветки в имя файла не годятся
+          VERSION="$(echo "$VERSION" | tr '/' '-' | tr -cd 'A-Za-z0-9._-')"
+          [ -z "$VERSION" ] && VERSION="dev"
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "app-debug.apk не найден, ищу другие APK:"
+            find android -name '*.apk' -print || true
+            APK="$(find android -name '*.apk' | head -1)"
+          fi
+          [ -z "$APK" ] && { echo "APK не собрался"; exit 1; }
+          cp "$APK" "evrikshot-$VERSION-android.apk"
+          ls -lh evrikshot-*-android.apk
+
+      - name: Upload APK (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: evrikshot-android-apk
+          path: evrikshot-*-android.apk
+          if-no-files-found: error
+
+      - name: Attach APK to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: evrikshot-*-android.apk
+          fail_on_unmatched_files: true
+          generate_release_notes: false
