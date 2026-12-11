@@ -2028,13 +2028,16 @@ class Game:
                     look = (e.x, e.y)
                     move_ang = self.navigate(b, look[0] + math.cos(move_ang) * 120,
                                              look[1] + math.sin(move_ang) * 120, dt)
-                    if not self.free_ahead(b, move_ang, 64):
-                        # упёрлись в укрытие/угол — обходим его сбоку
-                        side = b.strafe_dir
-                        for off in (0.5, -0.5, 1.0, -1.0, 1.5, -1.5):
-                            if self.free_ahead(b, move_ang + side * off, 64):
-                                move_ang += side * off
-                                break
+                # даже при стрельбе на месте не идём в стену: страйф упирается — меняем сторону
+                if not self.dir_clear(b, move_ang, 52, step=10):
+                    turn = self.best_turn(b, move_ang, 60, options=(0.5, 1.0, 1.5, 2.1, 2.7))
+                    if turn is not None:
+                        move_ang = turn
+                        b.strafe_dir *= -1
+                    else:
+                        move_ang = math.atan2(e.y - b.y, e.x - b.x) + math.pi
+                        move_ang = self.navigate(b, b.x + math.cos(move_ang) * 130,
+                                                 b.y + math.sin(move_ang) * 130, dt, force=True)
                 mx, my = math.cos(move_ang), math.sin(move_ang)
                 b.aim_error = damp(b.aim_error, random.uniform(-0.09, 0.09) * (1.4 - b.accuracy), 5, dt)
                 tgt = self._predict(b)
@@ -2179,6 +2182,47 @@ class Game:
                 b.stuck_timer = 0.0
 
     # ---------------------------------------------------------------- навигация
+    def body_blocked(self, x, y, r=None):
+        """Та же коллизия, что в collide(): стволы с min_d = r*0.55 + a.r*0.7,
+        стены статики и постройки. Нужна, чтобы ИИ не «давил» в преграду."""
+        r = ACTOR_R if r is None else r
+        for p in self.world.props_near(x, y, 70):
+            if p.hp <= 0:
+                continue
+            min_d = p.r * (0.55 if p.kind == "tree" else 0.9) + r * 0.7
+            if dist(x, y, p.x, p.y) < min_d:
+                return True
+        for (wx, wy, ww, wh) in self.world.static_walls_near(x, y, r + 40):
+            nx, ny = clamp(x, wx, wx + ww), clamp(y, wy, wy + wh)
+            if (x - nx) ** 2 + (y - ny) ** 2 < r * r:
+                return True
+        for (wx, wy, ww, wh, _p) in self.walls_near(x, y, r + 8):
+            nx, ny = clamp(x, wx, wx + ww), clamp(y, wy, wy + wh)
+            if (x - nx) ** 2 + (y - ny) ** 2 < r * r:
+                return True
+        return False
+
+    def dir_clear(self, a, ang, length, r=None, side=0.0, step=12):
+        """Свободен ли путь бойца по углу ang с учётом его габарита (body_blocked)."""
+        r = (ACTOR_R if r is None else r) * 0.95
+        dx, dy = math.cos(ang), math.sin(ang)
+        px_, py_ = -dy, dx
+        n = max(2, int(length / step))
+        for i in range(1, n + 1):
+            d = length * i / n
+            if self.body_blocked(a.x + dx * d + px_ * side, a.y + dy * d + py_ * side, r):
+                return False
+        return True
+
+    def best_turn(self, a, ang, length, options=(0.45, 0.9, 1.35, 1.8, 2.3, 2.8, 3.14)):
+        """Ближайший свободный по физике угол относительно ang (сначала в сторону курса)."""
+        side = 1 if a.id % 2 == 0 else -1
+        for off in options:
+            for sgn in (side, -side):
+                if self.dir_clear(a, ang + sgn * off, length):
+                    return ang + sgn * off
+        return None
+
     def walkable(self, cx, cy):
         """Проходима ли клетка для бойца — по той же формуле, что и физика collide().
 
@@ -2369,33 +2413,50 @@ class Game:
         return True
 
     def navigate(self, a, tx, ty, dt, force=False):
-        """Возвращает угол движения к цели с обходом препятствий."""
+        """Возвращает угол движения к цели с обходом препятствий.
+
+        Проверки опираются на ту же коллизию, что и реальное движение
+        (body_blocked): если по прямой боец физически не проходит — он не идёт
+        в преграду лбом, а берёт маршрут или огибает её.
+        """
         a.path_t -= dt
+        near = dist(a.x, a.y, tx, ty)
         need = force or not a.path or a.path_t <= 0 or \
             (a.path_goal and dist(tx, ty, a.path_goal[0], a.path_goal[1]) > 140)
-        straight = self.clear_line(a.x, a.y, tx, ty) if dist(a.x, a.y, tx, ty) < 520 \
-            else self.clear_line(a.x, a.y, a.x + (tx - a.x) * 0.4, a.y + (ty - a.y) * 0.4)
+        straight = self.clear_line(a.x, a.y, tx, ty, radius=ACTOR_R * 0.9) if near < 520 \
+            else self.clear_line(a.x, a.y, a.x + (tx - a.x) * 0.4, a.y + (ty - a.y) * 0.4,
+                                 radius=ACTOR_R * 0.9)
         if need and (force or not straight or not a.path):
             a.path = self.find_path(a.x, a.y, tx, ty)
             a.path_i = 0
             a.path_goal = (tx, ty)
             a.path_t = 0.9 + (a.id % 5) * 0.08
-        # цель близко — идём напрямую
-        if straight and dist(a.x, a.y, tx, ty) < 520:
-            return math.atan2(ty - a.y, tx - a.x)
+        # цель близко и путь свободен — идём напрямую, но не в преграду
+        raw = math.atan2(ty - a.y, tx - a.x)
+        ang = raw
+        if straight and near < 520 and self.dir_clear(a, raw, min(near, 60)):
+            return raw
         # идём по точкам маршрута
         while a.path_i < len(a.path) and dist(a.x, a.y, *a.path[a.path_i]) < CELL * 0.9:
             a.path_i += 1
         if a.path_i < len(a.path):
             px, py = a.path[a.path_i]
-            return math.atan2(py - a.y, px - a.x)
-        raw = math.atan2(ty - a.y, tx - a.x)
-        if not a.path and not self.free_ahead(a, raw, 70):
-            # маршрута нет — обходим препятствие по дуге, чередуя стороны
-            side = 1 if a.id % 2 == 0 else -1
-            for off in (0.6, -0.6, 1.2, -1.2, 1.8, -1.8):
-                if self.free_ahead(a, raw + side * off, 80):
-                    return raw + side * off
+            ang = math.atan2(py - a.y, px - a.x)
+            if self.dir_clear(a, ang, 40):
+                return ang
+            # точка маршрута за преградой по габариту — ищем свободный проход рядом
+            turn = self.best_turn(a, ang, 60)
+            if turn is not None:
+                return turn
+        if not self.dir_clear(a, raw, 55):
+            turn = self.best_turn(a, raw, 70, options=(0.6, 1.2, 1.8, 2.4, 3.0))
+            if turn is not None:
+                return turn
+            # совсем зажало: разворот и новый маршрут
+            a.path = []
+            a.path_t = 0.0
+            back = raw + math.pi
+            return back if self.dir_clear(a, back, 70) else ang
         return raw
 
     def free_ahead(self, a, angle, length):
@@ -5117,18 +5178,22 @@ MENU_DIFF_KEYS = ("easy", "normal", "hard")
 
 
 def menu_layout():
-    """Прямоугольники кликабельных элементов меню: режимы, сложность, кнопка Играть."""
-    mw, mgap, mh = 214, 14, 56
-    mx0 = WIDTH / 2 - (mw * 3 + mgap * 2) / 2
+    """Прямоугольники кликабельных элементов меню: режимы, сложность, кнопка Играть.
+
+    Композиция: слева заголовок и подсказки, справа — колонка выбора
+    (три карточки режима, три кнопки сложности, крупная золотая кнопка).
+    """
+    mw, mgap, mh = 372, 14, 66
+    mx0 = 700
     modes = {}
     for i, key in enumerate(MENU_MODE_KEYS):
-        modes[key] = pygame.Rect(mx0 + i * (mw + mgap), 196, mw, mh)
-    dw, gap2 = 132, 12
-    dx0 = WIDTH / 2 - (dw * 3 + gap2 * 2) / 2
+        modes[key] = pygame.Rect(mx0, 176 + i * (mh + mgap), mw, mh)
+    dw, gap2 = 118, 12
+    dy = 176 + 3 * (mh + mgap) + 26
     diffs = {}
     for i, key in enumerate(MENU_DIFF_KEYS):
-        diffs[key] = pygame.Rect(dx0 + i * (dw + gap2), 286, dw, 34)
-    play = pygame.Rect(WIDTH / 2 - 190, HEIGHT - 99, 380, 62)
+        diffs[key] = pygame.Rect(mx0 + i * (dw + gap2), dy, dw, 40)
+    play = pygame.Rect(mx0, dy + 62, mw, 70)
     return dict(modes=modes, diffs=diffs, play=play)
 
 
@@ -5177,184 +5242,440 @@ def _apply_hotbar_click(game, hit):
         game.use_item(p, "shield")
 
 
-def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
-    """Меню: параллакс-фон с бегущими бойцами, режимы, сложность, управление."""
-    screen.fill((8, 14, 26))
-    for i in range(0, HEIGHT, 3):
-        k = i / HEIGHT
-        pygame.draw.rect(screen, (int(9 + 14 * k), int(16 + 20 * k), int(28 + 26 * k)), (0, i, WIDTH, 3))
+# --------------------------------------------------------------------------
+# Вступление: камера летит сквозь карту к сундуку, он открывается
+# --------------------------------------------------------------------------
+def _intro_cache():
+    """Фон вступления: ночная поляна, дорога в стороне, лес по краям.
 
+    Всё рисуется один раз и живёт в _MENU_CACHE — кадр вступления стоит
+    столько же, сколько обычный спрайт-блит.
+    """
+    cache = _MENU_CACHE.get("intro")
+    if cache is not None:
+        return cache
+    w, h = 1280, 960
+    far = pygame.Surface((w, h))
+    small = pygame.Surface((16, 12), pygame.SRCALPHA)
+    for y in range(12):
+        for x in range(16):
+            k = 1 - (abs(x - 7.5) / 11 + abs(y - 5.5) / 9) * 0.7
+            small.set_at((x, y), (int(20 + 34 * k), int(40 + 46 * k), int(44 + 34 * k)))
+    far.blit(pygame.transform.smoothscale(small, (w, h)), (0, 0))
+    rnd = random.Random(4242)
+    # трава: короткие штрихи, к центру поляны светлее
+    for _ in range(11000):
+        x, y = rnd.randrange(w), rnd.randrange(h)
+        k = 1 - (abs(x - w / 2) / (w / 2) + abs(y - h / 2) / (h / 2)) * 0.5
+        col = (int(22 + 30 * k), int(46 + 44 * k), int(46 + 30 * k))
+        pygame.draw.line(far, col, (x, y), (x + rnd.randint(-2, 2), y - rnd.randint(2, 6)), 1)
+    # дорога уходит влево-вверх, поляна остаётся чистой
+    pts = [(w * 0.26 + math.sin(i * 0.7) * 70, h + 40 - i * 120) for i in range(0, 12)]
+    road = pygame.Surface((w, h), pygame.SRCALPHA)
+    pygame.draw.lines(road, (86, 78, 62, 225), False, pts, 150)
+    pygame.draw.lines(road, (118, 106, 82, 245), False, pts, 104)
+    pygame.draw.lines(road, (142, 128, 98, 255), False, pts, 44)
+    far.blit(road, (0, 0))
+    # лес по краям: слои крон, уходящие в темноту
+    for depth in range(3):
+        k = 0.5 + depth * 0.3
+        for _ in range(40):
+            side = rnd.choice((-1, 1))
+            px = w / 2 + side * rnd.uniform(500, 860)
+            py = rnd.uniform(-90, h + 90)
+            rr = rnd.randint(90, 190)
+            col = (int(10 * k), int(26 * k), int(26 * k))
+            for g in range(4):
+                pygame.draw.circle(far, col, (int(px + g * 6), int(py + g * 4)), int(rr * (1 - g * 0.2)))
+    # у основания крон — тени на траве
+    for _ in range(26):
+        a0 = rnd.uniform(0, math.tau)
+        d0 = rnd.uniform(420, 660)
+        cx_ = w / 2 + math.cos(a0) * d0
+        cy_ = h / 2 + math.sin(a0) * d0 * 0.8
+        pygame.draw.ellipse(far, (14, 30, 28), (cx_ - 90, cy_ - 26, 180, 52))
+    # дымка сверху и снизу
+    for top in (True, False):
+        fog = pygame.Surface((w, 300), pygame.SRCALPHA)
+        for y in range(300):
+            al = int(180 * (1 - y / 300) ** 2)
+            pygame.draw.line(fog, (8, 16, 22, al), (0, y), (w, y))
+        if not top:
+            fog = pygame.transform.flip(fog, False, True)
+        far.blit(fog, (0, 0 if top else h - 300))
+    # мягкая радиальная виньетка
+    vig = pygame.Surface((64, 40), pygame.SRCALPHA)
+    for y in range(40):
+        for x in range(64):
+            d = min(1.0, math.hypot((x - 31.5) / 31.5, (y - 19.5) / 19.5) / 1.2)
+            vig.set_at((x, y), (4, 8, 14, int(210 * d ** 2.6)))
+    far.blit(pygame.transform.smoothscale(vig, (w, h)), (0, 0))
+    _MENU_CACHE["intro"] = {"far": far}
+    return _MENU_CACHE["intro"]
+
+
+def draw_intro(screen, fonts, t):
+    """Вступление: камера летит сквозь лес к сундуку, он раскрывается вспышкой.
+
+    t — секунды с начала. Кадр детерминирован: одинаково в игре, тестах и на скриншотах.
+    """
+    far = _intro_cache()["far"]
+    p = clamp(t / 4.4, 0, 1)
+    ease = p * p * (3 - 2 * p)
+    open_t = clamp((t - 2.05) / 0.5, 0, 1)
+    flash = max(0.0, 1 - abs(t - 2.62) / 0.26)
+    text_t = clamp((t - 2.9) / 0.7, 0, 1)
+    shake = (math.sin(t * 54) * 7 + math.sin(t * 27) * 3) * flash
+
+    # фон: наезд камеры (зум 1 → 2.4)
+    zoom = 1.0 + 0.72 * ease
+    fw, fh = far.get_size()
+    src_w, src_h = int(WIDTH / zoom), int(HEIGHT / zoom)
+    src = pygame.Rect(0, 0, src_w, src_h)
+    src.center = (int(fw / 2 + math.sin(t * 0.5) * 18 - 60 * ease), int(fh / 2 + 60 * ease))
+    src.clamp_ip(pygame.Rect(0, 0, fw, fh))
+    screen.blit(pygame.transform.smoothscale(far.subsurface(src), (WIDTH, HEIGHT)), (0, 0))
+
+    sx = WIDTH / 2 + shake
+    sy = HEIGHT * 0.66 + 6 * ease
+    scale = 0.9 + 0.35 * ease ** 1.3
+    body_w, body_h = 168 * scale, 96 * scale
+    # тень под сундуком и подсветка земли
+    shadow = pygame.Surface((int(body_w * 1.25), int(body_h * 0.4)), pygame.SRCALPHA)
+    pygame.draw.ellipse(shadow, (6, 12, 10, 96), shadow.get_rect())
+    screen.blit(shadow, (sx - shadow.get_width() / 2, sy + body_h * 0.5))
+    glow = pygame.Surface((int(body_w * 1.8), int(body_h * 1.0)), pygame.SRCALPHA)
+    for i in range(8):
+        a = int(20 * (0.55 + 0.45 * math.sin(t * 2)) * (1 - i / 8))
+        pygame.draw.ellipse(glow, (255, 208, 130, a), glow.get_rect().inflate(-i * 8, -i * 5))
+    screen.blit(glow, (sx - glow.get_width() / 2, sy - glow.get_height() / 2 + body_h * 0.3))
+
+    wood = (150, 104, 58)
+    body = pygame.Rect(0, 0, body_w, body_h)
+    body.center = (sx, sy)
+    # корпус
+    pygame.draw.rect(screen, (50, 34, 20), body.inflate(body_w * 0.07, body_h * 0.09), border_radius=int(8 * scale))
+    pygame.draw.rect(screen, wood, body, border_radius=int(6 * scale))
+    for i in range(3):
+        yy = body.top + body.height * (0.24 + i * 0.26)
+        pygame.draw.line(screen, shade(wood, -0.26), (body.left + body_w * 0.05, yy),
+                         (body.right - body_w * 0.05, yy), max(1, int(3 * scale)))
+    pygame.draw.rect(screen, shade(wood, 0.2), (body.left + body_w * 0.05, body.top + body_h * 0.08,
+                                                body_w * 0.9, body_h * 0.1), border_radius=int(3 * scale))
+    # крышка: стоит на петлях у задней кромки, открывается «в глубину» (трапеция)
+    lid_h = body_h * (0.44 + 0.56 * open_t)          # видимая высота крышки
+    inset = body_w * (0.02 + 0.12 * open_t)          # перспективное сужение вверх
+    back_y = body.top + 2
+    top_y = back_y - lid_h
+    lid_pts = [(body.left, back_y), (body.right, back_y),
+               (body.right - inset, top_y), (body.left + inset, top_y)]
+    pygame.draw.polygon(screen, (50, 34, 20), lid_pts)
+    # закрытая крышка — со скруглённым верхом, чтобы сундук не выглядел «двумя ящиками»
+    if open_t < 0.2:
+        cap = pygame.Surface((int(body_w + 8), int(lid_h * 0.5 + 8)), pygame.SRCALPHA)
+        pygame.draw.ellipse(cap, (50, 34, 20), cap.get_rect())
+        pygame.draw.ellipse(cap, shade(wood, 0.14),
+                            cap.get_rect().inflate(-6 * scale, -6 * scale))
+        cap.set_alpha(int(255 * (1 - open_t / 0.2)))
+        screen.blit(cap, (body.left - 4, top_y - lid_h * 0.28))
+    inner = [(body.left + 3 * scale, back_y - 1), (body.right - 3 * scale, back_y - 1),
+             (body.right - inset - 2 * scale, top_y + 2 * scale), (body.left + inset + 2 * scale, top_y + 2 * scale)]
+    pygame.draw.polygon(screen, shade(wood, 0.16 if open_t > 0.3 else 0.1), inner)
+    # внутренняя светлая сторона открытой крышки
+    if open_t > 0.15:
+        face = [(body.left + 6 * scale, top_y + 4 * scale), (body.right - 6 * scale, top_y + 4 * scale),
+                (body.right - inset * 0.6, top_y + lid_h * 0.5), (body.left + inset * 0.6, top_y + lid_h * 0.5)]
+        pygame.draw.polygon(screen, shade(wood, 0.34), face)
+    # поперечные доски
+    for k in (0.3, 0.62):
+        yy = back_y - lid_h * k
+        sp = inset * k
+        pygame.draw.line(screen, shade(wood, -0.22), (body.left + sp, yy), (body.right - sp, yy),
+                         max(1, int(2 * scale)))
+    # верхняя кромка и петли
+    pygame.draw.line(screen, (238, 206, 150), (body.left + inset, top_y), (body.right - inset, top_y),
+                     max(1, int(3 * scale)))
+    for hx in (body.left + body_w * 0.16, body.right - body_w * 0.16):
+        pygame.draw.circle(screen, (226, 192, 128), (int(hx), int(back_y)), max(2, int(3 * scale)))
+    # свет из открытой крышки — поверх корпуса, чтобы читался объём
+    if open_t > 0.05:
+        slit = pygame.Surface((int(body_w * 0.94), int(body_h * 0.34)), pygame.SRCALPHA)
+        pygame.draw.ellipse(slit, (255, 246, 196, int(235 * open_t)), slit.get_rect())
+        screen.blit(slit, (sx - slit.get_width() / 2, body.top - slit.get_height() * 0.55))
+        shaft = pygame.Surface((int(body_w * 0.7), int(250 * open_t)), pygame.SRCALPHA)
+        hgt = shaft.get_height()
+        for i in range(22):
+            a = int(30 * open_t * (1 - i / 22) ** 1.15)
+            wob = math.sin(t * 3 + i * 0.4) * 6
+            pygame.draw.polygon(shaft, (255, 238, 178, a),
+                                [(0, hgt), (shaft.get_width(), hgt),
+                                 (shaft.get_width() * (0.36 - i * 0.006) + wob, 0),
+                                 (shaft.get_width() * (0.6 + i * 0.004) + wob, 0)])
+        screen.blit(shaft, (sx - shaft.get_width() / 2, body.top - hgt))
+    # металлические полосы корпуса — сундук читается как «лут», а не картон
+    for bx_ in (body.left + body_w * 0.14, body.right - body_w * 0.14):
+        pygame.draw.rect(screen, (92, 74, 44), (bx_, body.top + 3 * scale, max(3, 7 * scale), body_h - 6 * scale),
+                         border_radius=2)
+        pygame.draw.line(screen, (168, 138, 84), (bx_ + 1, body.top + 5 * scale),
+                         (bx_ + 1, body.bottom - 5 * scale), 1)
+    pygame.draw.rect(screen, (168, 138, 84), body, max(1, int(2 * scale)), border_radius=int(6 * scale))
+    # рой искр из сундука
+    rnd = random.Random(99)
+    if open_t > 0:
+        for i in range(80):
+            ang = rnd.uniform(0, math.tau)
+            spd = rnd.uniform(0.35, 1.0)
+            life = clamp((t - 2.05) * spd * 1.25, 0, 1)
+            if life <= 0:
+                continue
+            px = sx + math.cos(ang) * (20 * scale + 520 * life * spd)
+            py = sy + math.sin(ang) * (14 * scale + 360 * life * spd) - 80 * life
+            if 0 < px < WIDTH and 0 < py < HEIGHT:
+                pygame.draw.circle(screen, (255, 232, 168), (int(px), int(py)), max(1, int(3 * (1 - life) + 1)))
+    # «скорость»: короткие штрихи из центра на подлёте
+    if t < 2.1:
+        speed_k = clamp(t / 1.8, 0, 1) * (1 - clamp((t - 1.7) / 0.4, 0, 1))
+        for i in range(24):
+            ang = i * math.tau / 24 + 0.3
+            d0 = 300 + (i * 57 % 320)
+            d1 = d0 + 30 + 120 * speed_k
+            a = int(48 * speed_k)
+            if a > 0:
+                pygame.draw.line(screen, (226, 236, 214),
+                                 (sx + math.cos(ang) * d0, sy + math.sin(ang) * d0 * 0.7),
+                                 (sx + math.cos(ang) * d1, sy + math.sin(ang) * d1 * 0.7), 2)
+    # вспышка
+    if flash > 0:
+        fl = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        fl.fill((255, 244, 212, int(120 * flash)))
+        screen.blit(fl, (0, 0))
+
+    # заголовок на тёмной подложке
+    if text_t > 0:
+        k = text_t
+        title = fonts.big.render("ЭВРИКШОТ", True, (255, 244, 214))
+        ty = HEIGHT * 0.12 - (1 - k) * 22
+        plate = pygame.Surface((title.get_width() + 80, 112), pygame.SRCALPHA)
+        pygame.draw.rect(plate, (8, 14, 20, int(160 * k)), plate.get_rect(), border_radius=16)
+        pygame.draw.rect(plate, (255, 196, 96, int(70 * k)), plate.get_rect(), 2, border_radius=16)
+        screen.blit(plate, (WIDTH / 2 - plate.get_width() / 2, ty - 14))
+        for off in ((4, 4), (-4, 4), (4, -4), (-4, -4)):
+            sh = fonts.big.render("ЭВРИКШОТ", True, (255, 186, 88))
+            sh.set_alpha(int(90 * k))
+            screen.blit(sh, (WIDTH / 2 - title.get_width() / 2 + off[0], ty + off[1]))
+        title.set_alpha(int(255 * k))
+        screen.blit(title, (WIDTH / 2 - title.get_width() / 2, ty))
+        sub = fonts.mid.render("30 бойцов · один выживший", True, (232, 220, 190))
+        sub.set_alpha(int(240 * k))
+        screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, ty + 74))
+    if t > 3.1:
+        a = int(180 + 60 * math.sin(t * 4))
+        hint = fonts.mid.render("нажми любую клавишу", True, (252, 246, 226))
+        hint.set_alpha(a)
+        plate_h = pygame.Surface((hint.get_width() + 34, 32), pygame.SRCALPHA)
+        pygame.draw.rect(plate_h, (8, 14, 20, 175), plate_h.get_rect(), border_radius=16)
+        screen.blit(plate_h, (WIDTH / 2 - plate_h.get_width() / 2, HEIGHT - 76))
+        screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 71))
+    return t >= 4.6
+
+
+def _menu_backdrop():
+    """Фон меню: ночной лес, месяц, горы и дорога — один предрендеренный слой."""
     far = _MENU_CACHE.get("far")
-    if far is None:
-        far = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        rnd = random.Random(11)
-        # небо: от тёмно-синего вверху к тёплому горизонту
-        for y in range(HEIGHT):
-            k = y / HEIGHT
-            col = (int(14 + 52 * k ** 1.6), int(26 + 46 * k ** 1.5), int(54 + 22 * k))
-            pygame.draw.line(far, col, (0, y), (WIDTH, y))
-        # солнце и его ореол
-        sun = pygame.Surface((900, 900), pygame.SRCALPHA)
-        # ореол: мягкий градиент наружу (накладываем как обычный слой)
-        steps = 40
-        for i in range(steps, 0, -1):
-            k = i / steps               # 1 = внешний край
-            a = int(52 * (1 - k) ** 1.7 + 2)
-            pygame.draw.circle(sun, (255, 190, 112, a), (450, 450), int(44 + 116 * k))
-        pygame.draw.circle(sun, (255, 214, 148, 210), (450, 450), 44)
-        pygame.draw.circle(sun, (255, 244, 212, 245), (450, 450), 33)
-        pygame.draw.circle(sun, (255, 255, 250, 255), (450, 450), 24)
-        far.blit(sun, (WIDTH - 620, -250))
-        # дальние горы — три слоя с разной высотой
-        for layer, col, base, amp in ((0, (34, 52, 84), 300, 150), (1, (26, 44, 72), 240, 120),
-                                     (2, (18, 34, 58), 190, 90)):
-            pts = [(0, HEIGHT)]
-            step = 260
-            heights = [HEIGHT - base + rnd.randint(-amp // 2, amp // 2) for _ in range(WIDTH // step + 3)]
-            for i, h in enumerate(heights):
-                x = -60 + i * step
-                pts.append((x, h))
-                pts.append((x + step / 2, h + rnd.randint(-30, 10)))
-            pts.append((WIDTH + 60, HEIGHT))
-            pygame.draw.polygon(far, col, pts)
-        # туман у горизонта: узкая полоса, чтобы не засвечивать текст управления
-        fog = pygame.Surface((WIDTH, 150), pygame.SRCALPHA)
-        for y in range(150):
-            k = y / 150
-            a = int(46 * (1 - k) ** 1.8)
-            pygame.draw.line(fog, (150, 176, 214, a), (0, y), (WIDTH, y))
-        far.blit(fog, (0, HEIGHT - 300))
-        # лес: ели с подсвеченными верхушками (силуэт, но с объёмом)
-        trees = pygame.Surface((WIDTH, 220), pygame.SRCALPHA)
-        for x in range(-24, WIDTH + 34, 24):
-            h = rnd.randint(58, 152)
-            w = rnd.randint(15, 28)
-            y0 = 220
-            layer_col = (9, 24, 28) if h > 110 else (12, 30, 34)
-            # ствол
-            pygame.draw.line(trees, (7, 18, 22), (x + w / 2, y0 - h * 0.45), (x + w / 2, y0), 3)
-            # три яруса ветвей
-            for k, frac in enumerate((1.0, 0.72, 0.46)):
-                yy = y0 - h * (1 - frac) * 0.86
-                ww = w * (1 - k * 0.22)
-                pygame.draw.polygon(trees, layer_col,
-                                    [(x - ww / 2 + 2, yy), (x + ww / 2 - 2, yy), (x + w / 2, yy - h * 0.34)])
-                # подсветка правого края (солнце справа)
-                pygame.draw.polygon(trees, (20, 48, 52),
-                                    [(x + ww / 2 - 2, yy), (x + ww / 2 - 6, yy),
-                                     (x + w / 2, yy - h * 0.3)])
-        far.blit(trees, (0, HEIGHT - 214))
-        _MENU_CACHE["far"] = far
-    screen.blit(far, (0, 0))
-    # медленные птицы
-    for i in range(5):
-        bx = (t * (16 + i * 6) + i * 300) % (WIDTH + 120) - 60
-        by = 120 + i * 34 + math.sin(t * 0.6 + i) * 10
-        wing = math.sin(t * 6 + i * 1.7) * 5
-        pygame.draw.lines(screen, (18, 26, 38), False,
-                          [(bx - 8, by + wing), (bx, by), (bx + 8, by + wing)], 2)
+    if far is not None:
+        return far
+    far = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    rnd = random.Random(11)
+    # небо: ночь с тёплым горизонтом
+    for y in range(HEIGHT):
+        k = y / HEIGHT
+        col = (int(10 + 40 * k ** 1.7), int(18 + 40 * k ** 1.6), int(36 + 26 * k))
+        pygame.draw.line(far, col, (0, y), (WIDTH, y))
+    # звёзды
+    for _ in range(220):
+        x, y = rnd.randrange(WIDTH), rnd.randrange(int(HEIGHT * 0.6))
+        b = rnd.randint(60, 190)
+        pygame.draw.circle(far, (b, b, int(b * 0.9)), (x, y), 1)
+    # месяц и ореол
+    mx_, my_ = WIDTH - 250, 150
+    halo = pygame.Surface((560, 560), pygame.SRCALPHA)
+    for i in range(34, 0, -1):
+        k = i / 34
+        halo.fill((0, 0, 0, 0))
+        pygame.draw.circle(halo, (255, 226, 168, int(5 + 30 * (1 - k) ** 2)), (280, 280), int(60 + 150 * k))
+        far.blit(halo, (mx_ - 280, my_ - 280))
+    pygame.draw.circle(far, (255, 238, 200), (mx_, my_), 52)
+    pygame.draw.circle(far, (255, 248, 226), (mx_ - 8, my_ - 8), 40)
+    for (dx, dy, rr) in ((-14, 10, 9), (12, -6, 7), (16, 18, 5), (-4, -18, 4)):
+        pygame.draw.circle(far, (238, 224, 190), (mx_ + dx, my_ + dy), rr)
+    # горы — три слоя
+    for col, base, amp in (((30, 44, 70), 320, 130), ((24, 36, 60), 260, 100), ((16, 26, 46), 210, 76)):
+        pts = [(0, HEIGHT)]
+        step = 240
+        hs = [HEIGHT - base + rnd.randint(-amp // 2, amp // 2) for _ in range(WIDTH // step + 3)]
+        for i, h in enumerate(hs):
+            x = -60 + i * step
+            pts.append((x, h))
+            pts.append((x + step / 2, h + rnd.randint(-26, 12)))
+        pts.append((WIDTH + 60, HEIGHT))
+        pygame.draw.polygon(far, col, pts)
+    # дымка у горизонта
+    fog = pygame.Surface((WIDTH, 150), pygame.SRCALPHA)
+    for y in range(150):
+        al = int(54 * (1 - y / 150) ** 1.8)
+        pygame.draw.line(fog, (148, 168, 206, al), (0, y), (WIDTH, y))
+    far.blit(fog, (0, HEIGHT - 320))
+    # лес: ели с подсвеченной правой кромкой
+    trees = pygame.Surface((WIDTH, 240), pygame.SRCALPHA)
+    for x in range(-26, WIDTH + 34, 26):
+        h = rnd.randint(60, 160)
+        w = rnd.randint(16, 30)
+        y0 = 240
+        layer_col = (9, 24, 28) if h > 116 else (12, 30, 34)
+        pygame.draw.line(trees, (7, 18, 22), (x + w / 2, y0 - h * 0.45), (x + w / 2, y0), 3)
+        for k, frac in enumerate((1.0, 0.72, 0.46)):
+            yy = y0 - h * (1 - frac) * 0.86
+            ww = w * (1 - k * 0.22)
+            pygame.draw.polygon(trees, layer_col,
+                                [(x - ww / 2 + 2, yy), (x + ww / 2 - 2, yy), (x + w / 2, yy - h * 0.34)])
+            pygame.draw.polygon(trees, (22, 50, 54),
+                                [(x + ww / 2 - 2, yy), (x + ww / 2 - 6, yy), (x + w / 2, yy - h * 0.3)])
+    far.blit(trees, (0, HEIGHT - 236))
+    # тёмная подложка под текстом (слева) и тёплый отсвет дороги
+    grad = pygame.Surface((900, HEIGHT), pygame.SRCALPHA)
+    for x in range(900):
+        al = int(150 * (1 - x / 900) ** 1.4)
+        pygame.draw.line(grad, (6, 12, 20, al), (x, 0), (x, HEIGHT))
+    far.blit(grad, (0, 0))
+    _MENU_CACHE["far"] = far
+    return far
 
-    for i in range(7):
-        x = (t * (26 + i * 11) + i * 205) % (WIDTH + 260) - 130
-        y = HEIGHT - 136 - (i % 3) * 20
-        r = 20 + (i % 4) * 5
-        run = math.sin(t * 7 + i) * r * 0.18
-        pygame.draw.ellipse(screen, (8, 14, 22), (x - r, y + r * 0.9, r * 2, r * 0.6))
-        body = (18 + i * 2, 30 + i * 3, 46 + i * 4)
+
+def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
+    """Меню: ночной лес с месяцем, бойцы на горизонте, карточки режимов и золотая кнопка."""
+    far = _menu_backdrop()
+    screen.blit(far, (0, 0))
+
+    # бегущие бойцы на переднем плане — живой параллакс
+    for i in range(4):
+        x = (t * (34 + i * 12) + i * 420) % (WIDTH + 320) - 160
+        y = HEIGHT - 70 - (i % 2) * 8
+        r = 17 + (i % 2) * 3
+        run = math.sin(t * 8 + i * 1.3) * r * 0.3
+        pygame.draw.ellipse(screen, (6, 12, 20), (x - r * 1.2, y + r * 1.1, r * 2.4, r * 0.7))
         for side in (-1, 1):
-            pygame.draw.line(screen, body, (x + side * r * 0.32, y + r * 0.5),
-                             (x + side * r * 0.42 + run, y + r * 1.35), 7)
-        pygame.draw.circle(screen, body, (int(x), int(y)), r)
-        pygame.draw.circle(screen, tuple(min(255, c + 18) for c in body),
-                           (int(x - r * 0.32), int(y - r * 0.36)), int(r * 0.46))
-        pygame.draw.line(screen, (18, 26, 38), (x + r * 0.6, y - r * 0.1), (x + r * 1.7, y - r * 0.35), 5)
+            pygame.draw.line(screen, (10, 18, 28), (x + side * r * 0.4, y + r * 0.5),
+                             (x + side * r * 0.5 + run, y + r * 1.5), 5)
+        pygame.draw.circle(screen, (12, 22, 34), (int(x), int(y)), r)
+        pygame.draw.circle(screen, (20, 34, 50), (int(x - r * 0.3), int(y - r * 0.35)), int(r * 0.45))
+        pygame.draw.line(screen, (12, 22, 34), (x + r * 0.7, y - r * 0.05), (x + r * 2.0, y - r * 0.45), 4)
+    # летящие искры для «эпичности»
+    rnd = random.Random(7)
+    for i in range(26):
+        sx = (rnd.randrange(WIDTH) + t * (12 + i % 7)) % WIDTH
+        sy = (rnd.randrange(HEIGHT) - t * (18 + i % 11)) % HEIGHT
+        a = 70 + int(60 * math.sin(t * 2 + i))
+        pygame.draw.circle(screen, (255, 226, 170), (int(sx), int(sy)), 1 + (i % 2))
 
     # заголовок
-    title = fonts.big.render("ЭВРИКШОТ", True, WHITE)
-    shadow = fonts.big.render("ЭВРИКШОТ", True, (255, 209, 102))
-    tx = WIDTH / 2 - title.get_width() / 2
-    screen.blit(shadow, (tx + 3, 63))
-    screen.blit(title, (tx, 60))
-    line = pygame.Surface((300, 3), pygame.SRCALPHA)
-    for x in range(300):
-        a = int(220 * (1 - abs(x - 150) / 150))
+    title = fonts.big.render("ЭВРИКШОТ", True, (255, 246, 220))
+    tx = 92
+    ty = 54
+    glow = fonts.big.render("ЭВРИКШОТ", True, (255, 188, 92))
+    for off in ((5, 5), (-5, 5), (5, -5), (-5, -5)):
+        sh = glow.copy()
+        sh.set_alpha(80)
+        screen.blit(sh, (tx + off[0], ty + off[1]))
+    screen.blit(title, (tx, ty))
+    line = pygame.Surface((286, 3), pygame.SRCALPHA)
+    for x in range(286):
+        a = int(230 * (1 - x / 286))
         pygame.draw.line(line, (255, 209, 102, a), (x, 0), (x, 3))
-    screen.blit(line, (WIDTH / 2 - 150, 130))
-    sub = fonts.mid.render("2D battle royale со строительством · шторм · лут", True, MUTED)
-    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 142))
+    screen.blit(line, (tx + 4, ty + 74))
+    sub = fonts.mid.render("2D battle royale · шторм · стройка", True, (196, 210, 228))
+    screen.blit(sub, (tx + 4, ty + 86))
+    if best:
+        b = fonts.small.render(f"лучший результат: {best} убийств", True, (255, 209, 102))
+        screen.blit(b, (tx + 4, ty + 116))
 
-    # режимы
-    cols = {"solo": GOLD, "blitz": (255, 140, 90), "build": (120, 210, 255)}
     rects = menu_layout()
+    cols = {"solo": (255, 209, 102), "blitz": (255, 142, 96), "build": (120, 210, 255)}
+    # карточки режимов — крупные плитки с иконкой, названием и описанием
     for key, meta in MODES.items():
         r = rects["modes"][key]
-        x, y, mw = r.x, r.y, r.width
         col = cols[key]
         active = mode == key
-        panel = pygame.Surface((mw, 56), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (*col, 44) if active else (255, 255, 255, 10), (0, 0, mw, 56), border_radius=12)
-        pygame.draw.rect(panel, (*col, 235) if active else (255, 255, 255, 34), (0, 0, mw, 56),
-                         2 if active else 1, border_radius=12)
-        screen.blit(panel, (x, y))
-        name = fonts.small.render(meta["name"], True, col if active else MUTED)
-        screen.blit(name, (x + 14, y + 9))
-        desc = fonts.tiny.render(meta["desc"], True, (176, 190, 208) if active else (112, 126, 144))
-        screen.blit(desc, (x + 14, y + 32))
-    mhint = fonts.tiny.render("режим: клик мышью или Q / W / E", True, MUTED)
-    screen.blit(mhint, (WIDTH / 2 - mhint.get_width() / 2, 258))
+        card = pygame.Surface((r.width, r.height), pygame.SRCALPHA)
+        pygame.draw.rect(card, (*col, 60) if active else (14, 22, 32, 200), card.get_rect(), border_radius=14)
+        pygame.draw.rect(card, (*col, 245) if active else (86, 102, 122, 120), card.get_rect(),
+                         3 if active else 2, border_radius=14)
+        # иконка-эмблема слева
+        cx_, cy_ = 34, r.height // 2
+        pygame.draw.circle(card, (*col, 70 if active else 40), (cx_, cy_), 20)
+        pygame.draw.circle(card, col if active else (120, 136, 154), (cx_, cy_), 15, 2)
+        pygame.draw.circle(card, col if active else (120, 136, 154), (cx_, cy_), 6)
+        name = fonts.mid.render(meta["name"], True, col if active else (206, 218, 234))
+        card.blit(name, (62, 12))
+        desc = fonts.tiny.render(meta["desc"], True, (206, 218, 232) if active else (132, 148, 166))
+        card.blit(desc, (62, 40))
+        if active:
+            pygame.draw.circle(card, col, (r.width - 18, 16), 5)
+        screen.blit(card, r.topleft)
+    mhint = fonts.tiny.render("режим: клик мышью или Q / W / E", True, (150, 166, 184))
+    screen.blit(mhint, (rects["modes"]["solo"].x, rects["modes"]["solo"].y - 22))
 
-    # сложность
+    # сложность — три кнопки-таблетки
     labels = {"easy": "ЛЕГКО", "normal": "НОРМА", "hard": "СЛОЖНО"}
     for key in MENU_DIFF_KEYS:
         r = rects["diffs"][key]
-        x, y, dw = r.x, r.y, r.width
         active = difficulty == key
-        col = GREEN if key == "easy" else GOLD if key == "normal" else RED
-        panel = pygame.Surface((dw, 34), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (*col, 60) if active else (255, 255, 255, 12), (0, 0, dw, 34), border_radius=9)
-        pygame.draw.rect(panel, (*col, 230) if active else (255, 255, 255, 36), (0, 0, dw, 34),
-                         2 if active else 1, border_radius=9)
-        screen.blit(panel, (x, y))
-        t2 = fonts.small.render(labels[key], True, WHITE if active else MUTED)
-        screen.blit(t2, (x + dw / 2 - t2.get_width() / 2, y + 9))
-    dhint = fonts.tiny.render("сложность: клик или 1 / 2 / 3", True, MUTED)
-    screen.blit(dhint, (WIDTH / 2 - dhint.get_width() / 2, 326))
+        col = GREEN if key == "easy" else (255, 209, 102) if key == "normal" else (255, 107, 107)
+        panel = pygame.Surface((r.width, r.height), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (*col, 78) if active else (12, 20, 30, 190), panel.get_rect(), border_radius=11)
+        pygame.draw.rect(panel, (*col, 240) if active else (86, 102, 122, 110), panel.get_rect(),
+                         2, border_radius=11)
+        screen.blit(panel, r.topleft)
+        t2 = fonts.small.render(labels[key], True, (10, 18, 26) if active else (186, 200, 216))
+        screen.blit(t2, (r.centerx - t2.get_width() / 2, r.centery - t2.get_height() / 2))
+    dhint = fonts.tiny.render("сложность: клик или 1 / 2 / 3", True, (150, 166, 184))
+    screen.blit(dhint, (rects["diffs"]["easy"].x, rects["diffs"]["easy"].y - 20))
 
-    # управление в три колонки
+    # управление — три колонки мелким шрифтом
     columns = [
         [("WASD", "движение"), ("Shift", "бег"), ("Пробел", "рывок"), ("ЛКМ", "огонь / ставить")],
-        [("2 / 3", "слоты оружия"), ("G / H", "аптечка / щит"),
-         ("Q / E / C / Z", "стена · пол · рампа · колпак"), ("X", "материал постройки")],
-        [("B", "режим стройки"), ("F", "лут / сундук"), ("R", "перезарядка"), ("Esc", "пауза · F11 экран")],
+        [("2 / 3", "слоты оружия"), ("G / H", "аптечка / щит"), ("Q / E / C / Z", "стена · пол · рампа"),
+         ("X", "материал постройки")],
+        [("B", "режим стройки"), ("F", "лут / сундук"), ("R", "перезарядка"), ("Esc", "пауза · F11")],
     ]
     for col_i, rows in enumerate(columns):
-        x = WIDTH / 2 - 470 + col_i * 320
-        y = 366
+        x = 92 + col_i * 196
+        y = HEIGHT - 196
         for key, desc in rows:
-            ks = fonts.small.render(key, True, GOLD)
+            ks = fonts.small.render(key, True, (255, 209, 102))
             ds = fonts.tiny.render(desc, True, (196, 208, 224))
             screen.blit(ks, (x, y))
-            screen.blit(ds, (x, y + 17))
-            y += 42
+            screen.blit(ds, (x, y + 16))
+            y += 38
 
-    if best:
-        b = fonts.small.render(f"Лучший результат: {best} убийств", True, GOLD)
-        screen.blit(b, (WIDTH / 2 - b.get_width() / 2, HEIGHT - 126))
-
+    # золотая кнопка «играть»
     pulse = 0.5 + 0.5 * math.sin(t * 3.2)
-    cta = fonts.title.render("ENTER — ИГРАТЬ", True, (36, 26, 3))
-    surf = pygame.Surface((cta.get_width() + 80, 62), pygame.SRCALPHA)
-    pygame.draw.rect(surf, GOLD, (0, 0, surf.get_width(), 62), border_radius=18)
-    glow = pygame.Surface((surf.get_width() + 26, 62 + 26), pygame.SRCALPHA)
-    pygame.draw.rect(glow, (255, 209, 102, int(38 + 40 * pulse)), (0, 0, glow.get_width(), glow.get_height()),
-                     border_radius=24)
     play = rects["play"]
-    screen.blit(surf, (play.x + play.width / 2 - surf.get_width() / 2, play.y))
-    screen.blit(glow, (play.x + play.width / 2 - glow.get_width() / 2, play.y - 13))
-    screen.blit(cta, (play.x + play.width / 2 - cta.get_width() / 2, play.y + 14))
-
-    hint = fonts.tiny.render("F11 — полный экран · Esc — выход", True, MUTED)
-    screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 24))
+    glow_s = pygame.Surface((play.width + 60, play.height + 50), pygame.SRCALPHA)
+    for i in range(12):
+        a = int((26 + 26 * pulse) * (1 - i / 12))
+        pygame.draw.rect(glow_s, (255, 209, 102, a), glow_s.get_rect().inflate(-i * 4, -i * 4),
+                         border_radius=24)
+    screen.blit(glow_s, (play.centerx - glow_s.get_width() / 2, play.centery - glow_s.get_height() / 2))
+    btn = pygame.Surface((play.width, play.height), pygame.SRCALPHA)
+    pygame.draw.rect(btn, (255, 209, 102), btn.get_rect(), border_radius=18)
+    pygame.draw.rect(btn, (255, 232, 176), (0, 0, play.width, play.height * 0.5),
+                     border_top_left_radius=18, border_top_right_radius=18)
+    pygame.draw.rect(btn, (188, 132, 44), btn.get_rect(), 3, border_radius=18)
+    screen.blit(btn, play.topleft)
+    cta = fonts.title.render("ENTER — ИГРАТЬ", True, (44, 30, 4))
+    screen.blit(cta, (play.centerx - cta.get_width() / 2, play.centery - cta.get_height() / 2))
+    hint = fonts.tiny.render("F11 — полный экран · Esc — выход", True, (168, 182, 200))
+    screen.blit(hint, (play.centerx - hint.get_width() / 2, play.bottom + 10))
 
 
 def draw_result(screen, fonts, game):
@@ -5574,9 +5895,13 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
         game.player.x -= 300
         cam.x, cam.y = game.player.x, game.player.y
 
+    # вступление при запуске приложения: камера летит к сундуку
+    intro_t = 0.0
+    intro_active = not demo
     running = True
     while running:
         dt = min(clock.tick(FPS) / 1000.0, 0.25)
+        raw_dt = dt
         if game.state == "playing" and not game.paused:
             if max_frames is not None:
                 dt = 1 / FPS
@@ -5589,6 +5914,20 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
+            elif intro_active and event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
+                # любая клавиша пропускает вступление; Enter сразу запускает матч
+                start_now = event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)
+                intro_active = False
+                if start_now and game.state == "menu":
+                    game.reset()
+                    view.bind(game)
+                    game.start()
+                    cam.x, cam.y = game.player.x, game.player.y
+                    if _sfx:
+                        _sfx.start_ambient()
+                continue
+            elif intro_active:
+                continue
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_F11 and not demo:
                     fullscreen = not fullscreen
@@ -5713,7 +6052,11 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             if game.player:
                 cam.follow(game.player, dt, game.shake)
 
-        if game.state == "menu":
+        if intro_active:
+            intro_t += raw_dt
+            if draw_intro(screen, view.fonts, intro_t):
+                intro_active = False
+        elif game.state == "menu":
             draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode)
         else:
             view.draw(game, cam, mouse_screen)
