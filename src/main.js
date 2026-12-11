@@ -18,7 +18,7 @@ game.touchMode = false;
 // ------------------------------------------------------------------ PWA
 buildFavicons();
 injectManifest(iconPNG);
-registerServiceWorker('1.1.0');
+registerServiceWorker('1.9.0');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
