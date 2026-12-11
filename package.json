@@ -1,0 +1,25 @@
+{
+  "name": "evrikshot",
+  "version": "1.0.0",
+  "description": "2D battle royale shooter with building — canvas, no assets",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/feretsmiw-a11y/evrikshot.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/feretsmiw-a11y/evrikshot/issues"
+  },
+  "homepage": "https://github.com/feretsmiw-a11y/evrikshot#readme",
+  "devDependencies": {
+    "vite": "^5.4.21"
+  },
+  "type": "module"
+}

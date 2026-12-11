@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ЭВРИКШОТ — 2D боевая королевская битва со строительством</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- ============================= MAIN MENU ============================= -->
+  <div id="menu" class="overlay menu">
+    <div class="menu-bg-glow"></div>
+    <div class="menu-inner">
+      <div class="brand">
+        <div class="logo-mark">
+          <svg viewBox="0 0 64 64" aria-hidden="true">
+            <path d="M32 4 58 17v30L32 60 6 47V17Z" fill="none" stroke="#ffd166" stroke-width="3" />
+            <path d="M32 16 48 24v16l-16 8-16-8V24Z" fill="#ffd166" opacity=".18" />
+            <path d="M24 24h16M24 32h12M24 40h16" stroke="#ffd166" stroke-width="3.5" stroke-linecap="round" />
+          </svg>
+        </div>
+        <h1>ЭВРИК<span>ШОТ</span></h1>
+        <p class="tagline">30 бойцов · шторм · строительство стен, полов и рамп</p>
+      </div>
+
+      <div class="menu-cards">
+        <div class="menu-card wide">
+          <div class="card-head">
+            <span class="badge">BETA</span>
+            <h2>Боевая королевская битва 2D</h2>
+            <p>Процедурный остров, 30 участников, сжимающийся шторм. Побеждает один.</p>
+          </div>
+          <button id="play-btn" class="btn btn-primary">
+            <span>ИГРАТЬ</span>
+            <small>Enter</small>
+          </button>
+          <div id="best-score" class="best"></div>
+          <div class="quick-controls">
+            <div><kbd>WASD</kbd> движение</div>
+            <div><kbd>ЛКМ</kbd> стрелять</div>
+            <div><kbd>ПКМ</kbd> кирка / сломать</div>
+            <div><kbd>B</kbd> строительство</div>
+            <div><kbd>F</kbd> подобрать / сундук</div>
+            <div><kbd>R</kbd> перезарядка</div>
+            <div><kbd>Shift</kbd> бег</div>
+            <div><kbd>Esc</kbd> пауза</div>
+          </div>
+        </div>
+
+        <div class="menu-card">
+          <h3>Строительство</h3>
+          <ul class="build-list">
+            <li><kbd>Q</kbd><span class="mat mat-wall"></span><div><b>Стена</b><small>мгновенное укрытие</small></div></li>
+            <li><kbd>E</kbd><span class="mat mat-floor"></span><div><b>Пол</b><small>смена этажа</small></div></li>
+            <li><kbd>C</kbd><span class="mat mat-ramp"></span><div><b>Рампа</b><small>разгон и высота</small></div></li>
+          </ul>
+          <p class="hint">Ломай деревья и камни киркой — материал капает в счётчик <b>▤</b>. Каждое строение = 10 материалов.</p>
+        </div>
+
+        <div class="menu-card">
+          <h3>Редкости оружия</h3>
+          <div id="rarity-list" class="rarity-list"></div>
+          <p class="hint">Одно и то же оружие встречается в 5 редкостях: чем выше — тем больше урон. Легендарное светится золотом.</p>
+        </div>
+      </div>
+
+      <footer class="menu-foot">
+        <span>ЭВРИКШОТ · прототип</span>
+        <span>Сделано на Canvas 2D · без внешних ассетов</span>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ============================= HUD ============================= -->
+  <div id="hud" class="hidden">
+    <div class="health-wrap">
+      <div class="health-block">
+        <div class="bar shield-bar"><div id="shield-fill" class="fill shield"></div><span id="shield-num">0</span></div>
+        <div class="bar health-bar"><div id="health-fill" class="fill health"></div><span id="health-num">100</span></div>
+      </div>
+    </div>
+
+    <div class="top-right">
+      <button id="pause-btn" class="icon-btn" title="Пауза (Esc)">⏸</button>
+      <button id="sound-btn" class="icon-btn" title="Звук">🔊</button>
+    </div>
+
+    <div id="storm-warn" class="storm-warn hidden">ТЫ В ШТОРМЕ</div>
+    <div id="spectate" class="spectate hidden">Ты устранён · наблюдаем…</div>
+    <div id="announce" class="announce"></div>
+  </div>
+
+  <!-- ============================= PAUSE ============================= -->
+  <div id="pause" class="overlay hidden">
+    <div class="panel">
+      <h2>Пауза</h2>
+      <p class="muted">Битва ждёт тебя.</p>
+      <button id="resume-btn" class="btn btn-primary">Продолжить</button>
+      <button id="quit-btn" class="btn btn-ghost">В главное меню</button>
+    </div>
+  </div>
+
+  <!-- ============================= RESULT ============================= -->
+  <div id="result" class="overlay hidden">
+    <div class="panel result-panel">
+      <h2 id="result-title">Победа!</h2>
+      <p id="result-sub" class="muted"></p>
+      <div id="result-stats" class="stats"></div>
+      <button id="result-btn" class="btn btn-primary">Ещё попытка</button>
+    </div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
