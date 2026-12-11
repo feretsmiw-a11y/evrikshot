@@ -92,6 +92,7 @@ function frame(now) {
   let dt = (now - last) / 1000;
   last = now;
   if (dt > 0.25) dt = 0.25;
+  if (dt < 0) dt = 0;
   fpsSmooth += (1 / Math.max(0.0001, dt) - fpsSmooth) * 0.05;
 
   if (game.state === 'playing') {
