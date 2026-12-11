@@ -409,7 +409,13 @@ def test_render() -> None:
         cam.follow(p, 1 / 60, g.shake)
         view.draw(g, cam, (700, 300))
     check("кадр рисуется без ошибок", True)
-    check("слои графики: дороги и пост-обработка", hasattr(view, "_haze") and hasattr(view, "_dust"))
+    check("слои графики: пост-обработка и bloom",
+          all(hasattr(view, n) for n in ("_atmos", "_dust", "_bloom", "_cloud_tile")))
+    check("динамический свет и следы боя",
+          hasattr(view, "draw_lighting") and hasattr(view, "draw_splats")
+          and hasattr(view, "draw_water") and hasattr(view, "draw_casings"))
+    check("кэши спрайтов: корпус, крона, трава",
+          all(hasattr(view, n) for n in ("_body_cache", "_tree_cache", "_build_grass_tile")))
     check("деревья/камни имеют отдельные отрисовщики",
           all(hasattr(view, n) for n in ("draw_tree", "draw_rock", "draw_crate", "draw_bush")))
     check("режим стройки переключается", p.build_mode)
@@ -454,6 +460,39 @@ def test_menu_layout() -> None:
     fonts = G.Fonts()
     G.draw_menu(screen, fonts, 3, 0.0, "hard", "build")
     check("меню рисуется с выбранными режимом и сложностью", True)
+
+
+def test_visual_effects() -> None:
+    print("визуальные эффекты:")
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    g = G.Game(seed=33)
+    g.start()
+    view = G.View(screen)
+    view.bind(g)
+    cam = G.Camera()
+    p = g.player
+    cam.x, cam.y = p.x, p.y
+    G._view = view          # как в run(): вспышки выстрелов живут в представлении
+    inp = neutral_input()
+    target = next(a for a in g.players if a is not p)
+    for _ in range(90):
+        inp["aim"] = 0.3
+        inp["fire"] = True
+        g.update(1 / 60, inp)
+        view.draw(g, cam, (640, 360))
+    check("выстрелы создают дульные вспышки", len(view.flash_sprites) > 0, str(len(view.flash_sprites)))
+    check("гильзы сыплются на землю", len(g.casings) > 0, str(len(g.casings)))
+    g.apply_damage(target, 25, 0, "bullet", target.x, target.y)
+    g.update(1 / 60, inp)
+    check("урон оставляет пятна на земле", len(g.splats) > 0, str(len(g.splats)))
+    check("кровь и вспышки живут в кадре", hasattr(view, "draw_splats") and hasattr(view, "draw_bloom"))
+    # слои пост-обработки действительно рисуются
+    view.draw(g, cam, (640, 360))
+    check("вода анимируется (рябь)", hasattr(view, "_wave"))
+    check("крона деревьев предрендерена", len(view._tree_cache) > 0 or len(g.world.props) == 0,
+          str(len(view._tree_cache)))
+    view.draw(g, cam, (640, 360))
+    check("корпус бойцов предрендерен", len(view._body_cache) > 0, str(len(view._body_cache)))
 
 
 def test_bots_navigation() -> None:
@@ -513,6 +552,7 @@ TESTS = [
     ("обратная связь боя", test_feedback),
     ("меню и режимы", test_menu_layout),
     ("навигация ботов", test_bots_navigation),
+    ("визуальные эффекты", test_visual_effects),
     ("баланс", test_balance),
     ("рендер", test_render),
 ]
