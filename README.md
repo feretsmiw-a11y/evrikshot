@@ -13,9 +13,12 @@
 Готовые сборки под Windows / Linux / macOS лежат в релизе; собираются автоматически в
 `.github/workflows/desktop.yml` через PyInstaller.
 
+- **Новое в 1.3.0:** рывок на пробел, экономика патронов, уровни и опыт, криты, три материала
+  построек (дерево/камень/металл) и колпак, аэродроп с легендаркой, достопримечательности,
+  сложность в меню, полный стат-экран, новый рендер и 18 синтезированных звуков.
 - Исходник: [`desktop/game.py`](desktop/game.py) · инструкция: [`desktop/README.md`](desktop/README.md)
 - Запуск из исходников: `pip install -r desktop/requirements.txt && python desktop/game.py`
-- Сборка под свою систему: `python desktop/build.py` → `desktop/dist/evrikshot-v1.2.0-<os>.zip`
+- Сборка под свою систему: `python desktop/build.py` → `desktop/dist/evrikshot-v1.3.0-<os>.zip`
 - Headless-проверка: `python desktop/selftest.py` (симуляция, бой, стройка, лут, рендер)
 
 Хочешь развивать игру дальше с редактором, анимациями и экспортом на телефоны —
