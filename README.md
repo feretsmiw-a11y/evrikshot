@@ -6,6 +6,12 @@
 Всё рисуется на Canvas 2D, звук синтезируется через WebAudio. Никаких внешних ассетов:
 карта, персонажи, оружие, частицы и SFX генерируются кодом.
 
+## Играть без установки
+
+- **Один файл:** [`release/evrikshot-v1.0.0.html`](release/evrikshot-v1.0.0.html) — скачай и открой в браузере, игра работает офлайн.
+- **Zip-сборка:** [`release/evrikshot-v1.0.0.zip`](release/evrikshot-v1.0.0.zip) — распакуй и открой `index.html`.
+- Релиз: [v1.0.0](https://github.com/feretsmiw-a11y/evrikshot/releases/tag/v1.0.0)
+
 ## Запуск
 
 ```bash
