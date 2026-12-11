@@ -1,6 +1,6 @@
 // Builds a fully self-contained HTML file (inline JS + CSS, no external
 // requests) from the vite build output. Used for release/ artifacts.
-import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +17,10 @@ const assets = readdirSync(assetsDir);
 
 const jsName = assets.find((f) => f.endsWith('.js'));
 const cssName = assets.find((f) => f.endsWith('.css'));
+if (!jsName || !cssName) {
+  console.error('dist/assets must contain exactly one .js and one .css file');
+  process.exit(1);
+}
 let js = readFileSync(join(assetsDir, jsName), 'utf8');
 const css = readFileSync(join(assetsDir, cssName), 'utf8');
 
@@ -30,7 +34,38 @@ html = html.replace(/\s*<link rel="modulepreload"[^>]*>/g, '');
 html = html.replace(/\s*<link rel="preconnect"[^>]*>/g, '');
 html = html.replace(/\s*<link href="https:\/\/fonts\.googleapis\.com[^>]*>/g, '');
 
+// Шрифты лежат рядом с CSS отдельными .woff2 — в один файл их надо вшить как
+// data: URI, иначе в release/index.html текст поедет на системном шрифте.
+let inlinedFonts = 0;
+html = html.replace(/url\((['"]?)(\.\/)?([\w.-]+\.woff2)\1\)/g, (m, q, dot, name) => {
+  const file = join(assetsDir, name);
+  if (!existsSync(file)) return m;
+  inlinedFonts++;
+  const b64 = readFileSync(file).toString('base64');
+  return `url(data:font/woff2;base64,${b64})`;
+});
+
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const out = join(root, 'release', `evrikshot-v${pkg.version}.html`);
-writeFileSync(out, html);
-console.log(`single-file build -> ${out} (${(html.length / 1024).toFixed(1)} kB)`);
+
+// Одна и та же сборка идёт и в релиз, и как index.html для GitHub Pages —
+// иначе на сайте остаётся старая версия игры, пока релиз уже новый.
+const targets = [
+  join(root, 'release', `evrikshot-v${pkg.version}.html`),
+  join(root, 'release', 'index.html'),
+];
+for (const out of targets) {
+  writeFileSync(out, html);
+}
+const kb = (html.length / 1024).toFixed(1);
+
+const missing = [];
+if (!html.includes('data-mode')) missing.push('меню 2.0 (карточки режимов)');
+if (!html.includes('evrik-settings')) missing.push('настройки');
+if (!html.includes('data:font/woff2')) missing.push('вшитые шрифты');
+if (inlinedFonts === 0) missing.push('ни одного шрифта не вшито');
+console.log(`single-file build -> ${targets.map((t) => t.replace(root + '/', '')).join(', ')} (${kb} kB, шрифтов внутри: ${inlinedFonts})`);
+if (missing.length) {
+  console.error(`✗ в однофайловой сборке нет: ${missing.join(', ')}`);
+  process.exit(1);
+}
+console.log('✓ однофайловая сборка содержит актуальное меню, настройки и шрифты');
