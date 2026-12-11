@@ -8,6 +8,9 @@ on:
     paths:
       - 'release/**'
       - '.github/workflows/pages.yml'
+  # После релиза сайт пересобирается автоматически (release/index.html коммитит Release).
+  release:
+    types: [published]
 
 permissions:
   contents: read
