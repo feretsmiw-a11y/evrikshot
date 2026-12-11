@@ -1,0 +1,2 @@
+pygame-ce>=2.5,<3
+pyinstaller>=6.10

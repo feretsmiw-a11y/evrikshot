@@ -2,3 +2,10 @@ node_modules
 dist
 .DS_Store
 *.log
+
+# desktop build output
+build/
+desktop/build/
+desktop/dist/
+__pycache__/
+*.pyc
