@@ -1,6 +1,6 @@
 {
   "name": "evrikshot",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "2D battle royale shooter with building — canvas, no assets",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
