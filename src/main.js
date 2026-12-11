@@ -5,7 +5,7 @@ import { UI } from './ui.js';
 import { sfx } from './audio.js';
 import { TouchControls } from './touch.js';
 import { buildFavicons, iconPNG } from './icons.js';
-import { registerServiceWorker, injectManifest, setupInstallPrompt, isIOS, isStandalone } from './pwa.js';
+import { registerServiceWorker, injectManifest, setupInstallPrompt, isIOS, isStandalone, isNativeApp } from './pwa.js';
 import { settings } from './settings.js';
 import { MenuUI } from './menu.js';
 
@@ -24,7 +24,8 @@ game.particles.scale = renderer.particleScale ?? 1;
 // ------------------------------------------------------------------ PWA
 buildFavicons();
 injectManifest(iconPNG);
-registerServiceWorker('2.0.0');
+// В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
+registerServiceWorker('2.0.1');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
