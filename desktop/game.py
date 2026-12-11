@@ -128,6 +128,7 @@ BUILD = {
 MATS = ("wood", "stone", "metal")
 MAT_NAMES = dict(wood="Дерево", stone="Камень", metal="Металл")
 MAT_COLORS = dict(wood=(224, 164, 88), stone=(166, 172, 184), metal=(122, 196, 240))
+MAT_SHORT = dict(wood="ДЕР", stone="КАМ", metal="МЕТ")
 MAT_HP_BONUS = dict(wood=0.0, stone=0.45, metal=0.9)
 
 
@@ -2640,6 +2641,233 @@ class Camera:
         return wx - self.x + WIDTH / 2, wy - self.y + HEIGHT / 2
 
 
+def bottom_bar_layout():
+    """Единая раскладка нижней панели: слоты оружия, расходники, материалы."""
+    slot = 62
+    gap = 6
+    n = 4
+    item_w, item_gap, item_off = 50, 6, 10
+    bar_w = n * slot + (n - 1) * gap
+    total = bar_w + item_off + item_w * 2 + item_gap
+    x0 = WIDTH / 2 - total / 2
+    y = HEIGHT - slot - 14
+    keys = ("1", "2", "3", "B")
+    slots = [dict(key=keys[i], x=x0 + i * (slot + gap), y=y, w=slot, h=slot) for i in range(n)]
+    items = []
+    for i in range(2):
+        items.append(dict(x=x0 + bar_w + item_off + i * (item_w + item_gap), y=y,
+                          w=item_w, h=slot))
+    mats_y = y - 28
+    return dict(slot=slot, gap=gap, x0=x0, bar_w=bar_w, total=total, y=y, slots=slots, items=items,
+                mats=dict(x=x0, y=mats_y, w=total, h=22),
+                panel=pygame.Rect(x0 - 10, mats_y - 8, total + 20, slot + 32))
+
+
+def draw_item_icon(screen, kind, cx, cy, size, col, count):
+    """Иконка расходника: аптечка — крест в корпусе, щит — щитовидная пластина."""
+    if kind == "medkit":
+        body = pygame.Rect(0, 0, int(size * 1.18), int(size * 0.86))
+        body.center = (int(cx), int(cy) + 2)
+        pygame.draw.rect(screen, shade(col, -0.62), body.inflate(2, 2), border_radius=6)
+        pygame.draw.rect(screen, shade(col, -0.35), body, border_radius=6)
+        pygame.draw.rect(screen, shade(col, -0.15), (body.x + 2, body.y + 2, body.width - 4,
+                                                     body.height // 3), border_radius=5)
+        arm_w = max(4, int(size * 0.19))
+        arm_l = max(11, int(size * 0.52))
+        pygame.draw.rect(screen, (250, 253, 255), (body.centerx - arm_w // 2,
+                                                   body.centery - arm_l // 2, arm_w, arm_l),
+                         border_radius=2)
+        pygame.draw.rect(screen, (250, 253, 255), (body.centerx - arm_l // 2,
+                                                   body.centery - arm_w // 2, arm_l, arm_w),
+                         border_radius=2)
+        pygame.draw.rect(screen, shade(col, -0.62), (body.centerx - 4, body.y - 5, 9, 5),
+                         border_radius=2)
+    else:
+        pts = [(cx - size * 0.42, cy - size * 0.4), (cx + size * 0.42, cy - size * 0.4),
+               (cx + size * 0.42, cy + size * 0.06), (cx, cy + size * 0.46),
+               (cx - size * 0.42, cy + size * 0.06)]
+        pygame.draw.polygon(screen, shade(col, -0.45), [(int(x), int(y)) for x, y in pts])
+        inner = [(cx - size * 0.28, cy - size * 0.28), (cx + size * 0.28, cy - size * 0.28),
+                 (cx + size * 0.28, cy + size * 0.02), (cx, cy + size * 0.3),
+                 (cx - size * 0.28, cy + size * 0.02)]
+        pygame.draw.polygon(screen, col, [(int(x), int(y)) for x, y in inner])
+        pygame.draw.line(screen, (250, 253, 255), (int(cx), int(cy - size * 0.18)),
+                         (int(cx), int(cy + size * 0.12)), 2)
+
+
+# силуэты оружия: (длина, толщина корпуса, тип магазина, доп. детали)
+WEAPONS_STYLE = {
+    "pistol": (24, 5.0, "grip", ()),
+    "deagle": (27, 6.2, "grip", ()),
+    "smg": (32, 5.4, "stick", ("stock",)),
+    "rifle": (40, 5.4, "curve", ("rail",)),
+    "shotgun": (38, 5.8, "none", ("pump",)),
+    "sniper": (44, 4.6, "none", ("scope", "bipod")),
+    "lmg": (42, 6.0, "box", ("rail", "bipod")),
+}
+
+
+def draw_gun_icon(screen, wid, cx, cy, color, scale=1.0):
+    """Силуэт оружия в слоте. Габарит вписан в 42×26 px при scale=1.0."""
+    length, th, mag_style, extras = WEAPONS_STYLE.get(wid, (32, 5.4, "stick", ()))
+    length *= scale
+    th *= scale
+    out = shade(color, -0.78)
+    dark = shade(color, -0.4)
+    mid = shade(color, -0.05)
+    hi = shade(color, 0.42)
+
+    left = cx - length / 2
+    # приклад / затыльник
+    if "stock" in extras or wid in ("rifle", "shotgun", "sniper", "lmg"):
+        stock = [(left, cy - th * 0.2), (left + length * 0.1, cy - th * 0.55),
+                 (left + length * 0.2, cy - th * 0.35), (left + length * 0.2, cy + th * 0.75),
+                 (left + length * 0.06, cy + th * 0.95), (left, cy + th * 0.55)]
+        pygame.draw.polygon(screen, out, [(x, y) for x, y in stock])
+        pygame.draw.polygon(screen, dark, [(x, y - th * 0.15) for x, y in stock])
+    body_x = left + (length * 0.18 if ("stock" in extras or wid in ("rifle", "shotgun", "sniper", "lmg")) else 0)
+    body_w = length * (0.44 if mag_style != "grip" else 0.42)
+    body = pygame.Rect(body_x, cy - th * 0.85, body_w, th * 1.7)
+    barrel = pygame.Rect(body.right - 1, cy - th * 0.5, length - body.w - (body_x - left) + 1,
+                         max(2, th * 0.5))
+    # обводки
+    pygame.draw.rect(screen, out, body.inflate(2, 2), border_radius=2)
+    pygame.draw.rect(screen, out, barrel.inflate(2, 2), border_radius=1)
+    # ствол
+    pygame.draw.rect(screen, mid, barrel, border_radius=1)
+    if wid == "shotgun":
+        pygame.draw.rect(screen, hi, (barrel.x, barrel.y, barrel.width, max(1, barrel.height * 0.4)))
+    elif wid == "sniper":
+        pygame.draw.rect(screen, hi, (barrel.x, barrel.y, barrel.width, max(1, barrel.height * 0.3)))
+    # корпус
+    pygame.draw.rect(screen, dark, body, border_radius=2)
+    pygame.draw.rect(screen, mid, (body.x + 1, body.y + 1, body.w - 2, max(2, body.h * 0.45)),
+                     border_radius=2)
+    pygame.draw.rect(screen, hi, (body.x + 2, body.y + 2, max(3, body.w * 0.45), max(1, th * 0.22)))
+    # рукоять
+    grip_w = max(3, th * 0.8)
+    pygame.draw.polygon(screen, out, [
+        (body.x + body.w * 0.36, body.bottom - 1), (body.x + body.w * 0.36 + grip_w, body.bottom - 1),
+        (body.x + body.w * 0.4 + grip_w, body.bottom + th * 1.35),
+        (body.x + body.w * 0.36, body.bottom + th * 1.45)])
+    pygame.draw.polygon(screen, dark, [
+        (body.x + body.w * 0.38, body.bottom + 1), (body.x + body.w * 0.36 + grip_w - 1, body.bottom + 1),
+        (body.x + body.w * 0.4 + grip_w - 2, body.bottom + th * 1.2),
+        (body.x + body.w * 0.38, body.bottom + th * 1.28)])
+    # магазин
+    if mag_style == "stick":
+        mag = pygame.Rect(body.x + body.w * 0.6, body.bottom - 1, max(4, th * 0.85), th * 1.6)
+        pygame.draw.rect(screen, out, mag.inflate(2, 2), border_radius=2)
+        pygame.draw.rect(screen, mid, mag, border_radius=2)
+    elif mag_style == "curve":
+        pts = [(body.x + body.w * 0.58, body.bottom - 1), (body.x + body.w * 0.58 + th * 0.9, body.bottom - 1),
+               (body.x + body.w * 0.58 + th * 1.15, body.bottom + th * 1.35),
+               (body.x + body.w * 0.58 + th * 0.15, body.bottom + th * 1.15)]
+        pygame.draw.polygon(screen, out, pts)
+        pygame.draw.polygon(screen, mid, [(x, y) for x, y in pts])
+    elif mag_style == "box":
+        mag = pygame.Rect(body.x + body.w * 0.42, body.bottom - 1, max(7, body.w * 0.5), th * 1.6)
+        pygame.draw.rect(screen, out, mag.inflate(2, 2), border_radius=2)
+        pygame.draw.rect(screen, mid, mag, border_radius=2)
+        pygame.draw.line(screen, hi, (mag.x + 2, mag.centery), (mag.right - 2, mag.centery), 1)
+    # оптика, рельса, помпа, сошки
+    if "scope" in extras:
+        sc_r = pygame.Rect(body.x + body.w * 0.22, body.top - th * 1.35, body.w * 0.62,
+                           max(3, th * 1.05))
+        pygame.draw.rect(screen, out, sc_r.inflate(2, 2), border_radius=2)
+        pygame.draw.rect(screen, hi, sc_r, border_radius=2)
+        pygame.draw.rect(screen, dark, (sc_r.x + 2, sc_r.centery, 3, sc_r.h), border_radius=1)
+    if "rail" in extras:
+        pygame.draw.rect(screen, hi, (body.x + body.w * 0.2, body.top - th * 0.55,
+                                      body.w * 0.55, max(2, th * 0.4)), border_radius=1)
+    if "pump" in extras:
+        pump = pygame.Rect(body.right + barrel.w * 0.18, barrel.centery + th * 0.25,
+                           barrel.w * 0.5, max(3, th * 0.7))
+        pygame.draw.rect(screen, out, pump.inflate(2, 2), border_radius=2)
+        pygame.draw.rect(screen, dark, pump, border_radius=2)
+    if "bipod" in extras:
+        base = (body.right - body.w * 0.1, barrel.centery)
+        pygame.draw.line(screen, out, base, (base[0] - th * 1.1, base[1] + th * 1.5), 2)
+        pygame.draw.line(screen, out, base, (base[0] + th * 1.0, base[1] + th * 1.5), 2)
+
+
+
+
+
+def draw_build_icon(screen, piece, cx, cy, col):
+    """Иконка постройки: стена, пол, рампа или колпак — в изометрии."""
+    dark = shade(col, -0.5)
+    hi = shade(col, 0.35)
+    w, h = 30, 16
+    if piece == "wall":
+        rect = pygame.Rect(cx - w / 2, cy - 13, w, 26)
+        pygame.draw.rect(screen, dark, rect, border_radius=3)
+        row_h = 8
+        for i in range(3):
+            y = rect.y + 2 + i * (row_h + 2)
+            off = 0 if i % 2 == 0 else 8
+            x = rect.x + 3 - off
+            while x < rect.right - 3:
+                pygame.draw.rect(screen, hi, (max(rect.x + 2, x), y, min(12, rect.right - 3 - x), row_h),
+                                 border_radius=2)
+                x += 14
+        pygame.draw.rect(screen, shade(col, 0.15), rect, 1, border_radius=3)
+    elif piece == "floor":
+        pts = [(cx - w / 2, cy - 2), (cx, cy - 11), (cx + w / 2, cy - 2), (cx, cy + 8)]
+        pygame.draw.polygon(screen, shade(col, -0.3), pts)
+        pygame.draw.polygon(screen, hi, pts, 2)
+    elif piece == "ramp":
+        pts = [(cx - w / 2, cy + 10), (cx + w / 2 - 4, cy + 10), (cx + w / 2 - 4, cy - 10),
+               (cx - w / 2, cy - 2)]
+        pygame.draw.polygon(screen, shade(col, -0.3), pts)
+        pygame.draw.polygon(screen, hi, pts, 2)
+    else:
+        pygame.draw.rect(screen, dark, (cx - w / 2, cy - 10, w, 8), border_radius=2)
+        pygame.draw.circle(screen, shade(col, -0.2), (int(cx), int(cy + 2)), 8)
+        pygame.draw.circle(screen, hi, (int(cx), int(cy + 2)), 8, 2)
+
+
+def draw_slot_badge(screen, rect, label, color=(232, 240, 250), dim=False, left=False):
+    """Бейдж клавиши в углу слота: тёмная плашка с тонкой обводкой."""
+    f = _bar_font(11)
+    txt = f.render(label, True, color if not dim else (128, 140, 158))
+    w = max(14, txt.get_width() + 8)
+    surf = pygame.Surface((w, 15), pygame.SRCALPHA)
+    pygame.draw.rect(surf, (8, 12, 20, 200), (0, 0, w, 15), border_radius=4)
+    pygame.draw.rect(surf, (255, 255, 255, 40), (0, 0, w, 15), 1, border_radius=4)
+    bx = rect.left + 3 if left else rect.right - w - 3
+    screen.blit(surf, (bx, rect.top + 3))
+    screen.blit(txt, (bx + (w - txt.get_width()) / 2, rect.top + 4))
+
+
+_BAR_FONTS = {}
+
+_BAR_UNDERLAY = []
+
+
+def _bar_underlay():
+    """Кэш затемнения под нижней панелью (рисуется один раз)."""
+    if not _BAR_UNDERLAY:
+        surf = pygame.Surface((WIDTH, 190), pygame.SRCALPHA)
+        steps = 96
+        for i in range(steps):
+            a = int(118 * (i / steps) ** 1.5)
+            tall = 190 / steps + 1
+            pygame.draw.rect(surf, (5, 9, 16, a), (0, i * (190 / steps), WIDTH, tall))
+        _BAR_UNDERLAY.append(surf)
+    return _BAR_UNDERLAY[0]
+
+
+
+
+
+def _bar_font(size, bold=True):
+    key = (size, bold)
+    if key not in _BAR_FONTS:
+        _BAR_FONTS[key] = pygame.font.SysFont("dejavusans", size, bold=bold)
+    return _BAR_FONTS[key]
+
+
 class Fonts:
     def __init__(self):
         self.big = pygame.font.SysFont("dejavusans", 54, bold=True)
@@ -3582,13 +3810,13 @@ class View:
     @staticmethod
     def _hud_blocked(x, y, margin=18):
         """Точка попадает под элементы HUD? Мировые подписи там не рисуем."""
-        if y > HEIGHT - 185:                      # горячая панель, HP, подсказки
+        if y > HEIGHT - 152:                      # горячая панель, HP, подсказки
             return True
         if y < 160 and abs(x - WIDTH / 2) < 250:  # верхняя плашка, шторм, опыт
             return True
         if x > WIDTH - 230 and y < 300:            # мини-карта и киллфид
             return True
-        if x < 320 and HEIGHT - 220 < y < HEIGHT - 60:  # лента событий
+        if x < 320 and HEIGHT - 220 < y < HEIGHT - 90:  # лента событий
             return True
         return False
 
@@ -3919,6 +4147,241 @@ class View:
         pygame.draw.rect(surf, (255, 255, 255, 34), (0, 0, rect[2], rect[3]), 1, border_radius=radius)
         self.screen.blit(surf, (rect[0], rect[1]))
 
+    def draw_hotbar(self, game, p):
+        """Нижняя панель: кирка, два оружия, постройка, расходники и материалы."""
+        lay = bottom_bar_layout()
+        slot, gap, x0, y0 = lay["slot"], lay["gap"], lay["x0"], lay["y"]
+        u = _bar_underlay()
+        self.screen.blit(u, (0, HEIGHT - 190))
+
+        # подложка под всю панель
+        pr = lay["panel"]
+        pad = pygame.Surface((pr.width, pr.height), pygame.SRCALPHA)
+        pygame.draw.rect(pad, (10, 15, 24, 172), (0, 0, pr.width, pr.height), border_radius=16)
+        pygame.draw.rect(pad, (255, 255, 255, 26), (0, 0, pr.width, pr.height), 1, border_radius=16)
+        self.screen.blit(pad, pr.topleft)
+
+        kinds = [("pickaxe", None), ("weapon", p.weapons[0]), ("weapon", p.weapons[1]), ("build", None)]
+        actives = [p.picking == "pickaxe" and not p.build_mode,
+                   p.picking == "weapon" and p.slot == 0 and not p.build_mode,
+                   p.picking == "weapon" and p.slot == 1 and not p.build_mode,
+                   p.build_mode]
+        for i, (kind, gun) in enumerate(kinds):
+            r = pygame.Rect(lay["slots"][i]["x"], y0, slot, slot)
+            active = actives[i]
+            col = GOLD if active else (255, 255, 255, 30)
+            face = pygame.Surface((slot, slot), pygame.SRCALPHA)
+            pygame.draw.rect(face, (16, 22, 33, 246), (0, 0, slot, slot), border_radius=12)
+            if gun:
+                tint = pygame.Surface((slot, slot), pygame.SRCALPHA)
+                pygame.draw.rect(tint, (*shade(gun.color, -0.35), 92), (0, 0, slot, slot),
+                                 border_radius=12)
+                face.blit(tint, (0, 0))
+            pygame.draw.rect(face, (*col, 255) if active else col, (0, 0, slot, slot),
+                             2 if active else 1, border_radius=12)
+            self.screen.blit(face, r.topleft)
+            if active:                        # верхний блик активного слота
+                gl = pygame.Surface((slot, slot // 2), pygame.SRCALPHA)
+                pygame.draw.rect(gl, (*GOLD, 46), (0, 0, slot, slot // 2), border_radius=12)
+                self.screen.blit(gl, r.topleft)
+
+            cx, cy = r.centerx, r.centery + 1
+            if kind == "pickaxe":
+                pygame.draw.line(self.screen, (196, 206, 218), (cx - 15, cy + 15), (cx + 11, cy - 11), 4)
+                pygame.draw.line(self.screen, (223, 231, 241), (cx - 15, cy + 15), (cx - 5, cy + 5), 4)
+                pygame.draw.lines(self.screen, (168, 178, 192), False,
+                                  [(cx + 4, cy - 17), (cx + 15, cy - 8), (cx + 7, cy - 4)], 3)
+                pygame.draw.line(self.screen, (138, 90, 51), (cx - 16, cy + 16), (cx - 5, cy + 6), 4)
+                pkl = _bar_font(9).render("КИРКА", True, (196, 208, 226))
+                self.screen.blit(pkl, (r.centerx - pkl.get_width() / 2, r.bottom - 15))
+            elif kind == "weapon":
+                if gun:
+                    natural = WEAPONS_STYLE.get(gun.id, (32, 5.4, "stick", ()))[0]
+                    icon_scale = min(1.12, (slot - 14) / max(1, natural))
+                    draw_gun_icon(self.screen, gun.id, r.centerx, cy - 9, gun.color,
+                                  scale=icon_scale)
+                    # патроны: магазин крупно, запас мелко
+                    res_s = _bar_font(11).render(f"/{p.ammo}", True,
+                                                 GOLD if p.ammo <= 15 else (150, 164, 182))
+                    mag_s = _bar_font(17 if gun.mag < 10 else 16).render(str(gun.mag), True, WHITE)
+                    strip = pygame.Surface((r.width - 12, 18), pygame.SRCALPHA)
+                    pygame.draw.rect(strip, (6, 9, 15, 195), (0, 0, r.width - 12, 18), border_radius=6)
+                    self.screen.blit(strip, (r.x + 6, r.bottom - 25))
+                    self.screen.blit(mag_s, (r.x + 11, r.bottom - 26))
+                    self.screen.blit(res_s, (r.right - res_s.get_width() - 10, r.bottom - 22))
+                    # индикатор перезарядки внутри слота
+                    if p.reloading and p.weapon is gun:
+                        k = 1 - p.reload_t / max(0.01, gun.reload)
+                        pygame.draw.rect(self.screen, (28, 38, 54), (r.x + 9, r.bottom - 8, slot - 18, 3),
+                                         border_radius=2)
+                        pygame.draw.rect(self.screen, (154, 208, 255),
+                                         (r.x + 9, r.bottom - 8, (slot - 18) * clamp(k, 0, 1), 3),
+                                         border_radius=2)
+                else:
+                    empty = _bar_font(10).render("ПУСТО", True, (94, 106, 124))
+                    self.screen.blit(empty, (r.centerx - empty.get_width() / 2, r.centery - 6))
+            else:
+                piece = BUILD[p.build_piece]
+                draw_build_icon(self.screen, p.build_piece, cx, cy - 4, GOLD if active else (224, 194, 140))
+                lbl = _bar_font(10).render(piece["label"].upper(), True,
+                                           WHITE if active else (196, 208, 226))
+                if lbl.get_width() > slot - 12:
+                    lbl = _bar_font(9).render(piece["label"].upper(), True, WHITE)
+                self.screen.blit(lbl, (r.centerx - lbl.get_width() / 2, r.bottom - 16))
+            draw_slot_badge(self.screen, r, lay["slots"][i]["key"],
+                            GOLD if active else (232, 240, 250))
+
+        # расходники: аптечка и щит
+        for i, (kind, col, key, name) in enumerate((("medkit", GREEN, "G", "АПТ"),
+                                                    ("shield", BLUE, "H", "ЩИТ"))):
+            it = lay["items"][i]
+            r = pygame.Rect(it["x"], it["y"], it["w"], it["h"])
+            count = p.items.get(kind, 0)
+            ready = count > 0
+            face = pygame.Surface((r.width, r.height), pygame.SRCALPHA)
+            pygame.draw.rect(face, (16, 22, 33, 246 if ready else 150), (0, 0, r.width, r.height),
+                             border_radius=11)
+            pygame.draw.rect(face, (*col, 210) if ready else (255, 255, 255, 26),
+                             (0, 0, r.width, r.height), 2 if ready else 1, border_radius=11)
+            self.screen.blit(face, r.topleft)
+            draw_item_icon(self.screen, kind, r.centerx + 2, r.top + 24, 26,
+                           col if ready else (96, 108, 126), count)
+            num = _bar_font(14).render(str(count), True, col if ready else (110, 122, 140))
+            self.screen.blit(num, (r.right - num.get_width() - 6, r.top + 3))
+            nm = _bar_font(9).render(name, True, (206, 218, 232) if ready else (120, 132, 150))
+            self.screen.blit(nm, (r.centerx - nm.get_width() / 2, r.bottom - 15))
+            draw_slot_badge(self.screen, r, key, col if ready else (150, 160, 176), dim=not ready,
+                            left=True)
+            using = (kind == "medkit" and p.use_kind == "medkit") or \
+                    (kind == "shield" and p.use_kind == "shield")
+            if using and p.use_t > 0:
+                k = clamp(1 - p.use_t / 1.5, 0, 1)
+                pygame.draw.rect(self.screen, (28, 38, 54), (r.x + 7, r.bottom - 7, r.width - 14, 3),
+                                 border_radius=2)
+                pygame.draw.rect(self.screen, col, (r.x + 7, r.bottom - 7, (r.width - 14) * k, 3),
+                                 border_radius=2)
+                ring = pygame.Surface((r.width, r.height), pygame.SRCALPHA)
+                pygame.draw.rect(ring, (*col, 235), (0, 0, r.width, r.height), 3, border_radius=11)
+                self.screen.blit(ring, r.topleft)
+
+        # материалы: одна строка под слотами
+        m = lay["mats"]
+        mp = pygame.Surface((m["w"], m["h"]), pygame.SRCALPHA)
+        pygame.draw.rect(mp, (8, 12, 20, 120), (0, 0, m["w"], m["h"]), border_radius=8)
+        pygame.draw.rect(mp, (255, 255, 255, 20), (0, 0, m["w"], m["h"]), 1, border_radius=8)
+        self.screen.blit(mp, (m["x"], m["y"]))
+        block_w = (m["w"] - 74) // 3
+        cx = m["x"] + 4
+        for seg_i, kind in enumerate(MATS):
+            col = MAT_COLORS[kind]
+            active = p.mat_kind == kind
+            stock = int(p.stock.get(kind, 0))
+            k = clamp(stock / 300, 0, 1)
+            box = pygame.Rect(cx, m["y"] + 2, block_w, m["h"] - 4)
+            if seg_i:
+                sep_x = box.x - 3
+                pygame.draw.line(self.screen, (255, 255, 255, 22), (sep_x, box.y + 3),
+                                 (sep_x, box.bottom - 3), 1)
+            num = _bar_font(12).render(str(stock), True, (247, 250, 255) if active else (206, 216, 230))
+            lab = _bar_font(9).render(MAT_SHORT[kind], True, col if active else (134, 148, 166))
+            if active:
+                hi = pygame.Surface((box.width, box.height), pygame.SRCALPHA)
+                pygame.draw.rect(hi, (*col, 30), (0, 0, box.width, box.height), border_radius=5)
+                pygame.draw.rect(hi, (*col, 120), (0, 0, box.width, box.height), 1, border_radius=5)
+                self.screen.blit(hi, box.topleft)
+            inner = box.width - 16
+            sx = box.x + 8
+            # иконка материала: брусок / камень / слиток
+            icx, icy = sx + 7, m["y"] + m["h"] / 2 - 1
+            if kind == "wood":
+                pygame.draw.rect(self.screen, shade(col, -0.45), (icx - 7, icy - 4, 13, 8),
+                                 border_radius=3)
+                pygame.draw.rect(self.screen, shade(col, 0.15), (icx - 7, icy - 4, 13, 3),
+                                 border_radius=2)
+                pygame.draw.circle(self.screen, shade(col, -0.1), (int(icx + 6), int(icy)), 4)
+                pygame.draw.circle(self.screen, shade(col, -0.4), (int(icx + 6), int(icy)), 2)
+            elif kind == "stone":
+                pygame.draw.polygon(self.screen, shade(col, -0.25),
+                                    [(icx - 7, icy + 5), (icx - 4, icy - 4), (icx + 3, icy - 6),
+                                     (icx + 7, icy + 1), (icx + 3, icy + 5)])
+                pygame.draw.line(self.screen, shade(col, 0.4), (icx - 2, icy - 4), (icx + 1, icy + 2), 1)
+            else:
+                pygame.draw.polygon(self.screen, shade(col, -0.15),
+                                    [(icx - 5, icy - 5), (icx + 6, icy - 5), (icx + 7, icy + 4),
+                                     (icx - 6, icy + 4)])
+                pygame.draw.polygon(self.screen, shade(col, 0.3),
+                                    [(icx - 5, icy - 5), (icx + 6, icy - 5), (icx + 5, icy - 2),
+                                     (icx - 4, icy - 2)])
+            self.screen.blit(num, (sx + 18, m["y"] + 2))
+            self.screen.blit(lab, (sx + 22 + num.get_width(), m["y"] + 4))
+            # полоска запаса под содержимым сегмента
+            bar_y = box.bottom - 4
+            pygame.draw.rect(self.screen, (26, 33, 45), (sx, bar_y, inner, 2), border_radius=1)
+            if k > 0:
+                pygame.draw.rect(self.screen, col, (sx, bar_y, max(2, inner * k), 2), border_radius=1)
+            cx = box.right + 4
+        tot = _bar_font(11).render(str(p.mats), True, GOLD)
+        tb = pygame.Surface((tot.get_width() + 12, m["h"] - 4), pygame.SRCALPHA)
+        pygame.draw.rect(tb, (255, 209, 102, 30), (0, 0, tb.get_width(), m["h"] - 4), border_radius=5)
+        pygame.draw.rect(tb, (255, 209, 102, 120), (0, 0, tb.get_width(), m["h"] - 4), 1, border_radius=5)
+        self.screen.blit(tb, (m["x"] + m["w"] - tb.get_width() - 6, m["y"] + 2))
+        self.screen.blit(tot, (m["x"] + m["w"] - tot.get_width() - 12, m["y"] + 3))
+        if p.build_mode:
+            hint_txt = f"X — материал: {MAT_NAMES[p.mat_kind]}"
+            hint_m = self._fit(self.fonts, hint_txt, 220, MAT_COLORS[p.mat_kind])
+            hw = hint_m.get_width()
+            self.panel((WIDTH / 2 - hw / 2 - 8, m["y"] - 26, hw + 16, 20), 6, (10, 16, 26, 175))
+            self.screen.blit(hint_m, (WIDTH / 2 - hw / 2, m["y"] - 23))
+
+    def draw_vitals(self, p):
+        """Полосы здоровья и щита слева внизу: иконка, заливка, число."""
+        f = self.fonts
+        bw, bh = 236, 20
+        bx, by = 18, HEIGHT - 2 * bh - 18
+        box = pygame.Rect(bx, by, bw, bh * 2 + 12)
+        pl = pygame.Surface((box.width, box.height), pygame.SRCALPHA)
+        pygame.draw.rect(pl, (10, 15, 24, 172), (0, 0, box.width, box.height), border_radius=12)
+        pygame.draw.rect(pl, (255, 255, 255, 26), (0, 0, box.width, box.height), 1, border_radius=12)
+        self.screen.blit(pl, box.topleft)
+        rows = (("hp", p.hp, p.max_hp, (71, 209, 104), (94, 224, 122)),
+                ("shield", p.shield, p.max_shield, (47, 134, 246), (110, 186, 255)))
+        for i, (kind, val, mx, col, hi) in enumerate(rows):
+            ry = by + 7 + i * (bh + 5)
+            label = "ХП" if kind == "hp" else "ЩИТ"
+            lb = _bar_font(9).render(label, True, shade(hi, 0.3))
+            self.screen.blit(lb, (bx + 8, ry + 5))
+            tx0 = bx + 8 + lb.get_width() + 6
+            track_w = bx + bw - tx0 - 44
+            pygame.draw.rect(self.screen, (24, 32, 44), (tx0, ry + 5, track_w, 10), border_radius=5)
+            k = clamp(val / max(1, mx), 0, 1)
+            if k > 0:
+                fill = pygame.Surface((track_w, 10), pygame.SRCALPHA)
+                pygame.draw.rect(fill, col, (0, 0, track_w, 10), border_radius=5)
+                glow = pygame.Surface((track_w, 10), pygame.SRCALPHA)
+                pygame.draw.rect(glow, (*hi, 120), (0, 0, track_w, 4), border_radius=5)
+                fill.blit(glow, (0, 0))
+                sub = fill.subsurface(pygame.Rect(0, 0, max(3, int(track_w * k)), 10)).copy()
+                self.screen.blit(sub, (tx0, ry + 5))
+            num = _bar_font(13).render(str(int(val)), True, WHITE if k > 0 else (140, 152, 170))
+            self.screen.blit(num, (bx + bw - num.get_width() - 9, ry + 2))
+
+    def draw_active_weapon_info(self, p, lay):
+        """Название и редкость активного оружия над нижней панелью."""
+        f = self.fonts
+        if p.weapon and not p.build_mode:
+            nm = self._fit(f, f"{p.weapon.name} · {p.weapon.rarity_label}", 300,
+                           shade(p.weapon.color, 0.45))
+            w = nm.get_width()
+            ty = lay["panel"].top - 26
+            self.panel((WIDTH / 2 - w / 2 - 10, ty, w + 20, 21), 7, (10, 16, 26, 190))
+            self.screen.blit(nm, (WIDTH / 2 - w / 2, ty + 4))
+        elif p.build_mode:
+            lb = self._fit(f, "РЕЖИМ СТРОЙКИ · B — выйти", 320, GOLD)
+            w = lb.get_width()
+            ty = lay["panel"].top - 26
+            self.panel((WIDTH / 2 - w / 2 - 10, ty, w + 20, 21), 7, (10, 16, 26, 190))
+            self.screen.blit(lb, (WIDTH / 2 - w / 2, ty + 4))
+
     def draw_hud(self, game, mouse_screen):
         f = self.fonts
         p = game.player
@@ -3943,33 +4406,32 @@ class View:
         need = self.xp_need(game, p)
         lvl = f.tiny.render(f"УР {p.level}", True, GOLD)
         lvl_xp = f.tiny.render(f"{int(p.xp)} / {int(need)}", True, (150, 168, 190))
-        bar_x, bar_y, bar_w = WIDTH / 2 - 104, 104, 208
-        self.panel((bar_x - 8, bar_y - 6, bar_w + 16, 26), 8, (10, 14, 24, 150))
-        pygame.draw.rect(self.screen, (26, 34, 48),
-                         (bar_x, bar_y + 8, bar_w, 10), border_radius=5)
+        bar_x, bar_y, bar_w = WIDTH / 2 - 104, 106, 208
+        self.panel((bar_x - 9, bar_y, bar_w + 18, 24), 7, (10, 14, 24, 165))
+        pygame.draw.rect(self.screen, (26, 34, 48), (bar_x, bar_y + 15, bar_w, 6), border_radius=3)
         pygame.draw.rect(self.screen, (255, 209, 102),
-                         (bar_x, bar_y + 8, bar_w * clamp(p.xp / max(1.0, need), 0, 1), 10),
-                         border_radius=5)
-        self.screen.blit(lvl, (bar_x, bar_y - 2))
-        self.screen.blit(lvl_xp, (bar_x + bar_w - lvl_xp.get_width(), bar_y - 2))
+                         (bar_x, bar_y + 15, bar_w * clamp(p.xp / max(1.0, need), 0, 1), 6),
+                         border_radius=3)
+        self.screen.blit(lvl, (bar_x, bar_y + 2))
+        xp_txt = f.tiny.render(f"{int(p.xp)} / {int(need)}", True, (150, 168, 190))
+        self.screen.blit(xp_txt, (bar_x + bar_w - xp_txt.get_width(), bar_y + 2))
         if game.level_up_t > 0:
             glow = f.mid.render("НОВЫЙ УРОВЕНЬ", True, GOLD)
             glow.set_alpha(int(255 * min(1.0, game.level_up_t)))
             self.screen.blit(glow, (WIDTH / 2 - glow.get_width() / 2, 130))
 
         # рывок
-        dash_w = 62
-        dash_x, dash_y = WIDTH / 2 - dash_w / 2, 142
-        self.panel((dash_x, dash_y, dash_w, 8), 4, (10, 14, 24, 160))
+        dash_w = 74
+        dash_x, dash_y = WIDTH / 2 - dash_w / 2, 138
+        self.panel((dash_x - 26, dash_y - 4, dash_w + 52, 26), 7, (10, 14, 24, 150))
         ready = 1 - clamp(p.dash_cd / 1.6, 0, 1)
         pygame.draw.rect(self.screen, (120, 210, 255) if ready >= 1 else (90, 130, 170),
                          (dash_x + 2, dash_y + 2, (dash_w - 4) * ready, 4), border_radius=2)
         if ready < 1:
-            dt_txt = f.tiny.render(f"ПРОБЕЛ · {p.dash_cd:.1f}", True, MUTED)
-            self.screen.blit(dt_txt, (WIDTH / 2 - dt_txt.get_width() / 2, dash_y + 10))
+            dt_txt = _bar_font(9).render(f"РЫВОК {p.dash_cd:.1f}", True, (150, 166, 186))
         else:
-            dt_txt = f.tiny.render("ПРОБЕЛ — РЫВОК", True, (150, 220, 255))
-            self.screen.blit(dt_txt, (WIDTH / 2 - dt_txt.get_width() / 2, dash_y + 10))
+            dt_txt = _bar_font(9).render("РЫВОК ГОТОВ", True, (150, 220, 255))
+        self.screen.blit(dt_txt, (WIDTH / 2 - dt_txt.get_width() / 2, dash_y + 10))
 
         # подсказки-цели по ходу матча
         goal = None
@@ -4002,15 +4464,15 @@ class View:
         phase = STORM_PHASES[min(s["phase"], len(STORM_PHASES) - 1)]
         secs = max(0, int(math.ceil(s["timer"])))
         label = f"ШТОРМ ЧЕРЕЗ {secs // 60}:{secs % 60:02d}" if s["state"] == "wait" else f"СЖИМАЕТСЯ {secs // 60}:{secs % 60:02d}"
-        text = f.small.render(label, True, (198, 179, 255) if s["state"] == "wait" else (255, 179, 240))
-        self.screen.blit(text, (WIDTH / 2 - text.get_width() / 2, 78))
-        bar_w = 260
-        bar_y = 66
-        self.panel((WIDTH / 2 - bar_w / 2 - 8, bar_y - 4, bar_w + 16, 14), 6, (10, 12, 20, 150))
+        bar_w = 244
+        st_x, st_y = WIDTH / 2 - bar_w / 2, 74
+        self.panel((st_x - 10, st_y, bar_w + 20, 24), 7, (10, 12, 20, 165))
+        text = f.tiny.render(label, True, (198, 179, 255) if s["state"] == "wait" else (255, 179, 240))
+        self.screen.blit(text, (WIDTH / 2 - text.get_width() / 2, st_y + 2))
         k = 1 - s["timer"] / phase["wait"] if s["state"] == "wait" else 1 - s["timer"] / max(0.01, s["shrink_dur"])
-        pygame.draw.rect(self.screen, (26, 24, 40), (WIDTH / 2 - bar_w / 2, bar_y, bar_w, 6), border_radius=3)
+        pygame.draw.rect(self.screen, (26, 24, 40), (st_x, st_y + 15, bar_w, 6), border_radius=3)
         pygame.draw.rect(self.screen, (159, 124, 255) if s["state"] == "wait" else (255, 124, 224),
-                         (WIDTH / 2 - bar_w / 2, bar_y, bar_w * clamp(k, 0, 1), 6), border_radius=3)
+                         (st_x, st_y + 15, bar_w * clamp(k, 0, 1), 6), border_radius=3)
 
         # minimap
         size = 190
@@ -4069,124 +4531,15 @@ class View:
             self.screen.blit(surf, (29, y))
             y += 28
 
-        # hotbar
-        slots = [("1", "pickaxe"), ("2", "weapon"), ("3", "weapon2"), ("B", "build")]
-        slot = 60
-        gap = 10
-        total = slot * 3 + gap * 2
-        x0 = WIDTH / 2 - total / 2
-        y0 = HEIGHT - slot - 22
-        for i, (key, kind) in enumerate(slots):
-            x = x0 + i * (slot + gap)
-            active = (p.build_mode and kind == "build") or \
-                     (not p.build_mode and kind == "pickaxe" and p.picking == "pickaxe") or \
-                     (not p.build_mode and kind == "weapon" and p.picking == "weapon" and p.slot == 0) or \
-                     (not p.build_mode and kind == "weapon2" and p.picking == "weapon" and p.slot == 1)
-            fill = (74, 56, 24, 200) if active else (12, 18, 28, 160)
-            self.panel((x, y0, slot, slot), 12, fill)
-            if active:
-                pygame.draw.rect(self.screen, GOLD, (x, y0, slot, slot), 3, border_radius=12)
-            if kind == "pickaxe":
-                pygame.draw.line(self.screen, (201, 210, 220), (x + 20, y0 + 46), (x + 42, y0 + 20), 5)
-                pygame.draw.line(self.screen, (138, 90, 51), (x + 18, y0 + 48), (x + 32, y0 + 33), 5)
-            elif kind in ("weapon", "weapon2"):
-                gun = p.weapons[0 if kind == "weapon" else 1]
-                if gun:
-                    mag = f.tiny.render(str(gun.mag), True, (120, 134, 152))
-                    self.screen.blit(mag, (x + slot - mag.get_width() - 5, y0 + slot - 16))
-                    pygame.draw.rect(self.screen, (43, 50, 64), (x + 12, y0 + 26, 36, 8), border_radius=3)
-                    pygame.draw.rect(self.screen, gun.color, (x + 28, y0 + 27, 18, 6), border_radius=2)
-                    ammo = f.small.render(f"{gun.ammo}", True, WHITE)
-                    self.screen.blit(ammo, (x + slot / 2 - ammo.get_width() / 2 - 8, y0 + slot - 20))
-                    res = f.tiny.render(f"/{p.ammo}", True, GOLD if p.ammo <= 15 else MUTED)
-                    self.screen.blit(res, (x + slot / 2 + ammo.get_width() / 2 - 6, y0 + slot - 17))
-                else:
-                    empty = f.tiny.render("ПУСТО", True, (90, 104, 120))
-                    self.screen.blit(empty, (x + slot / 2 - empty.get_width() / 2, y0 + slot / 2 - 6))
-            else:
-                pygame.draw.rect(self.screen, (224, 164, 88), (x + 14, y0 + 14, 20, 22), border_radius=3)
-                pygame.draw.rect(self.screen, (176, 122, 62), (x + 14, y0 + 14, 20, 6), border_radius=2)
-                lbl = f.tiny.render(BUILD[p.build_piece]["label"].upper(), True, WHITE)
-                # подпись вписываем в плитку: при нехватке места уменьшаем кегль
-                size = 12 if lbl.get_width() <= slot - 12 else 10
-                lf = pygame.font.SysFont("dejavusans", size, bold=True)
-                lbl = lf.render(BUILD[p.build_piece]["label"].upper(), True, WHITE)
-                self.screen.blit(lbl, (x + slot / 2 - lbl.get_width() / 2, y0 + slot - 16))
-            badge = f.tiny.render(key, True, (223, 231, 240))
-            self.screen.blit(badge, (x + slot - 14, y0 + 4))
+        self.draw_hotbar(game, p)
 
-        # материалы: три типа + активный
-        self.panel((x0 - 152, y0 + 2, 140, 58), 10)
-        total = f.mid.render(f"{p.mats}", True, GOLD)
-        self.screen.blit(total, (x0 - 142, y0 + 4))
-        for i, kind in enumerate(MATS):
-            col = MAT_COLORS[kind]
-            bx = x0 - 142 + i * 44
-            by = y0 + 30
-            if p.mat_kind == kind:
-                pygame.draw.rect(self.screen, col, (bx - 2, by - 2, 40, 22), border_radius=5, width=2)
-            pygame.draw.rect(self.screen, shade(col, -0.55), (bx, by, 36, 18), border_radius=4)
-            k = clamp(p.stock.get(kind, 0) / 60, 0, 1)
-            if k > 0:
-                pygame.draw.rect(self.screen, col, (bx + 3, by + (16 - 16 * k), 30, 16 * k), border_radius=3)
-            num = f.tiny.render(str(p.stock.get(kind, 0)), True, (10, 14, 22) if k > 0.45 else (210, 220, 232))
-            self.screen.blit(num, (bx + 18 - num.get_width() / 2, by + 3))
-        if p.build_mode:
-            hint_txt = f"X — материал: {MAT_NAMES[p.mat_kind]}"
-            hint_m = self._fit(f, hint_txt, 152, MAT_COLORS[p.mat_kind])
-            hw = hint_m.get_width()
-            self.panel((x0 - 152 + (140 - hw) / 2 - 6, y0 + 62, hw + 12, 20), 6, (10, 16, 26, 160))
-            self.screen.blit(hint_m, (x0 - 152 + (140 - hw) / 2, y0 + 65))
+        lay = bottom_bar_layout()
 
-        # расходники: аптечка (G) и щит (H)
-        for i, (key, kind, col, label) in enumerate((("G", "medkit", GREEN, "АПТ"),
-                                                     ("H", "shield", BLUE, "ЩИТ"))):
-            bx = x0 + slot * 4 + gap * 3 + 8 + i * 58
-            by = y0 + 10
-            count = p.items.get(kind, 0)
-            self.panel((bx, by, 52, 46), 10, (12, 18, 28, 170) if count else (12, 18, 28, 90))
-            pygame.draw.rect(self.screen, shade(col, -0.5), (bx + 8, by + 12, 18, 18), border_radius=4)
-            pygame.draw.line(self.screen, (240, 248, 255), (bx + 17, by + 15), (bx + 17, by + 27), 3)
-            pygame.draw.line(self.screen, (240, 248, 255), (bx + 11, by + 21), (bx + 23, by + 21), 3)
-            cnt = f.small.render(str(count), True, col if count else (80, 92, 108))
-            self.screen.blit(cnt, (bx + 32, by + 6))
-            kd = f.tiny.render(key, True, (200, 212, 226))
-            self.screen.blit(kd, (bx + 32, by + 26))
+        # здоровье и щит — в одном блоке, с подписями и числами
+        self.draw_vitals(p)
 
-        # полоса каста лечения
-        if p.use_t > 0:
-            total = 1.5
-            k = 1 - p.use_t / total
-            col = GREEN if p.use_kind == "medkit" else BLUE
-            self.panel((WIDTH / 2 - 100, y0 - 60, 200, 14), 7)
-            pygame.draw.rect(self.screen, col, (WIDTH / 2 - 97, y0 - 57, 194 * clamp(k, 0, 1), 8),
-                             border_radius=4)
-            lbl = f.tiny.render("ЛЕЧЕНИЕ" if p.use_kind == "medkit" else "ЩИТ", True, WHITE)
-            self.screen.blit(lbl, (WIDTH / 2 - lbl.get_width() / 2, y0 - 58))
-
-        # health + shield
-        self.panel((20, HEIGHT - 84, 250, 24), 8)
-        pygame.draw.rect(self.screen, (71, 209, 104), (22, HEIGHT - 82, 246 * clamp(p.hp / p.max_hp, 0, 1), 20),
-                         border_radius=6)
-        hp_text = f.small.render(str(int(p.hp)), True, WHITE)
-        self.screen.blit(hp_text, (238, HEIGHT - 80))
-        self.panel((20, HEIGHT - 106, 250, 16), 6)
-        pygame.draw.rect(self.screen, (47, 134, 246), (22, HEIGHT - 104,
-                                                      246 * clamp(p.shield / p.max_shield, 0, 1), 12),
-                         border_radius=4)
-
-        # weapon name / reload
-        if p.weapon and not p.build_mode:
-            nm = f.small.render(f"{p.weapon.name} · {p.weapon.rarity_label}", True,
-                                shade(p.weapon.color, 0.35))
-            nw = nm.get_width()
-            self.panel((WIDTH / 2 - nw / 2 - 9, y0 - 26, nw + 18, 20), 6, (10, 16, 26, 150))
-            self.screen.blit(nm, (WIDTH / 2 - nw / 2, y0 - 22))
-        if p.reloading:
-            k = 1 - p.reload_t / max(0.01, p.weapon.reload)
-            pygame.draw.rect(self.screen, (255, 255, 255), (WIDTH / 2 - 60, y0 - 10, 120, 5), border_radius=2)
-            pygame.draw.rect(self.screen, (154, 208, 255), (WIDTH / 2 - 60, y0 - 10, 120 * clamp(k, 0, 1), 5),
-                             border_radius=2)
+        # название оружия и перезарядка — над активным слотом
+        self.draw_active_weapon_info(p, lay)
 
         # crosshair
         cx, cy = mouse_screen
@@ -4202,11 +4555,11 @@ class View:
         # hints
         if p.build_mode:
             hint_text = "Q стена · E пол · C рампа · Z колпак · ЛКМ поставить · X материал"
-            hint = f.small.render(hint_text, True, WHITE)
-            if hint.get_width() > WIDTH - 40:
-                hint = f.tiny.render(hint_text, True, WHITE)
-            hint.set_alpha(190)
-            self.screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 150))
+            hint = self._fit(f, hint_text, 520, (222, 231, 242))
+            hint.set_alpha(205)
+            hw, hy = hint.get_width(), lay["panel"].top - 54
+            self.panel((WIDTH / 2 - hw / 2 - 10, hy - 4, hw + 20, 20), 6, (10, 16, 26, 165))
+            self.screen.blit(hint, (WIDTH / 2 - hw / 2, hy))
         else:
             sp_near = game.supply and not game.supply["opened"] and game.supply["drop"] <= 0.05 \
                 and dist(p.x, p.y, game.supply["x"], game.supply["y"]) < 74

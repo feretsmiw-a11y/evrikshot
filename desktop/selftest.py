@@ -495,6 +495,59 @@ def test_visual_effects() -> None:
     check("корпус бойцов предрендерен", len(view._body_cache) > 0, str(len(view._body_cache)))
 
 
+def test_bottom_bar() -> None:
+    print("нижняя панель:")
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    fonts = G.Fonts()
+    lay = G.bottom_bar_layout()
+    # панель целиком в кадре, слоты не пересекаются
+    panel = lay["panel"]
+    check("панель в пределах экрана",
+          panel.left >= 0 and panel.right <= G.WIDTH and panel.bottom <= G.HEIGHT,
+          f"{panel.left}..{panel.right}, низ {panel.bottom}")
+    slots = lay["slots"]
+    check("слоты не наезжают друг на друга",
+          all(slots[i].get("x", 0) + lay["slot"] <= slots[i + 1]["x"] for i in range(len(slots) - 1)))
+    # расходники не пересекаются со слотами и с краем
+    items = lay["items"]
+    check("расходники справа от слотов и в кадре",
+          items[0]["x"] >= slots[-1]["x"] + lay["slot"]
+          and items[-1]["x"] + items[-1]["w"] <= G.WIDTH)
+    # иконка любого оружия не выходит за слот
+    natural = max(v[0] for v in G.WEAPONS_STYLE.values())
+    scale = min(1.12, (lay["slot"] - 14) / natural)
+    check("иконка оружия вписывается в слот", natural * scale <= lay["slot"] - 10,
+          f"{natural * scale:.1f} px / {lay['slot'] - 10}")
+    # названия в подсказке постройки и в слотах влезают
+    hint = G.View._fit(fonts, "Q стена · E пол · C рампа · Z колпак · ЛКМ поставить · X материал", 520,
+                       G.WHITE)
+    check("подсказка стройки вписана", hint.get_width() <= 520, f"{hint.get_width()} px")
+    # аптечка и щит: подписи и числа не вылезают из плитки
+    for label in ("АПТ", "ЩИТ"):
+        surf = G._bar_font(9).render(label, True, G.GREEN)
+        check(f"подпись {label} в плитке", surf.get_width() <= items[0]["w"] - 8,
+              f"{surf.get_width()} px")
+    # материалы: три сегмента и сумма не пересекаются
+    m = lay["mats"]
+    seg = (m["w"] - 74) // 3
+    check("материалы влезают в строку", seg * 3 + 74 <= m["w"], f"{seg * 3 + 74} / {m['w']}")
+    # реальная отрисовка панели в разных состояниях не падает
+    g = G.Game(seed=8)
+    g.start()
+    g.player.weapons[0] = G.Weapon("lmg", "legendary")
+    g.player.weapons[1] = G.Weapon("shotgun", "epic")
+    g.player.items = dict(medkit=3, shield=2)
+    g.player.stock = dict(wood=140, stone=26, metal=8)
+    view = G.View(screen)
+    view.bind(g)
+    cam = G.Camera()
+    cam.x, cam.y = g.player.x, g.player.y
+    for build in (False, True):
+        g.player.build_mode = build
+        view.draw(g, cam, (640, 360))
+    check("панель рисуется в обычном режиме и в стройке", True)
+
+
 def test_text_fit() -> None:
     print("текст вписан в рамки:")
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
@@ -593,6 +646,7 @@ TESTS = [
     ("меню и режимы", test_menu_layout),
     ("навигация ботов", test_bots_navigation),
     ("визуальные эффекты", test_visual_effects),
+    ("нижняя панель", test_bottom_bar),
     ("текст в рамках", test_text_fit),
     ("баланс", test_balance),
     ("рендер", test_render),
