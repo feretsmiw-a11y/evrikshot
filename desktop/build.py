@@ -21,6 +21,13 @@ import sys
 import zipfile
 from pathlib import Path
 
+# Windows-консоль иначе падает на русских строках при выводе
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 HERE = Path(__file__).resolve().parent
 NAME = "evrikshot"
 VERSION = "1.2.0"
@@ -98,7 +105,8 @@ def main() -> int:
             shutil.copy2(src, app_dir / extra)
 
     # версия в имени архива + подсказка пользователю
-    (app_dir / "ЗАПУСК.txt").write_text(
+    # латинское имя файла: на Windows с cp1251 кириллица в имени архива ломается
+    (app_dir / "START-HERE.txt").write_text(
         "ЭВРИКШОТ — настольная версия %s\n\n"
         "Windows: evrikshot.exe\n"
         "Linux:   ./evrikshot\n"

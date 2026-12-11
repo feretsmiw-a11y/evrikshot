@@ -39,15 +39,22 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: '1'
         run: python desktop/selftest.py
 
       - name: Capture demo frame
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: '1'
         run: python desktop/game.py --demo desktop/demo.png
 
       - name: Build native app (PyInstaller, onedir)
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: '1'
         run: python desktop/build.py
 
       - name: Upload build artifact
