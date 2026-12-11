@@ -10,7 +10,8 @@
 
 - **Один файл:** [`release/evrikshot-v1.1.0.html`](release/evrikshot-v1.1.0.html) — скачай и открой в браузере, всё работает офлайн.
 - **Zip-сборка:** [`release/evrikshot-v1.1.0.zip`](release/evrikshot-v1.1.0.zip) — распакуй и открой `index.html`.
-- Релизы: [все версии](https://github.com/feretsmiw-a11y/evrikshot/releases)
+- Релизы: [все версии](https://github.com/feretsmiw-a11y/evrikshot/releases) — к релизу приложены `zip` и однофайловая сборка.
+- **Статический хостинг:** положи содержимое `release/` (там есть `index.html`) на GitHub Pages / Netlify — и приложение будет открываться по ссылке и устанавливаться с неё.
 
 ## Запуск
 
