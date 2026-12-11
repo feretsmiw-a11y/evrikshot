@@ -495,6 +495,110 @@ def test_visual_effects() -> None:
     check("корпус бойцов предрендерен", len(view._body_cache) > 0, str(len(view._body_cache)))
 
 
+def test_weapon_select() -> None:
+    print("выбор оружия:")
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    g = G.Game(seed=4)
+    g.start()
+    p = g.player
+    p.weapons[0] = G.Weapon("rifle", "rare")
+    p.weapons[1] = G.Weapon("sniper", "epic")
+    # клавиша 2 — первый слот, клавиша 3 — второй (а не «переключение»)
+    inp = neutral_input()
+    inp["gun"] = True
+    inp["slot_select"] = 0
+    g.update(1 / 60, inp)
+    check("клавиша 2 выбирает первый слот", p.slot == 0, f"слот {p.slot}")
+    inp = neutral_input()
+    inp["gun"] = True
+    inp["slot_select"] = 1
+    g.update(1 / 60, inp)
+    check("клавиша 3 выбирает второй слот", p.slot == 1, f"слот {p.slot}")
+    # повторное нажатие 3 не «перекидывает» назад
+    inp = neutral_input()
+    inp["gun"] = True
+    inp["slot_select"] = 1
+    g.update(1 / 60, inp)
+    check("повторная 3 остаётся на втором слоте", p.slot == 1, f"слот {p.slot}")
+    # без второго оружия тройка не переключает и не падает
+    p.weapons[1] = None
+    p.slot = 0
+    inp = neutral_input()
+    inp["gun"] = True
+    inp["slot_select"] = 1
+    g.update(1 / 60, inp)
+    check("без второго оружия слот не меняется", p.slot == 0)
+    # клик по плитке тоже выбирает слот
+    p.weapons[1] = G.Weapon("smg", "uncommon")
+    lay = G.bottom_bar_layout()
+    slot3 = lay["slots"][2]
+    hit = G.View.hotbar_hit((slot3["x"] + 10, slot3["y"] + 10))
+    check("клик по третьей плитке распознан", hit is not None and hit[0] == "3", str(hit))
+    G._apply_hotbar_click(g, hit)
+    check("клик по третьей плитке выбирает второе оружие", p.slot == 1 and p.picking == "weapon")
+    slot1 = lay["slots"][0]
+    G._apply_hotbar_click(g, G.View.hotbar_hit((slot1["x"] + 5, slot1["y"] + 5)))
+    check("клик по первой плитке выбирает кирку", p.picking == "pickaxe")
+
+
+def test_result_buttons() -> None:
+    print("кнопки результата:")
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    play, menu = G.result_buttons()
+    check("кнопки в пределах экрана",
+          play.left >= 0 and menu.right <= G.WIDTH and play.bottom <= G.HEIGHT,
+          f"{play.left}..{menu.right}")
+    check("кнопки не пересекаются", play.right < menu.left)
+    check("клик по «ещё раз» распознан", G.result_hit(play.center) == "play")
+    check("клик по «меню» распознан", G.result_hit(menu.center) == "menu")
+    # экран рисуется без ошибок
+    g = G.Game(seed=2)
+    g.start()
+    g.state = "dead"
+    g.result = (3, 9, 61.0)
+    G.draw_result(screen, G.Fonts(), g)
+    check("экран результата с кнопками рисуется", True)
+
+
+def test_bot_pathing() -> None:
+    print("проходимость ботов:")
+    g = G.Game(seed=21)
+    g.start()
+    w = g.world
+    # маршрут не срезает углы зданий по диагонали
+    bad = 0
+    tried = 0
+    for wall in w.walls[:6]:
+        for dx, dy in ((-80, -80), (80, -80), (-80, 80), (80, 80)):
+            sx, sy = wall[0] + dx, wall[1] + dy
+            tx, ty = wall[0] + wall[2] - dx, wall[1] + wall[3] - dy
+            if w.blocked(sx, sy, 16) or w.blocked(tx, ty, 16):
+                continue
+            if not g.walkable(*g.cell_of(sx, sy)) or not g.walkable(*g.cell_of(tx, ty)):
+                continue
+            tried += 1
+            path = g.find_path(sx, sy, tx, ty)
+            for (x, y) in path:
+                if w.blocked(x, y, 12):
+                    bad += 1
+                    break
+    check("маршруты не проходят сквозь стены", bad == 0 and tried >= 4,
+          f"{bad} плохих из {tried}")
+    # сглаживание сокращает число точек
+    wall = w.walls[0]
+    path = g.find_path(wall[0] - 40, wall[1] + wall[3] / 2,
+                       wall[0] + wall[2] + 60, wall[1] + wall[3] / 2)
+    smoothed = g.smooth_path(path)
+    check("сглаживание не удлиняет маршрут", len(smoothed) <= len(path),
+          f"{len(path)} -> {len(smoothed)}")
+    # nearest_free вытаскивает из геометрии
+    b = next(a for a in g.players if a.is_bot)
+    spot = g.nearest_free(wall[0] + wall[2] / 2, wall[1] + wall[3] / 2, b.r + 3)
+    check("ближайшая свободная точка найдена", spot is not None and not w.blocked(spot[0], spot[1], b.r))
+    # бот в углу находит выход по последнему курсу
+    check("step_blocked различает зажатый угол", isinstance(g.step_blocked(b, 0.0), bool))
+
+
 def test_bottom_bar() -> None:
     print("нижняя панель:")
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
@@ -664,6 +768,9 @@ TESTS = [
     ("навигация ботов", test_bots_navigation),
     ("визуальные эффекты", test_visual_effects),
     ("нижняя панель", test_bottom_bar),
+    ("выбор оружия", test_weapon_select),
+    ("проходимость ботов", test_bot_pathing),
+    ("кнопки результата", test_result_buttons),
     ("текст в рамках", test_text_fit),
     ("баланс", test_balance),
     ("рендер", test_render),

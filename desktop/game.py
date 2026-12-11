@@ -857,6 +857,7 @@ class Game:
         self.spectate_t = None
         self.shake = 0.0
         self.hit_marker = 0.0
+        self.aim_target = None      # враг под прицелом (для подсветки)
         self.flash = 0.0
         self.hurt_flash = 0.0
         self.storm = dict(x=MAP_W / 2, y=MAP_H / 2, r=2250.0, tx=MAP_W / 2, ty=MAP_H / 2,
@@ -1517,6 +1518,20 @@ class Game:
         p.vy = damp(p.vy, dy * speed, accel, dt)
         p.moving = length > 0
         p.angle = angle_lerp(p.angle, inp["aim"], 22 * dt)
+        # кого держим на мушке: ближайший живой в узком конусе и в зоне видимости
+        self.aim_target = None
+        best_d = 900.0
+        for other in self.players:
+            if other is p or not other.alive:
+                continue
+            d = dist(p.x, p.y, other.x, other.y)
+            if d > best_d:
+                continue
+            ang = math.atan2(other.y - p.y, other.x - p.x)
+            diff = abs((ang - inp["aim"] + math.pi) % math.tau - math.pi)
+            if diff < math.atan2(other.r + 6, max(1.0, d)) and self.clear_line(p.x, p.y, other.x, other.y, 6):
+                self.aim_target = other
+                best_d = d
         self.move_actor(p, dt, self.world.walls)
         if p.moving and _sfx and p.hp > 0:
             p.step_cd = getattr(p, "step_cd", 0.0) - dt
@@ -1547,13 +1562,17 @@ class Game:
                 p.use_t -= dt
                 if p.use_t <= 0:
                     self.finish_use(p)
-        if inp.get("switch"):
-            other = 1 - p.slot
-            if p.weapons[other] is not None:
-                p.slot = other
+        want = inp.get("slot_select")
+        if want is None and inp.get("switch"):
+            want = 1 - p.slot        # колесо/старая кнопка — переключение
+        if want is not None and want != p.slot:
+            if p.weapons[want] is not None:
+                p.slot = want
                 p.reloading = False
                 if _sfx:
                     _sfx.play("switch_gun")
+            elif want == 1 and p.weapons[0] is not None:
+                self.add_text(p.x, p.y - 40, "Второго оружия нет", MUTED)
         if inp.get("heal"):
             self.use_item(p, "medkit")
         if inp.get("shieldkit"):
@@ -1576,6 +1595,9 @@ class Game:
         if inp.get("dash"):
             self.dash(p, inp["aim"] if not inp["move"] or inp["move"] == [0.0, 0.0]
                       else math.atan2(inp["move"][1], inp["move"][0]))
+        if inp["fire"] and p.picking == "weapon" and p.weapon and p.weapon.ammo <= 0 \
+                and not p.reloading and p.ammo > 0:
+            self.start_reload(p)      # пусто в магазине — сразу перезаряжаемся
         if inp["reload"]:
             self.start_reload(p)
         if inp["pickup"]:
@@ -1993,6 +2015,13 @@ class Game:
                     look = (e.x, e.y)
                     move_ang = self.navigate(b, look[0] + math.cos(move_ang) * 120,
                                              look[1] + math.sin(move_ang) * 120, dt)
+                    if not self.free_ahead(b, move_ang, 64):
+                        # упёрлись в укрытие/угол — обходим его сбоку
+                        side = b.strafe_dir
+                        for off in (0.5, -0.5, 1.0, -1.0, 1.5, -1.5):
+                            if self.free_ahead(b, move_ang + side * off, 64):
+                                move_ang += side * off
+                                break
                 mx, my = math.cos(move_ang), math.sin(move_ang)
                 b.aim_error = damp(b.aim_error, random.uniform(-0.09, 0.09) * (1.4 - b.accuracy), 5, dt)
                 tgt = self._predict(b)
@@ -2000,6 +2029,15 @@ class Game:
                 aim_off = (1 - b.accuracy) * 0.55 * math.sin(self.time * 2.3 + b.id * 1.7)
                 b.angle = angle_lerp(b.angle, aim_at + b.aim_error + aim_off, (3 + b.accuracy * 6) * dt)
                 sees = d < (w.range if w else 500) and self.can_see(b, e)
+                b.blind_t = getattr(b, "blind_t", 0.0) + dt if not sees else 0.0
+                if b.blind_t > 1.2:
+                    # цель за стеной: берём обход вокруг неё, а не идём в стену лбом
+                    ang_off = (b.id % 2 * 2 - 1) * 1.1
+                    move_ang = self.navigate(b, e.x + math.cos(ang + ang_off) * 150,
+                                             e.y + math.sin(ang + ang_off) * 150, dt, force=True)
+                    mx, my = math.cos(move_ang), math.sin(move_ang)
+                    if b.blind_t > 3.0:
+                        b.blind_t = 0.0
                 b.aim_time = b.aim_time + dt if sees else 0.0
                 if sees and b.aim_time > b.react_t and b.acquire_t <= 0:
                     b.fire_cd -= dt
@@ -2083,21 +2121,39 @@ class Game:
             b.moving = ml > 0.1
             self.move_actor(b, dt, self.world.walls)
             b.stuck_timer = getattr(b, "stuck_timer", 0.0) + dt
+            # страховка: попал внутрь геометрии (дверь, достроенная стена) — выбираемся
+            if b.stuck_timer > 0.35 and self.world.blocked(b.x, b.y, b.r * 0.9):
+                spot = self.nearest_free(b.x, b.y, b.r + 3)
+                if spot:
+                    b.x, b.y = spot
+                    b.path = []
+                    b.path_t = 0.0
+                    b.unstick_t = 0.0
+                    b.stuck_timer = 0.0
             if b.stuck_timer > 0.9:
                 moved = dist(b.x, b.y, b.last_pos[0], b.last_pos[1])
                 if ml > 0.15 and moved < 16:
-                    # разворот на 90-140 градусов и сброс маршрута: выходим из угла
+                    # в угол упёрлись: сначала пробуем вернуться назад по курсу (как выбрался бы человек)
                     b.path = []
                     b.path_t = 0.0
                     side = 1 if b.id % 2 == 0 else -1
-                    escape = (b.angle + side * random.uniform(1.2, 2.3))
+                    back = math.atan2(-b.vy, -b.vx) if (abs(b.vx) + abs(b.vy)) > 40 else None
+                    if back is not None and not self.step_blocked(b, back):
+                        escape = back
+                    elif not self.step_blocked(b, b.angle + side * 1.6):
+                        escape = b.angle + side * 1.6
+                    else:
+                        escape = b.angle + side * random.uniform(1.2, 2.3)
                     b.unstick_t = 0.55
                     b.unstick_ang = escape
                     # если и это не помогло (зажали в геометрии) — мягкий сдвиг в свободную клетку
-                    if getattr(b, "hard_stuck", 0) > 2:
-                        sx, sy = b.x + math.cos(escape) * CELL * 1.2, b.y + math.sin(escape) * CELL * 1.2
-                        if not self.world.blocked(sx, sy, b.r + 2):
-                            b.x, b.y = sx, sy
+                    if getattr(b, "hard_stuck", 0) > 1:
+                        # застрял второй раз подряд — выходим в ближайшую свободную точку,
+                        # а не просто сдвигаемся наугад
+                        spot = self.nearest_free(b.x + math.cos(escape) * CELL,
+                                                 b.y + math.sin(escape) * CELL, b.r + 3, rings=7)
+                        if spot:
+                            b.x, b.y = spot
                         b.hard_stuck = 0
                     b.hard_stuck = getattr(b, "hard_stuck", 0) + 1
                 else:
@@ -2166,6 +2222,10 @@ class Game:
                 nb = (cur[0] + dx, cur[1] + dy)
                 if nb in cost or not self.walkable(*nb):
                     continue
+                # по диагонали — только если оба прямых прохода свободны (не срезаем угол здания)
+                if dx and dy:
+                    if not self.walkable(cur[0] + dx, cur[1]) or not self.walkable(cur[0], cur[1] + dy):
+                        continue
                 step = 1.41 if dx and dy else 1.0
                 nc = cost[cur] + step
                 h = abs(nb[0] - goal[0]) + abs(nb[1] - goal[1])
@@ -2180,17 +2240,49 @@ class Game:
             path.append((node[0] * CELL + CELL / 2, node[1] * CELL + CELL / 2))
             node = came[node]
         path.reverse()
-        # прореживаем: оставляем точки, где меняется направление
-        out = []
-        for i, pt in enumerate(path):
-            if i == 0 or i == len(path) - 1:
-                out.append(pt)
-                continue
-            px, py = path[i - 1]
-            nx, ny = path[i + 1]
-            if abs((nx - px)) + abs((ny - py)) > CELL * 1.5:
-                out.append(pt)
+        # сглаживаем: из каждой точки прыгаем по прямой в самую дальнюю видимую
+        return self.smooth_path(path)
+
+    def smooth_path(self, path, radius=12):
+        """Маршрут без лишних поворотов: оставляем только точки разворота."""
+        if len(path) <= 2:
+            return list(path)
+        out = [path[0]]
+        i = 0
+        while i < len(path) - 1:
+            j = len(path) - 1
+            while j > i + 1 and not self.clear_line(path[i][0], path[i][1], path[j][0], path[j][1],
+                                                    radius, step=CELL * 0.8):
+                j -= 1
+            out.append(path[j])
+            i = j
         return out
+
+    def step_blocked(self, a, angle, look=34):
+        """Первый шаг в этом направлении упирается в препятствие?"""
+        probe = lambda ang: self.world.blocked(a.x + math.cos(ang) * look,
+                                               a.y + math.sin(ang) * look, a.r * 0.85)
+        if not probe(angle):
+            return False
+        for off in (0.4, -0.4, 0.8, -0.8, 1.2, -1.2):
+            if not probe(angle + off):
+                return False        # есть куда сместиться — не считаем зажатым
+        return True
+
+    def nearest_free(self, x, y, radius, rings=5):
+        """Ближайшая проходимая точка вокруг — для выхода из геометрии и зажатых углов."""
+        if not self.world.blocked(x, y, radius):
+            return (x, y)
+        for ring in range(1, rings + 1):
+            r = CELL * ring
+            n = 8 * ring
+            for i in range(n):
+                ang = i * math.tau / n
+                nx, ny = x + math.cos(ang) * r, y + math.sin(ang) * r
+                if 60 < nx < MAP_W - 60 and 60 < ny < MAP_H - 60 \
+                        and not self.world.blocked(nx, ny, radius):
+                    return (nx, ny)
+        return None
 
     def pick_roam_target(self, b, radius=760):
         """Точка патруля в свободном месте — не в стене, не в озере, не за краем карты."""
@@ -2237,7 +2329,14 @@ class Game:
         if a.path_i < len(a.path):
             px, py = a.path[a.path_i]
             return math.atan2(py - a.y, px - a.x)
-        return math.atan2(ty - a.y, tx - a.x)
+        raw = math.atan2(ty - a.y, tx - a.x)
+        if not a.path and not self.free_ahead(a, raw, 70):
+            # маршрута нет — обходим препятствие по дуге, чередуя стороны
+            side = 1 if a.id % 2 == 0 else -1
+            for off in (0.6, -0.6, 1.2, -1.2, 1.8, -1.8):
+                if self.free_ahead(a, raw + side * off, 80):
+                    return raw + side * off
+        return raw
 
     def free_ahead(self, a, angle, length):
         dx, dy = math.cos(angle), math.sin(angle)
@@ -2564,6 +2663,7 @@ class Input:
         self.dash = False
         self.mat = False
         self.switch = False
+        self.slot_select = None      # прямой выбор слота: 0 или 1
         self.heal = False
         self.shieldkit = False
 
@@ -2590,8 +2690,10 @@ class Input:
             self.pickaxe = True
         elif k == pygame.K_2:
             self.gun = True
+            self.slot_select = 0
         elif k == pygame.K_3:
-            self.switch = True
+            self.gun = True
+            self.slot_select = 1
         elif k == pygame.K_g:
             self.heal = True
         elif k == pygame.K_h:
@@ -2621,6 +2723,7 @@ class Input:
         self.dash = False
         self.mat = False
         self.switch = self.heal = self.shieldkit = False
+        self.slot_select = None
 
 
 class Camera:
@@ -4052,6 +4155,18 @@ class View:
         actors.sort(key=lambda a: a.y)
         for a in actors:
             self.draw_actor(game, cam, a)
+        # подсветка врага под прицелом: пунктирный уголёк вокруг силуэта
+        tgt = getattr(game, "aim_target", None)
+        if tgt is not None and tgt.alive:
+            sx, sy = cam.to_screen(tgt.x, tgt.y)
+            if -60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60:
+                pulse = 0.6 + 0.4 * math.sin(game.time * 9)
+                ring = pygame.Surface((72, 72), pygame.SRCALPHA)
+                col = (255, 120, 120, int(120 + 90 * pulse))
+                for i in range(4):
+                    a0 = i * math.pi / 2 + math.pi / 4 + game.time * 1.4
+                    pygame.draw.arc(ring, col, (6, 6, 60, 60), a0, a0 + 0.5, 3)
+                self.screen.blit(ring, (sx - 36, sy - 30))
 
     def draw_bullets(self, game, cam):
         for b in game.bullets:
@@ -4309,9 +4424,24 @@ class View:
             draw_slot_badge(self.screen, r, lay["slots"][i]["key"],
                             accent if kind in ("medkit", "shield") else
                             (GOLD if active else (232, 240, 250)))
+            mx, my = pygame.mouse.get_pos()
+            if not active and r.collidepoint(mx, my):
+                hover = pygame.Surface((cell, cell), pygame.SRCALPHA)
+                pygame.draw.rect(hover, (255, 255, 255, 26), (0, 0, cell, cell), border_radius=11)
+                pygame.draw.rect(hover, (255, 255, 255, 90), (0, 0, cell, cell), 1, border_radius=11)
+                self.screen.blit(hover, r.topleft)
 
         # материалы: полоса ровно под рядом ячеек
         self.draw_mats_block(p, lay["mats"])
+
+    @staticmethod
+    def hotbar_hit(pos):
+        """Что выбрали кликом по нижней панели: (kind, индекс) или None."""
+        lay = bottom_bar_layout()
+        for i, s in enumerate(lay["slots"]):
+            if pygame.Rect(s["x"], s["y"], s["w"], s["h"]).collidepoint(pos):
+                return (s["key"], i)
+        return None
 
     def draw_mats_block(self, p, m):
         """Полоса материалов: три равных сегмента с иконкой, числом и запасом."""
@@ -4697,6 +4827,37 @@ def menu_hit(x, y):
     return None
 
 
+def _apply_hotbar_click(game, hit):
+    """Клик по нижней панели: прямое переключение слота/режима/материала."""
+    key, idx = hit
+    p = game.player
+    if p is None:
+        return
+    if key == "1":
+        p.build_mode = False
+        p.picking = "pickaxe"
+    elif key == "2":
+        if p.weapons[0]:
+            p.build_mode = False
+            p.picking = "weapon"
+            p.slot = 0
+            p.reloading = False
+    elif key == "3":
+        if p.weapons[1]:
+            p.build_mode = False
+            p.picking = "weapon"
+            p.slot = 1
+            p.reloading = False
+        else:
+            game.add_text(p.x, p.y - 40, "Второго оружия нет", MUTED)
+    elif key == "B":
+        p.build_mode = not p.build_mode
+    elif key == "G":
+        game.use_item(p, "medkit")
+    elif key == "H":
+        game.use_item(p, "shield")
+
+
 def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
     """Меню: параллакс-фон с бегущими бойцами, режимы, сложность, управление."""
     screen.fill((8, 14, 26))
@@ -4931,13 +5092,41 @@ def draw_result(screen, fonts, game):
     b = View._fit(fonts, best_txt, WIDTH - 160, GOLD)
     screen.blit(b, (WIDTH / 2 - b.get_width() / 2, 404))
 
-    cta = fonts.title.render("ENTER — ЕЩЁ ПОПЫТКА", True, (36, 26, 3))
-    surf = pygame.Surface((cta.get_width() + 60, 62), pygame.SRCALPHA)
-    pygame.draw.rect(surf, GOLD, (0, 0, surf.get_width(), 62), border_radius=16)
-    screen.blit(surf, (WIDTH / 2 - surf.get_width() / 2, 442))
-    screen.blit(cta, (WIDTH / 2 - cta.get_width() / 2, 458))
-    hint = fonts.tiny.render("Backspace — в меню · F11 — полный экран", True, MUTED)
-    screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, 520))
+    # две кнопки: ещё попытка и выход в меню (обе кликабельны)
+    for rect, label, col, hot in ((result_buttons()[0], "ENTER — ЕЩЁ РАЗ", GOLD, True),
+                                  (result_buttons()[1], "МЕНЮ", (210, 220, 234), False)):
+        txt = fonts.mid.render(label, True, (36, 26, 3) if hot else WHITE)
+        card = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+        if hot:
+            pulse = 0.5 + 0.5 * math.sin(game.time * 3.0)
+            pygame.draw.rect(card, (*[int(c * (0.86 + 0.14 * pulse)) for c in GOLD], 255),
+                             (0, 0, rect.width, rect.height), border_radius=14)
+        else:
+            pygame.draw.rect(card, (18, 24, 36, 225), (0, 0, rect.width, rect.height), border_radius=14)
+            pygame.draw.rect(card, (200, 214, 232, 120), (0, 0, rect.width, rect.height), 1,
+                             border_radius=14)
+        screen.blit(card, rect.topleft)
+        screen.blit(txt, (rect.centerx - txt.get_width() / 2, rect.centery - txt.get_height() / 2))
+    hint = fonts.tiny.render("Enter — ещё раз · Backspace — в меню · F11 — полный экран", True, MUTED)
+    screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, 526))
+
+
+def result_buttons():
+    """Две кнопки на экране результата: «ещё раз» и «в меню»."""
+    h = 54
+    play = pygame.Rect(WIDTH / 2 - 260, 446, 244, h)
+    menu = pygame.Rect(WIDTH / 2 + 16, 446, 244, h)
+    return (play, menu)
+
+
+def result_hit(pos):
+    """Что нажали на экране результата: "play", "menu" или None."""
+    play, menu = result_buttons()
+    if play.collidepoint(pos):
+        return "play"
+    if menu.collidepoint(pos):
+        return "menu"
+    return None
 
 
 def draw_pause(screen, fonts, game=None, volume=0.7):
@@ -5141,7 +5330,43 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         if _sfx:
                             _sfx.start_ambient()
                         continue
+                elif game.state in ("won", "dead") and event.button == 1:
+                    what = result_hit(event.pos)
+                    if what:
+                        if what == "menu":
+                            game.paused = False
+                            game.state = "menu"
+                        else:
+                            game.reset()
+                            view.bind(game)
+                            game.start()
+                            cam.x, cam.y = game.player.x, game.player.y
+                            if _sfx:
+                                _sfx.start_ambient()
+                        continue
+                elif game.state == "playing" and not game.paused and event.button == 1:
+                    hit = View.hotbar_hit(event.pos)
+                    if hit:
+                        _apply_hotbar_click(game, hit)
+                        if _sfx:
+                            _sfx.play("switch_gun")
+                        continue
                 inp.take_press(event)
+            elif event.type == pygame.MOUSEWHEEL:
+                if game.state == "playing" and not game.paused and game.player:
+                    p = game.player
+                    idx = 0 if p.picking == "weapon" and p.slot == 0 else 1
+                    if event.y > 0:
+                        idx = (idx - 1) % 2
+                    elif event.y < 0:
+                        idx = (idx + 1) % 2
+                    if p.weapons[idx] is not None:
+                        p.picking = "weapon"
+                        p.build_mode = False
+                        p.slot = idx
+                        p.reloading = False
+                        if _sfx:
+                            _sfx.play("switch_gun")
 
         if deterministic_mouse is not None:
             mouse_screen = deterministic_mouse
