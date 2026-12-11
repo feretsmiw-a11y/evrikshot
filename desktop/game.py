@@ -30,6 +30,7 @@ WIDTH, HEIGHT = 1280, 720
 FPS = 60
 MAP_W, MAP_H = 3400, 3400
 CELL = 56
+ROAD_W = 46
 TOTAL_PLAYERS = 30
 
 GOLD = (255, 209, 102)
@@ -159,6 +160,18 @@ def shade(color, amount):
     f = (lambda c: int(clamp(c + (255 - c) * amount, 0, 255))) if amount > 0 else \
         (lambda c: int(clamp(c * (1 + amount), 0, 255)))
     return (f(r), f(g), f(b))
+
+
+def _seg_near_rect(x1, y1, x2, y2, rx, ry, rw, rh,
+                   steps=24):
+    """Пересекает ли отрезок прямоугольник (сэмплированием, для генерации карты)."""
+    for i in range(steps + 1):
+        t = i / steps
+        x = x1 + (x2 - x1) * t
+        y = y1 + (y2 - y1) * t
+        if rx <= x <= rx + rw and ry <= y <= ry + rh:
+            return True
+    return False
 
 
 def rarity(name):
@@ -311,64 +324,149 @@ class FloatText:
 # World generation
 # --------------------------------------------------------------------------
 class World:
+    """Процедурный остров: сетка регионов 3x3, у каждого свой ландшафт,
+    гарантированные дороги, поляны и свободные от растительности маршруты."""
+
     def __init__(self, seed=None):
         self.seed = seed if seed is not None else random.randrange(1 << 30)
         rnd = random.Random(self.seed)
         self.rnd = rnd
         self.zones, self.lakes, self.buildings, self.props = [], [], [], []
         self.chests, self.loot = [], []
+        self.landmarks = []
+        self.roads = []      # (x1, y1, x2, y2, width) — для отрисовки и для ИИ
+        self.clearing = []   # (x, y, r) открытые поляны: там не растёт лес
 
+        # ---------- 1. регионы 3x3: ровная сетка, никаких наложений
+        cell_w, cell_h = MAP_W / 3, MAP_H / 3
         names = ZONE_NAMES[:]
         rnd.shuffle(names)
-        for i in range(9):
-            for _ in range(200):
-                r = rnd.randint(150, 330)
-                x = rnd.randint(r + 80, MAP_W - r - 80)
-                y = rnd.randint(r + 80, MAP_H - r - 80)
-                if all(dist(x, y, z[0], z[1]) > z[2] + r + 60 for z in self.zones):
-                    self.zones.append((x, y, r, names[i]))
-                    break
-
-        for _ in range(5):
-            self.lakes.append((rnd.randint(400, MAP_W - 400), rnd.randint(400, MAP_H - 400),
-                               rnd.randint(140, 290)))
+        for gy in range(3):
+            for gx in range(3):
+                cx = cell_w * (gx + 0.5) + rnd.uniform(-90, 90)
+                cy = cell_h * (gy + 0.5) + rnd.uniform(-90, 90)
+                r = rnd.randint(230, 330)
+                self.zones.append((cx, cy, r, names[(gy * 3 + gx) % len(names)]))
+                self.clearing.append((cx, cy, r * 1.02))
 
         def in_lake(x, y, pad=0):
             return any(dist(x, y, lx, ly) < lr + pad for lx, ly, lr in self.lakes)
 
-        placed = []
-        for _ in range(15):
-            bw, bh = rnd.randint(150, 260), rnd.randint(130, 230)
-            for _ in range(40):
-                bx = rnd.randint(220, MAP_W - bw - 220)
-                by = rnd.randint(220, MAP_H - bh - 220)
-                if in_lake(bx + bw / 2, by + bh / 2, max(bw, bh) * 0.6):
+        # ---------- 2. дороги: минимальное остовное дерево регионов + пара петель
+        pts = [(z[0], z[1]) for z in self.zones]
+        connected = [0]
+        edges = []
+        while len(connected) < len(pts):
+            best = None
+            for i in connected:
+                for j in range(len(pts)):
+                    if j in connected:
+                        continue
+                    d = dist(*pts[i], *pts[j])
+                    if best is None or d < best[0]:
+                        best = (d, i, j)
+            edges.append((best[1], best[2]))
+            connected.append(best[2])
+        # пара колец, чтобы карта не была «деревом»
+        for _ in range(3):
+            i, j = rnd.sample(range(len(pts)), 2)
+            if (i, j) not in edges and (j, i) not in edges:
+                edges.append((i, j))
+        for i, j in edges:
+            self.roads.append((pts[i][0], pts[i][1], pts[j][0], pts[j][1], ROAD_W))
+
+        def near_road(x, y, pad):
+            for x1, y1, x2, y2, w in self.roads:
+                dx, dy = x2 - x1, y2 - y1
+                L2 = dx * dx + dy * dy
+                t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / L2))
+                if dist(x, y, x1 + dx * t, y1 + dy * t) < w / 2 + pad:
+                    return True
+            return False
+
+        def road_clear(x, y, pad):
+            for x1, y1, x2, y2, w in self.roads:
+                dx, dy = x2 - x1, y2 - y1
+                L2 = dx * dx + dy * dy
+                t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / L2))
+                if dist(x, y, x1 + dx * t, y1 + dy * t) < w / 2 + pad:
+                    return False
+            return True
+
+        # ---------- 2b. озёра: только там, где нет дорог и далеко от центров
+        def zone_dist(x, y):
+            return min(dist(x, y, z[0], z[1]) - z[2] for z in self.zones)
+
+        for _ in range(5):
+            for _try in range(80):
+                x = rnd.uniform(420, MAP_W - 420)
+                y = rnd.uniform(420, MAP_H - 420)
+                r = rnd.uniform(140, 230)
+                if zone_dist(x, y) < r + 120:
                     continue
-                if any(bx < p[0] + p[2] + 26 and bx + bw > p[0] - 26 and
-                       by < p[1] + p[3] + 26 and by + bh > p[1] - 26 for p in placed):
+                if any(dist(x, y, lx, ly) < lr + r + 90 for lx, ly, lr in self.lakes):
                     continue
-                doors = [("top", rnd.uniform(0.25, 0.75)),
-                         (rnd.choice(("bottom", "left", "right")), rnd.uniform(0.3, 0.7))]
-                if rnd.random() < 0.5:
-                    doors.append(("left", rnd.uniform(0.25, 0.75)))
-                self.buildings.append(Building(bx, by, bw, bh, doors))
-                placed.append((bx, by, bw + 60, bh + 60))
-                self.chests.append(Chest(bx + rnd.uniform(30, bw - 30), by + rnd.uniform(30, bh - 30))) \
-                    if rnd.random() < 0.55 else None
+                if not road_clear(x, y, r + 70):
+                    continue
+                self.lakes.append((x, y, r))
                 break
+
+        # ---------- 4. здания: по 1-2 у каждого региона + пара в глуши
+        def try_building(cx, cy, spread, big=False):
+            for _try in range(50):
+                bw = rnd.randint(190, 280) if big else rnd.randint(140, 230)
+                bh = rnd.randint(160, 240) if big else rnd.randint(120, 200)
+                bx = clamp(cx + rnd.uniform(-spread, spread), 220, MAP_W - bw - 220)
+                by = clamp(cy + rnd.uniform(-spread, spread), 220, MAP_H - bh - 220)
+                if in_lake(bx + bw / 2, by + bh / 2, max(bw, bh) * 0.62):
+                    continue
+                # центр региона всегда остаётся открытой площадкой: здание его не перекрывает
+                if any(bx - 80 < z[0] < bx + bw + 80 and by - 80 < z[1] < by + bh + 80
+                       for z in self.zones):
+                    continue
+                if any(bx < o.x + o.w + 90 and bx + bw > o.x - 90 and
+                       by < o.y + o.h + 90 and by + bh > o.y - 90 for o in self.buildings):
+                    continue
+                # дорога не должна проходить сквозь дом
+                if any(_seg_near_rect(x1, y1, x2, y2, bx - 26, by - 26, bw + 52, bh + 52)
+                       for (x1, y1, x2, y2, _w) in self.roads):
+                    continue
+                doors = [("top", rnd.uniform(0.3, 0.7)),
+                         (rnd.choice(("bottom", "left", "right")), rnd.uniform(0.3, 0.7))]
+                if rnd.random() < 0.45:
+                    doors.append((rnd.choice(("left", "right", "bottom")), rnd.uniform(0.3, 0.7)))
+                self.buildings.append(Building(bx, by, bw, bh, doors))
+                if rnd.random() < 0.75:
+                    self.chests.append(Chest(bx + rnd.uniform(40, bw - 40), by + rnd.uniform(40, bh - 40)))
+                return True
+            return False
+
+        for zx, zy, zr, _ in self.zones:
+            for _ in range(rnd.randint(1, 2)):
+                try_building(zx, zy, zr * 0.62, big=rnd.random() < 0.25)
+        for _ in range(4):
+            try_building(rnd.uniform(400, MAP_W - 400), rnd.uniform(400, MAP_H - 400), 260)
 
         def near_building(x, y, pad):
             return any(b.x - pad <= x <= b.x + b.w + pad and b.y - pad <= y <= b.y + b.h + pad
                        for b in self.buildings)
 
-        def add_prop(x, y):
+        def free_spot(x, y, pad=36):
             if x < 90 or y < 90 or x > MAP_W - 90 or y > MAP_H - 90:
+                return False
+            if in_lake(x, y, 26) or near_building(x, y, pad):
+                return False
+            if near_road(x, y, 8):
+                return False
+            if any(dist(x, y, p.x, p.y) < 42 for p in self.props):
+                return False
+            return True
+
+        def add_prop(x, y, kind=None):
+            if not free_spot(x, y):
                 return
-            if in_lake(x, y, 26) or near_building(x, y, 34):
-                return
-            if any(dist(x, y, p.x, p.y) < 34 for p in self.props):
-                return
-            if rnd.random() < 0.16:
+            kind = kind or ("rock" if rnd.random() < 0.18 else "tree")
+            if kind == "rock":
                 r = rnd.uniform(13, 22)
                 self.props.append(Prop(x, y, r, "rock", (141, 148, 155), 150, 150))
             else:
@@ -376,75 +474,114 @@ class World:
                 color = rnd.choice(((47, 125, 74), (38, 107, 62), (58, 143, 87), (34, 96, 74)))
                 self.props.append(Prop(x, y, r, "tree", color, 90, 90, rnd.uniform(0, 6.28)))
 
+        # ---------- 5. лес: плотные рощи по краям регионов, поляны в центре
         for zx, zy, zr, _ in self.zones:
-            for _ in range(rnd.randint(10, 20)):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(0, zr * 0.92)
+            for _ in range(rnd.randint(26, 38)):
+                a = rnd.uniform(0, math.tau)
+                d = rnd.uniform(zr * 0.55, zr * 1.15)   # лес по кольцу, центр открыт
                 add_prop(zx + math.cos(a) * d, zy + math.sin(a) * d)
-        for _ in range(190):
-            add_prop(rnd.randint(120, MAP_W - 120), rnd.randint(120, MAP_H - 120))
+            # несколько деревьев-акцентов внутри
+            for _ in range(rnd.randint(3, 6)):
+                a = rnd.uniform(0, math.tau)
+                d = rnd.uniform(40, zr * 0.5)
+                if rnd.random() < 0.7:
+                    add_prop(zx + math.cos(a) * d, zy + math.sin(a) * d)
 
-        for _ in range(40):
-            x, y = rnd.randint(150, MAP_W - 150), rnd.randint(150, MAP_H - 150)
-            if in_lake(x, y, 20) or near_building(x, y, 12):
-                continue
-            if rnd.random() < 0.5:
-                self.props.append(Prop(x, y, 14, "crate", (169, 119, 63), 70, 70))
-                if rnd.random() < 0.4:
-                    self.chests.append(Chest(x + 26, y))
-            else:
-                self.props.append(Prop(x, y, 11, "barrel", (125, 135, 144), 70, 70))
+        # кустарник вдоль дорог — но не на самой дороге
+        for x1, y1, x2, y2, w in self.roads:
+            steps = int(dist(x1, y1, x2, y2) // 90)
+            for k in range(steps):
+                t = (k + 0.5) / max(1, steps)
+                px, py = lerp(x1, x2, t), lerp(y1, y2, t)
+                if rnd.random() < 0.45:
+                    side = rnd.choice((-1, 1))
+                    a = math.atan2(y2 - y1, x2 - x1) + math.pi / 2 * side
+                    off = w / 2 + rnd.uniform(18, 70)
+                    add_prop(px + math.cos(a) * off, py + math.sin(a) * off)
 
+        # дикий лес в промежутках
+        for _ in range(150):
+            add_prop(rnd.randint(140, MAP_W - 140), rnd.randint(140, MAP_H - 140))
+
+        # ---------- 6. ящики, бочки, сундуки по регионам
+        for zx, zy, zr, _ in self.zones:
+            for _ in range(rnd.randint(2, 4)):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(40, zr * 0.8)
+                x, y = zx + math.cos(a) * d, zy + math.sin(a) * d
+                if in_lake(x, y, 20) or near_building(x, y, 10):
+                    continue
+                if rnd.random() < 0.55:
+                    self.props.append(Prop(x, y, 14, "crate", (169, 119, 63), 70, 70))
+                    if rnd.random() < 0.5:
+                        self.chests.append(Chest(x + 30, y))
+                else:
+                    self.props.append(Prop(x, y, 11, "barrel", (125, 135, 144), 70, 70))
+            for _ in range(rnd.randint(2, 4)):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(20, zr * 0.7)
+                self.chests.append(Chest(zx + math.cos(a) * d, zy + math.sin(a) * d))
+
+        # ---------- 7. лут: у дорог, в регионах и у зданий
         spots = []
         for zx, zy, zr, _ in self.zones:
-            for _ in range(rnd.randint(6, 11)):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(20, zr * 0.85)
+            for _ in range(rnd.randint(8, 13)):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(30, zr * 0.9)
                 x, y = zx + math.cos(a) * d, zy + math.sin(a) * d
                 if not in_lake(x, y, 10):
                     spots.append((x, y))
-            self.chests.append(Chest(zx + rnd.uniform(-30, 30), zy + rnd.uniform(-30, 30)))
-        for _ in range(55):
-            x, y = rnd.randint(180, MAP_W - 180), rnd.randint(180, MAP_H - 180)
-            if not in_lake(x, y, 15):
-                spots.append((x, y))
+        for x1, y1, x2, y2, w in self.roads:
+            steps = int(dist(x1, y1, x2, y2) // 130)
+            for k in range(steps):
+                t = (k + 0.5) / max(1, steps)
+                if rnd.random() < 0.5:
+                    spots.append((lerp(x1, x2, t) + rnd.uniform(-26, 26),
+                                  lerp(y1, y2, t) + rnd.uniform(-26, 26)))
+        for b in self.buildings:
+            for _ in range(rnd.randint(1, 3)):
+                spots.append((b.x + rnd.uniform(30, b.w - 30), b.y + rnd.uniform(30, b.h - 30)))
+
+        def well_inside(x, y, margin=26):
+            """Точка внутри комнаты, отступив от стен здания."""
+            return any(b.x + margin < x < b.x + b.w - margin and b.y + margin < y < b.y + b.h - margin
+                       for b in self.buildings)
 
         for x, y in spots:
-            if rnd.random() > 0.86:
+            if rnd.random() > 0.9 or in_lake(x, y, 12):
                 continue
-            if any(dist(x, y, p.x, p.y) < p.r + 6 and p.kind != "rock" for p in self.props):
+            # в зданиях лут лежит только в комнате, не в стене
+            if near_building(x, y, 6) and not well_inside(x, y):
                 continue
-            if rnd.random() < 0.09:
+            if rnd.random() < 0.1:
                 kind = "shield" if rnd.random() < 0.5 else "medkit"
                 self.loot.append(GroundItem(x, y, kind, None, rnd.uniform(0, 6.28)))
+            elif rnd.random() < 0.14:
+                self.loot.append(GroundItem(x, y, "ammo", None, rnd.uniform(0, 6.28)))
             else:
                 wid = rnd.choice(list(WEAPONS))
                 self.loot.append(GroundItem(x, y, "weapon", Weapon(wid, roll_rarity()), rnd.uniform(0, 6.28)))
 
-        # сундуки-склады с патронами: их видно по жёлтой полосе
-        for _ in range(26):
-            x, y = rnd.randint(200, MAP_W - 200), rnd.randint(200, MAP_H - 200)
-            if in_lake(x, y, 20):
-                continue
-            self.loot.append(GroundItem(x, y, "ammo", None, rnd.uniform(0, 6.28)))
-
-        # достопримечательности: крупные открытые арены с щедрым лутом
-        self.landmarks = []
-        picks = rnd.sample(places_ok, min(len(LANDMARKS), len(places_ok))) if (places_ok := [
-            (zx, zy, zr) for zx, zy, zr, _ in self.zones
-            if not any(dist(zx, zy, lx, ly) < lr + 240 for lx, ly, lr in self.lakes)]) else []
-        for i, (zx, zy, zr) in enumerate(picks):
-            name = LANDMARKS[i % len(LANDMARKS)]
-            self.zones = [(x, y, r, (name if (x, y) == (zx, zy) else nm)) for x, y, r, nm in self.zones]
+        # ---------- 8. достопримечательности: по одной в углах карты
+        corners = [self.zones[i] for i in (0, 2, 6, 8) if i < len(self.zones)]
+        rnd.shuffle(corners)
+        for i, (zx, zy, zr, _name) in enumerate(corners[:len(LANDMARKS)]):
+            name = LANDMARKS[i]
+            self.zones = [(x, y, r, name if (x, y) == (zx, zy) else nm) for x, y, r, nm in self.zones]
             self.landmarks.append((zx, zy, name))
-            for _ in range(7):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(30, zr * 0.55)
+            # открытая арена: убираем лес в центре
+            self.props = [p for p in self.props if dist(p.x, p.y, zx, zy) > zr * 0.75]
+            for _ in range(8):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(40, zr * 0.6)
                 self.chests.append(Chest(zx + math.cos(a) * d, zy + math.sin(a) * d))
-            for _ in range(5):
-                a, d = rnd.uniform(0, math.tau), rnd.uniform(40, zr * 0.7)
+            for _ in range(6):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(60, zr * 0.7)
                 self.loot.append(GroundItem(zx + math.cos(a) * d, zy + math.sin(a) * d, "weapon",
                                             Weapon(rnd.choice(list(WEAPONS)), roll_rarity(True)),
                                             rnd.uniform(0, 6.28)))
 
-        # building walls, precomputed for collisions and cover
+        # ---------- 8b. огромные чистые поляны-«арены» для боёв
+        for zx, zy, zr, _ in self.zones:
+            self.props = [p for p in self.props if dist(p.x, p.y, zx, zy) > 120 or p.kind != "tree"]
+
+        # ---------- 9. стены зданий
         self.walls = []
         t, gap = 14, 54
         for b in self.buildings:
@@ -475,8 +612,18 @@ class World:
                     else:
                         self.walls.append((b.x + b.w - t, s0, t, s1 - s0))
 
-        # static spatial index: walls and props bucketed by the build grid so that
-        # line-of-sight / collision queries stay cheap with 30 actors
+        # ---------- 9b. финальная зачистка: ничего не застряло в стенах
+        def inside_wall(x, y, pad=2):
+            for (wx, wy, ww, wh) in self.walls:
+                if wx - pad < x < wx + ww + pad and wy - pad < y < wy + wh + pad:
+                    return True
+            return False
+
+        self.loot = [i for i in self.loot if not inside_wall(i.x, i.y, 6) or not self.loot]
+        self.chests = [c for c in self.chests if not inside_wall(c.x, c.y, 6)]
+        self.props = [p for p in self.props if not inside_wall(p.x, p.y, 2)]
+
+        # ---------- 10. индекс для коллизий и видимости
         self.wall_grid = {}
         for rect in self.walls:
             wx, wy, ww, wh = rect
@@ -486,6 +633,42 @@ class World:
         self.prop_grid = {}
         for pr in self.props:
             self.prop_grid.setdefault((int(pr.x // CELL), int(pr.y // CELL)), []).append(pr)
+
+        # ---------- 10a. центры локаций — открытые площадки: убираем камни и мелочь
+        for zx, zy, zr, _n in self.zones:
+            self.props = [p for p in self.props if dist(p.x, p.y, zx, zy) > 70]
+        self.prop_grid = {}
+        for pr in self.props:
+            self.prop_grid.setdefault((int(pr.x // CELL), int(pr.y // CELL)), []).append(pr)
+
+        # ---------- 10b. лут никогда не лежит в стене/дереве: сдвигаем в свободное место
+        def relocate(obj, tries=30):
+            if not self.blocked(obj.x, obj.y, 6):
+                return
+            for k in range(tries):
+                a = rnd.uniform(0, math.tau)
+                d = 26 + k * 14
+                nx = clamp(obj.x + math.cos(a) * d, 120, MAP_W - 120)
+                ny = clamp(obj.y + math.sin(a) * d, 120, MAP_H - 120)
+                if not self.blocked(nx, ny, 6):
+                    obj.x, obj.y = nx, ny
+                    return
+
+        for item in self.loot:
+            relocate(item)
+        for chest in self.chests:
+            relocate(chest)
+
+    # ---------------------------------------------------------------- запросы
+    def near_road(self, x, y, pad=0.0):
+        """Лежит ли точка в полосе дороги (с запасом pad)."""
+        for x1, y1, x2, y2, w in self.roads:
+            dx, dy = x2 - x1, y2 - y1
+            L2 = dx * dx + dy * dy
+            t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / L2))
+            if dist(x, y, x1 + dx * t, y1 + dy * t) < w / 2 + pad:
+                return True
+        return False
 
     def _cells(self, x, y, radius):
         cx0 = int((x - radius) // CELL)
@@ -511,6 +694,19 @@ class World:
             if bucket:
                 out.extend(bucket)
         return out
+
+    def blocked(self, x, y, radius=0):
+        """Точка внутри препятствия или стены? Нужно для навигации ботов."""
+        if x < 60 or y < 60 or x > MAP_W - 60 or y > MAP_H - 60:
+            return True
+        for pr in self.props_near(x, y, radius + 40):
+            if pr.hp > 0 and dist(x, y, pr.x, pr.y) < pr.r * (0.55 if pr.kind == "tree" else 0.9) + radius:
+                return True
+        for rect in self.static_walls_near(x, y, radius + 20):
+            wx, wy, ww, wh = rect
+            if wx - radius < x < wx + ww + radius and wy - radius < y < wy + wh + radius:
+                return True
+        return False
 
 
 # --------------------------------------------------------------------------
@@ -576,6 +772,12 @@ class Actor:
         self.loot_cd = 0.0
         self.loot_target = None
         self.last_pos = (x, y)
+        self.path = []          # список точек маршрута (навигация по сетке)
+        self.path_i = 0
+        self.path_goal = None
+        self.path_t = 0.0
+        self.unstick_t = 0.0
+        self.unstick_ang = 0.0
         # расширенная боевка и прогрессия
         self.ammo = 0            # запас патронов (без перезарядки: только из лута)
         self.level = 1
@@ -644,6 +846,7 @@ class Game:
         self.shake = 0.0
         self.hit_marker = 0.0
         self.flash = 0.0
+        self.hurt_flash = 0.0
         self.storm = dict(x=MAP_W / 2, y=MAP_H / 2, r=2250.0, tx=MAP_W / 2, ty=MAP_H / 2,
                           tr=2250.0, sx=MAP_W / 2, sy=MAP_H / 2, sr=2250.0, phase=0,
                           state="wait", timer=STORM_PHASES[0]["wait"], duration=STORM_PHASES[0]["wait"],
@@ -736,9 +939,18 @@ class Game:
             self.player_mats = 900
         w = self.world
         zones = list(w.zones)
+
+        def free_spawn(cx, cy, spread, radius=22):
+            for _ in range(60):
+                a, d = random.uniform(0, math.tau), random.uniform(0, spread)
+                x, y = clamp(cx + math.cos(a) * d, 120, MAP_W - 120), clamp(cy + math.sin(a) * d, 120, MAP_H - 120)
+                if not w.blocked(x, y, radius):
+                    return x, y
+            return clamp(cx, 150, MAP_W - 150), clamp(cy, 150, MAP_H - 150)
+
         pz = random.choice(zones)
-        self.player = Actor(0, pz[0] + random.uniform(-40, 40), pz[1] + random.uniform(-40, 40),
-                            False, "Ты", SKINS[0])
+        px, py = free_spawn(pz[0], pz[1], pz[2] * 0.5)
+        self.player = Actor(0, px, py, False, "Ты", SKINS[0])
         self.player.weapon = Weapon("pistol", "common")
         self.player.ammo = 60 if self.difficulty != "easy" else 90
         if self.mode == "build":
@@ -752,9 +964,7 @@ class Game:
         self.players = [self.player]
         for i in range(1, count):
             z = random.choice(zones)
-            spread = z[2] * (2.6 if random.random() < 0.45 else 1.15)
-            x = clamp(z[0] + random.uniform(-spread, spread), 120, MAP_W - 120)
-            y = clamp(z[1] + random.uniform(-spread, spread), 120, MAP_H - 120)
+            x, y = free_spawn(z[0], z[1], z[2] * 1.25)
             bot = Actor(i, x, y, True, SKIN_NAMES[i % len(SKIN_NAMES)], SKINS[i % len(SKINS)])
             bot.weapon = Weapon(random.choice(("pistol", "smg", "rifle", "shotgun", "rifle", "deagle")),
                                 random.choice(("common", "uncommon", "rare")))
@@ -886,6 +1096,8 @@ class Game:
             target.hp -= dmg
         if kind in ("bullet", "storm", "melee"):
             target.hurt_t = 0.35
+            if target is self.player:
+                self.hurt_flash = min(1.0, getattr(self, "hurt_flash", 0.0) + min(0.6, amount / 70))
         if kind != "storm":
             self.damage_numbers.append(dict(x=target.x + random.uniform(-8, 8), y=target.y - 26,
                                             amount=amount, crit=amount >= 40, t=self.time))
@@ -1192,6 +1404,7 @@ class Game:
             return
         self.time += dt
         self.flash = max(0.0, self.flash - dt * 3)
+        self.hurt_flash = max(0.0, getattr(self, "hurt_flash", 0.0) - dt * 2.2)
         self.hit_marker = max(0.0, self.hit_marker - dt)
         self.shake = max(0.0, self.shake - dt * 26)
         self.level_up_t = max(0.0, self.level_up_t - dt)
@@ -1743,7 +1956,9 @@ class Game:
                 move_ang = math.atan2(math.sin(ang) * toward + math.sin(ang + math.pi / 2) * strafe,
                                       math.cos(ang) * toward + math.cos(ang + math.pi / 2) * strafe)
                 if toward:
-                    move_ang = self.steer(move_ang, b, 70)
+                    look = (e.x, e.y)
+                    move_ang = self.navigate(b, look[0] + math.cos(move_ang) * 120,
+                                             look[1] + math.sin(move_ang) * 120, dt)
                 mx, my = math.cos(move_ang), math.sin(move_ang)
                 b.aim_error = damp(b.aim_error, random.uniform(-0.09, 0.09) * (1.4 - b.accuracy), 5, dt)
                 tgt = self._predict(b)
@@ -1791,19 +2006,21 @@ class Game:
                                 break
                 t = b.loot_target or b.target
                 d = dist(b.x, b.y, t.x if hasattr(t, "x") else t[0], t.y if hasattr(t, "y") else t[1])
-                if d < 60 and b.loot_target:
-                    b.loot_target = None
-                elif d < 60:
-                    b.timer -= dt
-                    if b.timer <= 0:
-                        b.timer = random.uniform(2, 6)
-                        off = s["r"] * 0.6
-                        b.target = (clamp(s["x"] + random.uniform(-off, off), 120, MAP_W - 120),
-                                    clamp(s["y"] + random.uniform(-off, off), 120, MAP_H - 120))
+                if d < 60:
+                    # дошли: сразу берём новую точку, не стоим на месте
+                    if b.loot_target:
+                        b.loot_target = None
+                    b.timer = 0.0
+                    b.path = []
+                    b.target = self.pick_roam_target(b)
+                    tx, ty = b.target
+                    ang = self.navigate(b, tx, ty, dt, force=True)
+                    mx, my = math.cos(ang), math.sin(ang)
+                    b.angle = angle_lerp(b.angle, ang, 5 * dt)
                 else:
                     tx, ty = (t.x, t.y) if hasattr(t, "x") else t
                     raw = math.atan2(ty - b.y, tx - b.x)
-                    ang = self.steer(raw, b, 80)
+                    ang = self.navigate(b, tx, ty, dt)
                     mx, my = math.cos(ang), math.sin(ang)
                     b.angle = angle_lerp(b.angle, raw, 5 * dt)
                 speed = 305 if b.mode == "storm" else 285 if b.mode == "hunt" else 190
@@ -1821,6 +2038,9 @@ class Game:
                 if d < 44 and d > 0.01:
                     mx += (b.x - other.x) / d * 0.7
                     my += (b.y - other.y) / d * 0.7
+            if getattr(b, "unstick_t", 0) > 0:
+                b.unstick_t -= dt
+                mx, my = math.cos(b.unstick_ang), math.sin(b.unstick_ang)
             ml = math.hypot(mx, my)
             if ml > 1:
                 mx, my = mx / ml, my / ml
@@ -1829,14 +2049,161 @@ class Game:
             b.moving = ml > 0.1
             self.move_actor(b, dt, self.world.walls)
             b.stuck_timer = getattr(b, "stuck_timer", 0.0) + dt
-            if b.stuck_timer > 1.2:
+            if b.stuck_timer > 0.9:
                 moved = dist(b.x, b.y, b.last_pos[0], b.last_pos[1])
-                if ml > 0.2 and moved < 12 and b.mode != "fight":
-                    b.target = (clamp(s["x"] + random.uniform(-1, 1) * s["r"] * 0.5, 120, MAP_W - 120),
-                                clamp(s["y"] + random.uniform(-1, 1) * s["r"] * 0.5, 120, MAP_H - 120))
-                    b.timer = random.uniform(1, 3)
+                if ml > 0.15 and moved < 16:
+                    # разворот на 90-140 градусов и сброс маршрута: выходим из угла
+                    b.path = []
+                    b.path_t = 0.0
+                    side = 1 if b.id % 2 == 0 else -1
+                    escape = (b.angle + side * random.uniform(1.2, 2.3))
+                    b.unstick_t = 0.55
+                    b.unstick_ang = escape
+                    # если и это не помогло (зажали в геометрии) — мягкий сдвиг в свободную клетку
+                    if getattr(b, "hard_stuck", 0) > 2:
+                        sx, sy = b.x + math.cos(escape) * CELL * 1.2, b.y + math.sin(escape) * CELL * 1.2
+                        if not self.world.blocked(sx, sy, b.r + 2):
+                            b.x, b.y = sx, sy
+                        b.hard_stuck = 0
+                    b.hard_stuck = getattr(b, "hard_stuck", 0) + 1
+                else:
+                    b.hard_stuck = 0
+                    if b.mode not in ("fight", "hunt"):
+                        b.target = (clamp(s["x"] + random.uniform(-1, 1) * s["r"] * 0.5, 120, MAP_W - 120),
+                                    clamp(s["y"] + random.uniform(-1, 1) * s["r"] * 0.5, 120, MAP_H - 120))
+                        b.timer = random.uniform(1, 3)
                 b.last_pos = (b.x, b.y)
                 b.stuck_timer = 0.0
+
+    # ---------------------------------------------------------------- навигация
+    def walkable(self, cx, cy):
+        """Клетка проходима для бойца с учётом стен зданий и деревьев."""
+        if cx < 1 or cy < 1 or cx >= int(MAP_W // CELL) - 1 or cy >= int(MAP_H // CELL) - 1:
+            return False
+        if self.piece_at(cx, cy, "wall"):
+            return False
+        for rect in self.world.static_walls_near(cx * CELL + CELL / 2, cy * CELL + CELL / 2, CELL):
+            wx, wy, ww, wh = rect
+            if wx - 12 < cx * CELL + CELL / 2 < wx + ww + 12 and \
+                    wy - 12 < cy * CELL + CELL / 2 < wy + wh + 12:
+                return False
+        for pr in self.world.props_near(cx * CELL + CELL / 2, cy * CELL + CELL / 2, CELL):
+            if pr.hp <= 0:
+                continue
+            pad = pr.r * (0.6 if pr.kind == "tree" else 0.95) + 6
+            if dist(cx * CELL + CELL / 2, cy * CELL + CELL / 2, pr.x, pr.y) < pad:
+                return False
+        return True
+
+    def find_path(self, ax, ay, tx, ty, max_nodes=2600):
+        """A* по сетке строительства: боты идут в обход стен и рощ, а не в лоб."""
+        start = self.cell_of(ax, ay)
+        goal = self.cell_of(tx, ty)
+        if start == goal:
+            return []
+        if not self.walkable(*goal):
+            # цель непроходима — берём ближайшую проходимую клетку рядом
+            found = None
+            for rad in (1, 2, 3, 4):
+                for dy in range(-rad, rad + 1):
+                    for dx in range(-rad, rad + 1):
+                        c = (goal[0] + dx, goal[1] + dy)
+                        if self.walkable(*c):
+                            found = c
+                            break
+                    if found:
+                        break
+                if found:
+                    break
+            if not found:
+                return []
+            goal = found
+        import heapq
+        open_heap = [(0, start)]
+        came = {start: None}
+        cost = {start: 0}
+        visited = 0
+        while open_heap and visited < max_nodes:
+            _, cur = heapq.heappop(open_heap)
+            visited += 1
+            if cur == goal:
+                break
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                nb = (cur[0] + dx, cur[1] + dy)
+                if nb in cost or not self.walkable(*nb):
+                    continue
+                step = 1.41 if dx and dy else 1.0
+                nc = cost[cur] + step
+                h = abs(nb[0] - goal[0]) + abs(nb[1] - goal[1])
+                cost[nb] = nc
+                came[nb] = cur
+                heapq.heappush(open_heap, (nc + h * 1.05, nb))
+        if goal not in came:
+            return []
+        path = []
+        node = goal
+        while node is not None:
+            path.append((node[0] * CELL + CELL / 2, node[1] * CELL + CELL / 2))
+            node = came[node]
+        path.reverse()
+        # прореживаем: оставляем точки, где меняется направление
+        out = []
+        for i, pt in enumerate(path):
+            if i == 0 or i == len(path) - 1:
+                out.append(pt)
+                continue
+            px, py = path[i - 1]
+            nx, ny = path[i + 1]
+            if abs((nx - px)) + abs((ny - py)) > CELL * 1.5:
+                out.append(pt)
+        return out
+
+    def pick_roam_target(self, b, radius=760):
+        """Точка патруля в свободном месте — не в стене, не в озере, не за краем карты."""
+        for _ in range(24):
+            a = random.uniform(0, math.tau)
+            d = random.uniform(180, radius)
+            x = clamp(b.x + math.cos(a) * d, 140, MAP_W - 140)
+            y = clamp(b.y + math.sin(a) * d, 140, MAP_H - 140)
+            if not self.world.blocked(x, y, b.r + 6):
+                return (x, y)
+        s = self.storm
+        return (clamp(s["x"], 140, MAP_W - 140), clamp(s["y"], 140, MAP_H - 140))
+
+    def clear_line(self, ax, ay, bx, by, radius=15, step=26):
+        """Свободна ли прямая между точками (проверяем всю линию, а не одну точку)."""
+        d = dist(ax, ay, bx, by)
+        if d < 1:
+            return True
+        n = max(1, int(d // step))
+        for i in range(1, n + 1):
+            t = i / n
+            if self.world.blocked(ax + (bx - ax) * t, ay + (by - ay) * t, radius):
+                return False
+        return True
+
+    def navigate(self, a, tx, ty, dt, force=False):
+        """Возвращает угол движения к цели с обходом препятствий."""
+        a.path_t -= dt
+        need = force or not a.path or a.path_t <= 0 or \
+            (a.path_goal and dist(tx, ty, a.path_goal[0], a.path_goal[1]) > 140)
+        straight = self.clear_line(a.x, a.y, tx, ty) if dist(a.x, a.y, tx, ty) < 520 \
+            else self.clear_line(a.x, a.y, a.x + (tx - a.x) * 0.4, a.y + (ty - a.y) * 0.4)
+        if need and (force or not straight or not a.path):
+            a.path = self.find_path(a.x, a.y, tx, ty)
+            a.path_i = 0
+            a.path_goal = (tx, ty)
+            a.path_t = 0.9 + (a.id % 5) * 0.08
+        # цель близко — идём напрямую
+        if straight and dist(a.x, a.y, tx, ty) < 520:
+            return math.atan2(ty - a.y, tx - a.x)
+        # идём по точкам маршрута
+        while a.path_i < len(a.path) and dist(a.x, a.y, *a.path[a.path_i]) < CELL * 0.9:
+            a.path_i += 1
+        if a.path_i < len(a.path):
+            px, py = a.path[a.path_i]
+            return math.atan2(py - a.y, px - a.x)
+        return math.atan2(ty - a.y, tx - a.x)
 
     def free_ahead(self, a, angle, length):
         dx, dy = math.cos(angle), math.sin(angle)
@@ -2245,68 +2612,164 @@ class View:
         self._vignette = None
         self._storm_overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._lights = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._haze = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._haze.fill((120, 168, 210, 12))
+        self._warm = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        for i in range(10):
+            a = 8 - i
+            if a > 0:
+                pygame.draw.circle(self._warm, (255, 226, 168, a),
+                                   (int(WIDTH * 0.82), int(HEIGHT * 0.12)), 420 - i * 36)
+        self._dust = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._hurt = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self.flash_sprites = []
         self.flash_bolts = []
         self.widgets = []
 
+    def _road_path(self, world, a, b):
+        """Плавная кривая дороги между двумя точками (квадратичная с изгибом)."""
+        mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dx, dy) or 1
+        bend = math.sin(a[0] * 0.013 + b[1] * 0.011) * ln * 0.16
+        cx, cy = mx - dy / ln * bend, my + dx / ln * bend
+        pts = []
+        steps = max(12, int(ln / 26))
+        for i in range(steps + 1):
+            t = i / steps
+            u = 1 - t
+            pts.append((u * u * a[0] + 2 * u * t * cx + t * t * b[0],
+                        u * u * a[1] + 2 * u * t * cy + t * t * b[1]))
+        return pts
+
     def _render_ground(self):
-        """Pre-render the map background once (grass, lakes, roads, buildings)."""
+        """Предрендер карты: биом, детали травы, дороги, поляны, озёра, здания, лендмарки."""
         world = self.world_for
         surf = pygame.Surface((MAP_W, MAP_H))
-        surf.fill((96, 166, 88))
+        surf.fill((86, 152, 82))
         rnd = random.Random(world.seed)
-        # крупные пятна биома
-        for _ in range(140):
+        # --- крупные пятна биома: смешиваем несколько тонов зелёного
+        for _ in range(240):
             cx, cy = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
-            r = rnd.randint(120, 420)
-            tone = rnd.choice(((88, 158, 80), (110, 180, 98), (82, 146, 84), (120, 178, 92)))
+            r = rnd.randint(140, 520)
+            tone = rnd.choice(((80, 148, 78), (104, 174, 96), (72, 136, 80), (116, 174, 92), (94, 160, 76)))
             blob = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
-            pygame.draw.circle(blob, (*tone, 70), (r, r), r)
+            pygame.draw.circle(blob, (*tone, 52), (r, r), r)
             surf.blit(blob, (cx - r, cy - r))
-        # сетка травы
-        for gx in range(0, MAP_W, 34):
-            for gy in range(0, MAP_H, 34):
-                if rnd.random() < 0.55:
-                    x = gx + rnd.randint(-8, 8)
-                    y = gy + rnd.randint(-8, 8)
-                    c = (rnd.choice(((70, 132, 70), (150, 202, 120), (86, 150, 84))))
-                    pygame.draw.line(surf, c, (x, y), (x + rnd.randint(-2, 2), y - rnd.randint(3, 7)))
-        # редкие цветы и камешки
-        for _ in range(520):
+        # --- рельеф: крупные мягкие тени и световые пятна (объём земли)
+        for _ in range(120):
+            cx, cy = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
+            rw, rh = rnd.randint(220, 640), rnd.randint(160, 420)
+            rel = pygame.Surface((rw * 2, rh * 2), pygame.SRCALPHA)
+            tone = (28, 62, 34, 26) if rnd.random() < 0.55 else (206, 232, 160, 24)
+            for k in range(6):
+                pygame.draw.ellipse(rel, tone, (k * 8, k * 6, rw * 2 - k * 16, rh * 2 - k * 12))
+            surf.blit(rel, (cx - rw, cy - rh))
+        # --- мелкая трава: короткие штрихи + тёмные прожилки
+        for _ in range(24000):
             x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
-            if rnd.random() < 0.55:
-                col = rnd.choice(((232, 226, 170), (236, 186, 200), (200, 212, 240)))
+            c = rnd.choice(((64, 124, 66), (142, 196, 112), (78, 142, 72), (160, 206, 126), (54, 112, 60)))
+            pygame.draw.line(surf, c, (x, y), (x + rnd.randint(-2, 2), y - rnd.randint(3, 8)))
+        for _ in range(2600):
+            x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
+            r = rnd.randint(3, 9)
+            patch = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+            pygame.draw.circle(patch, (52, 104, 56, 40), (r, r), r)
+            surf.blit(patch, (x - r, y - r))
+        # --- пучки высокой травы (тёмные/светлые гнёзда, читаемее, чем точки)
+        for _ in range(3400):
+            cx0, cy0 = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
+            dark = rnd.random() < 0.55
+            base = (52, 106, 56) if dark else (138, 194, 108)
+            for k in range(rnd.randint(4, 9)):   # пучок, а не одиночная травинка
+                bx = cx0 + rnd.randint(-22, 22)
+                by = cy0 + rnd.randint(-16, 16)
+                pygame.draw.line(surf, base, (bx, by), (bx + rnd.randint(-2, 2), by - rnd.randint(4, 9)), 1)
+        # --- земляные проплешины
+        for _ in range(420):
+            x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
+            r = rnd.randint(10, 34)
+            patch = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+            pygame.draw.ellipse(patch, (150, 128, 92, rnd.randint(26, 50)), (0, 0, r * 2, r * 2))
+            surf.blit(patch, (x - r, y - r))
+        # --- редкие цветы и камешки
+        for _ in range(760):
+            x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
+            k = rnd.random()
+            if k < 0.55:
+                col = rnd.choice(((238, 226, 168), (240, 190, 202), (200, 210, 238), (246, 220, 146)))
                 pygame.draw.circle(surf, col, (x, y), 2)
+                pygame.draw.circle(surf, (252, 250, 236), (x, y), 1)
+            elif k < 0.85:
+                pygame.draw.circle(surf, (150, 152, 140), (x, y), rnd.randint(2, 4))
+                pygame.draw.circle(surf, (176, 178, 164), (x - 1, y - 1), rnd.randint(1, 2))
             else:
-                pygame.draw.circle(surf, (146, 150, 138), (x, y), rnd.randint(2, 4))
+                pygame.draw.circle(surf, (118, 126, 114), (x, y), rnd.randint(4, 10), 1)
+        # --- светлые поляны у точек интереса
         for zx, zy, zr, _ in world.zones:
             glow = pygame.Surface((zr * 2, zr * 2), pygame.SRCALPHA)
-            for k in range(3):
-                pygame.draw.circle(glow, (150, 210, 140, 14), (zr, zr), int(zr * (1 - k * 0.22)))
+            for k in range(5):
+                pygame.draw.circle(glow, (168, 214, 138, 22), (zr, zr), int(zr * (1 - k * 0.18)))
             surf.blit(glow, (zx - zr, zy - zr))
+        # --- озёра: песчаный берег, градиент воды, блики
         for lx, ly, lr in world.lakes:
-            pygame.draw.circle(surf, (203, 189, 147), (lx, ly), lr + 6)
-            pygame.draw.circle(surf, (58, 144, 189), (lx, ly), lr)
-            pygame.draw.circle(surf, (99, 179, 214), (lx, ly), lr, 4)
-        # тропинки-дороги: связываем локации в маршрутную сеть
-        road = pygame.Surface((MAP_W, MAP_H), pygame.SRCALPHA)
-        pts = [(z[0], z[1]) for z in world.zones]
-        for i in range(len(pts)):
-            for j in range(i + 1, len(pts)):
-                if dist(*pts[i], *pts[j]) < 900:
-                    pygame.draw.line(road, (214, 200, 164, 130), pts[i], pts[j], 22)
-        surf.blit(road, (0, 0))
+            pygame.draw.circle(surf, (214, 199, 156), (lx, ly), lr + int(lr * 0.16) + 6)
+            pygame.draw.circle(surf, (196, 178, 134), (lx, ly), lr + int(lr * 0.16), 5)
+            pygame.draw.circle(surf, (44, 122, 168), (lx, ly), lr)
+            pygame.draw.circle(surf, (58, 146, 196), (lx, ly), int(lr * 0.82))
+            pygame.draw.circle(surf, (86, 176, 214), (lx, ly), int(lr * 0.55))
+            for _ in range(14):
+                a = rnd.uniform(0, math.tau)
+                d = rnd.uniform(0.15, 0.88) * lr
+                ln = rnd.randint(10, int(lr * 0.4))
+                wx, wy = lx + math.cos(a) * d, ly + math.sin(a) * d
+                pygame.draw.line(surf, (168, 224, 244), (wx, wy), (wx + ln, wy + rnd.randint(-2, 2)), 2)
+        # --- дороги: широкая подложка + утоптанная середина + камешки по краям
+        roads = getattr(world, "roads", [])
+        if roads:
+            for (x1, y1, x2, y2, _w) in roads:
+                pts = self._road_path(world, (x1, y1), (x2, y2))
+                if len(pts) < 2:
+                    continue
+                pygame.draw.lines(surf, (128, 132, 104), False, pts, ROAD_W + 12)
+                pygame.draw.lines(surf, (176, 158, 120), False, pts, ROAD_W)
+                pygame.draw.lines(surf, (194, 176, 137), False, pts, int(ROAD_W * 0.62))
+                pygame.draw.lines(surf, (208, 192, 154), False, pts, 3)
+                for i in range(0, len(pts), 3):
+                    x, y = pts[i]
+                    for _ in range(2):
+                        ox, oy = rnd.uniform(-ROAD_W / 2, ROAD_W / 2), rnd.uniform(-ROAD_W / 2, ROAD_W / 2)
+                        if rnd.random() < 0.5:
+                            pygame.draw.circle(surf, (162, 150, 122), (int(x + ox), int(y + oy)), rnd.randint(1, 3))
+                        else:
+                            pygame.draw.line(surf, (150, 158, 118), (x + ox, y + oy),
+                                             (x + ox + rnd.randint(-2, 2), y + oy - rnd.randint(2, 5)))
+            # перекрёстки — утоптанные круги в центрах зон
+            for zx, zy, zr, _ in world.zones:
+                pygame.draw.circle(surf, (172, 154, 118), (zx, zy), int(ROAD_W * 1.25))
+                pygame.draw.circle(surf, (192, 174, 136), (zx, zy), int(ROAD_W * 0.8))
+        # --- площадки зданий: бетон с трещинами
         for b in world.buildings:
-            pygame.draw.rect(surf, (215, 201, 177), (b.x, b.y, b.w, b.h))
-            pygame.draw.rect(surf, (160, 140, 108), (b.x, b.y, b.w, b.h), 3)
-            # черепица/доски внутри здания
-            for tx in range(b.x + 8, b.x + b.w - 8, 26):
-                pygame.draw.line(surf, (196, 182, 158), (tx, b.y + 6), (tx, b.y + b.h - 6), 1)
+            pygame.draw.rect(surf, (96, 100, 92), (b.x - 10, b.y - 10, b.w + 20, b.h + 20), border_radius=6)
+            pygame.draw.rect(surf, (146, 142, 128), (b.x - 4, b.y - 4, b.w + 8, b.h + 8), border_radius=4)
+            pygame.draw.rect(surf, (168, 162, 144), (b.x, b.y, b.w, b.h))
+            for tx in range(int(b.x) + 6, int(b.x + b.w) - 6, 24):
+                pygame.draw.line(surf, (154, 148, 132), (tx, b.y + 4), (tx, b.y + b.h - 4), 1)
+            for ty in range(int(b.y) + 6, int(b.y + b.h) - 6, 24):
+                pygame.draw.line(surf, (154, 148, 132), (b.x + 4, ty), (b.x + b.w - 4, ty), 1)
+            for _ in range(10):
+                x0 = rnd.randint(int(b.x), int(b.x + b.w) - 1)
+                y0 = rnd.randint(int(b.y), int(b.y + b.h) - 1)
+                pygame.draw.line(surf, (128, 122, 108), (x0, y0),
+                                 (x0 + rnd.randint(-16, 16), y0 + rnd.randint(-16, 16)), 1)
         for lx, ly, name in getattr(world, "landmarks", []):
-            ring = pygame.Surface((360, 360), pygame.SRCALPHA)
-            pygame.draw.circle(ring, (222, 204, 164, 60), (180, 180), 150, 4)
-            pygame.draw.circle(ring, (222, 204, 164, 44), (180, 180), 112, 3)
-            surf.blit(ring, (lx - 180, ly - 180))
+            ring = pygame.Surface((400, 400), pygame.SRCALPHA)
+            for k, rad in enumerate((168, 132, 92)):
+                pygame.draw.circle(ring, (232, 214, 172, 52 - k * 8), (200, 200), rad, 5)
+                pygame.draw.circle(ring, (250, 240, 210, 30), (200, 200), rad - 6, 2)
+            surf.blit(ring, (lx - 200, ly - 200))
+            pygame.draw.circle(surf, (206, 188, 148), (lx, ly), 44)
+            pygame.draw.circle(surf, (226, 208, 168), (lx, ly), 30)
         return surf
 
     @property
@@ -2343,8 +2806,28 @@ class View:
         self.draw_particles(game, cam)
         self.draw_texts(game, cam)
         self.draw_lighting(game, cam)
+        self.draw_post(game)
         self.draw_hud(game, mouse_screen)
         self.draw_widgets(game, cam)
+
+    def draw_post(self, game):
+        """Пост-обработка: воздушная дымка, тёплый блик, виньетка и вспышка урона."""
+        # лёгкая дымка и тёплый блик (готовые слои, без пересоздания каждый кадр)
+        self.screen.blit(self._haze, (0, 0))
+        self.screen.blit(self._warm, (0, 0))
+        # пылинки в воздухе
+        t = game.time
+        dust = self._dust
+        dust.fill((0, 0, 0, 0))
+        for i in range(34):
+            dx = (math.sin(t * 0.3 + i * 1.7) * 0.5 + 0.5) * WIDTH
+            dy = (math.cos(t * 0.22 + i * 2.3) * 0.5 + 0.5) * HEIGHT
+            a = 26 + int(20 * math.sin(t * 1.6 + i))
+            pygame.draw.circle(dust, (255, 250, 226, max(0, a)), (int(dx), int(dy)), 2)
+        self.screen.blit(dust, (0, 0))
+        if game.hurt_flash > 0:
+            self._hurt.fill((190, 30, 30, int(min(0.55, game.hurt_flash) * 150)))
+            self.screen.blit(self._hurt, (0, 0))
 
     def draw_storm(self, game, cam):
         s = game.storm
@@ -2552,7 +3035,10 @@ class View:
             self.screen.blit(surf, (sx, sy))
 
     def draw_props(self, game, cam, max_y=None):
-        for p in game.world.props:
+        # только видимые объекты (по пространственной сетке), сортировка по Y
+        vis = [o for o in game.world.props_near(cam.x, cam.y, 900) if o.hp > 0]
+        vis.sort(key=lambda o: o.y)
+        for p in vis:
             if p.hp <= 0:
                 continue
             if max_y is not None and p.y <= max_y:
@@ -2561,31 +3047,96 @@ class View:
             if not (-60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60):
                 continue
             if p.kind == "tree":
-                sway = math.sin(game.time * 1.4 + p.sway) * 2.6
-                self.draw_shadow(sx + 4, sy + p.r * 0.9, int(p.r * 1.1), int(p.r * 0.42), 66)
-                pygame.draw.rect(self.screen, (96, 66, 38), (sx - 4, sy + p.r * 0.2, 8, p.r * 0.75))
-                pygame.draw.rect(self.screen, (124, 88, 52), (sx - 4, sy + p.r * 0.2, 3, p.r * 0.75))
-                for k, (dx, dy, rr, amt) in enumerate(((0.12, 0.1, 1.0, -0.28), (-0.06, -0.02, 0.94, 0.0),
-                                                       (-0.3, -0.34, 0.55, 0.26))):
-                    pygame.draw.circle(self.screen, shade(p.color, amt),
-                                       (int(sx + dx * p.r + sway * (0.4 + k * 0.3)),
-                                        int(sy + dy * p.r - p.r * 0.25)), int(p.r * rr))
-                if p.hp < p.max_hp:
-                    pygame.draw.rect(self.screen, (30, 40, 28), (sx - p.r * 0.5, sy - p.r * 1.3, p.r, 4))
-                    pygame.draw.rect(self.screen, (150, 220, 130),
-                                     (sx - p.r * 0.5, sy - p.r * 1.3, p.r * (p.hp / p.max_hp), 4))
+                self.draw_tree(game, p, sx, sy)
             elif p.kind == "rock":
-                pts = [(sx - p.r, sy + p.r * 0.4), (sx - p.r * 0.6, sy - p.r * 0.7),
-                       (sx + p.r * 0.2, sy - p.r), (sx + p.r, sy - p.r * 0.1),
-                       (sx + p.r * 0.7, sy + p.r * 0.8), (sx - p.r * 0.4, sy + p.r * 0.9)]
-                pygame.draw.polygon(self.screen, shade(p.color, -0.15), pts)
+                self.draw_rock(p, sx, sy)
             elif p.kind == "crate":
-                pygame.draw.rect(self.screen, p.color, (sx - p.r, sy - p.r, p.r * 2, p.r * 2))
-                pygame.draw.rect(self.screen, (109, 75, 36), (sx - p.r, sy - p.r, p.r * 2, p.r * 2), 3)
-                pygame.draw.line(self.screen, (109, 75, 36), (sx - p.r, sy - p.r), (sx + p.r, sy + p.r), 2)
+                self.draw_crate(p, sx, sy)
             else:
-                pygame.draw.circle(self.screen, p.color, (int(sx), int(sy)), int(p.r))
-                pygame.draw.circle(self.screen, (40, 46, 54), (int(sx), int(sy)), int(p.r * 0.55), 2)
+                self.draw_bush(p, sx, sy)
+            if p.hp < p.max_hp:
+                pygame.draw.rect(self.screen, (30, 40, 28), (sx - p.r * 0.5, sy - p.r * 1.5, p.r, 4))
+                pygame.draw.rect(self.screen, (150, 220, 130),
+                                 (sx - p.r * 0.5, sy - p.r * 1.5, p.r * (p.hp / p.max_hp), 4))
+
+    # ------------------------------------------------------------- детали
+    def draw_tree(self, game, p, sx, sy):
+        """Дерево: ствол с корнями, несколько слоёв кроны и блики."""
+        r = p.r
+        sway = math.sin(game.time * 1.1 + p.sway) * (1.6 + r * 0.05)
+        top = sy - r * 0.35
+        self.draw_shadow(sx + r * 0.24, sy + r * 0.82, int(r * 1.2), int(r * 0.46), 78)
+        # корни и ствол
+        pygame.draw.polygon(self.screen, (78, 54, 32), [(sx - r * 0.2, sy + r * 0.95), (sx + r * 0.2, sy + r * 0.95),
+                                                       (sx + r * 0.13, top + r * 0.3), (sx - r * 0.13, top + r * 0.3)])
+        pygame.draw.polygon(self.screen, (128, 92, 54), [(sx - r * 0.16, sy + r * 0.9), (sx + r * 0.02, sy + r * 0.9),
+                                                        (sx + r * 0.02, top + r * 0.3), (sx - r * 0.1, top + r * 0.3)])
+        for k in range(3):
+            a = -0.9 + k * 0.9
+            pygame.draw.line(self.screen, (96, 66, 38), (sx, sy + r * 0.62),
+                             (sx + math.cos(a) * r * 0.34, sy + r * 0.95 + math.sin(a) * r * 0.1), 3)
+        # крона: тёмная база, средний слой, светлый верх, точечные блики
+        layers = ((1.0, 0.9, -0.3, 0.0, 0.0),
+                  (0.82, 0.98, 0.03, -0.12, 0.1),
+                  (0.56, 0.72, 0.24, -0.26, 0.24),
+                  (0.3, 0.4, 0.42, -0.4, 0.34))
+        for rr, rr2, amt, ox, oy in layers:
+            c = shade(p.color, amt)
+            cx = int(sx + ox * r + sway * (0.5 + rr))
+            cy = int(top + oy * r - r * 0.15)
+            pygame.draw.circle(self.screen, c, (cx, cy), int(r * rr * 0.78))
+            pygame.draw.circle(self.screen, c, (cx - int(r * rr2 * 0.34), cy + int(r * rr * 0.2)), int(r * rr * 0.5))
+        # блики листвы
+        for i in range(5):
+            a = p.sway + i * 1.26
+            hx = sx + math.cos(a) * r * 0.52 + sway * 0.7
+            hy = top - r * 0.22 + math.sin(a * 1.7) * r * 0.42
+            pygame.draw.circle(self.screen, shade(p.color, 0.34), (int(hx), int(hy)), max(2, int(r * 0.14)))
+        # контур
+        pygame.draw.circle(self.screen, shade(p.color, -0.5), (int(sx), int(top - r * 0.1)), int(r * 0.92), 2)
+
+    def draw_rock(self, p, sx, sy):
+        r = p.r
+        self.draw_shadow(sx + r * 0.2, sy + r * 0.72, int(r * 1.05), int(r * 0.4), 74)
+        base = [(sx - r, sy + r * 0.45), (sx - r * 0.72, sy - r * 0.55), (sx - r * 0.1, sy - r),
+                (sx + r * 0.62, sy - r * 0.6), (sx + r, sy + r * 0.2), (sx + r * 0.5, sy + r * 0.86),
+                (sx - r * 0.45, sy + r * 0.9)]
+        pygame.draw.polygon(self.screen, shade(p.color, -0.42), [(x + r * 0.1, y + r * 0.14) for x, y in base])
+        pygame.draw.polygon(self.screen, p.color, base)
+        # освещённая грань
+        pygame.draw.polygon(self.screen, shade(p.color, 0.24),
+                            [(sx - r * 0.72, sy - r * 0.55), (sx - r * 0.1, sy - r),
+                             (sx + r * 0.3, sy - r * 0.35), (sx - r * 0.3, sy * 1.0 - r * 0.18)])
+        pygame.draw.lines(self.screen, shade(p.color, -0.6), True, base, 2)
+        # трещины и мох
+        pygame.draw.line(self.screen, shade(p.color, -0.5), (sx - r * 0.2, sy - r * 0.5),
+                         (sx + r * 0.1, sy + r * 0.3), 2)
+        pygame.draw.arc(self.screen, (96, 146, 78), (sx - r * 0.8, sy + r * 0.1, r * 1.1, r * 0.8),
+                        math.pi, math.tau, 3)
+
+    def draw_crate(self, p, sx, sy):
+        r = p.r
+        self.draw_shadow(sx + r * 0.2, sy + r * 0.85, int(r * 1.1), int(r * 0.4), 70)
+        pygame.draw.rect(self.screen, shade(p.color, -0.3), (sx - r, sy - r + 3, r * 2, r * 2), border_radius=3)
+        pygame.draw.rect(self.screen, p.color, (sx - r, sy - r, r * 2, r * 2), border_radius=3)
+        pygame.draw.rect(self.screen, shade(p.color, 0.2), (sx - r, sy - r, r * 2, int(r * 0.5)), border_radius=2)
+        for y in (-r * 0.4, r * 0.25, r * 0.72):
+            pygame.draw.line(self.screen, (112, 76, 38), (sx - r, sy + y), (sx + r, sy + y), 2)
+        pygame.draw.rect(self.screen, (96, 64, 32), (sx - r, sy - r, r * 2, r * 2), 3, border_radius=3)
+        for cx_, cy_ in ((sx - r, sy - r), (sx + r, sy - r), (sx - r, sy + r), (sx + r, sy + r)):
+            pygame.draw.circle(self.screen, (214, 202, 176), (int(cx_), int(cy_)), 2)
+
+    def draw_bush(self, p, sx, sy):
+        r = p.r
+        self.draw_shadow(sx + r * 0.2, sy + r * 0.8, int(r * 1.1), int(r * 0.35), 60)
+        for i, (ox, oy, rr, amt) in enumerate(((-0.4, 0.1, 0.7, -0.18), (0.35, 0.15, 0.66, -0.1),
+                                               (0.0, -0.35, 0.8, 0.06), (-0.1, 0.0, 0.72, 0.18))):
+            pygame.draw.circle(self.screen, shade(p.color, amt),
+                               (int(sx + ox * r), int(sy + oy * r)), int(r * rr))
+        for i in range(4):
+            a = i * 1.6
+            pygame.draw.circle(self.screen, (236, 148, 168),
+                               (int(sx + math.cos(a) * r * 0.5), int(sy + math.sin(a) * r * 0.45)), 2)
 
     def draw_buildings(self, game, cam):
         for b in game.world.buildings:
@@ -2596,12 +3147,33 @@ class View:
                 if not (b.x - 8 <= wx <= b.x + b.w and b.y - 8 <= wy <= b.y + b.h):
                     continue
                 sx, sy = cam.to_screen(wx, wy)
-                shadow = pygame.Surface((ww + 10, wh + 16), pygame.SRCALPHA)
-                pygame.draw.rect(shadow, (20, 26, 16, 60), (0, 6, ww + 8, wh + 8))
-                self.screen.blit(shadow, (sx - 2, sy - 4))
-                pygame.draw.rect(self.screen, (198, 176, 142), (sx, sy, ww, wh))
-                pygame.draw.rect(self.screen, (222, 203, 172), (sx, sy, ww, max(3, wh * 0.35)))
-                pygame.draw.rect(self.screen, (86, 70, 50), (sx, sy, ww, wh), 2)
+                shadow = pygame.Surface((ww + 14, wh + 20), pygame.SRCALPHA)
+                pygame.draw.rect(shadow, (14, 22, 14, 84), (0, 8, ww + 10, wh + 10), border_radius=5)
+                self.screen.blit(shadow, (sx - 4, sy - 6))
+                pygame.draw.rect(self.screen, (206, 184, 148), (sx, sy, ww, wh), border_radius=3)
+                # кирпичная кладка
+                row = 0
+                yy = sy + 4
+                while yy < sy + wh - 4:
+                    off = 0 if row % 2 else 9
+                    xx = sx + 4 + off
+                    while xx < sx + ww - 8:
+                        pygame.draw.line(self.screen, (188, 166, 132), (xx, yy), (xx + 14, yy), 1)
+                        xx += 22
+                    yy += 9
+                    row += 1
+                for xx in range(int(sx + 10), int(sx + ww - 8), 24):
+                    pygame.draw.line(self.screen, (186, 164, 130), (xx, sy + 4), (xx, sy + wh - 4), 1)
+                # световая кромка сверху и тень снизу
+                pygame.draw.rect(self.screen, (238, 222, 194), (sx, sy, ww, max(3, wh * 0.22)))
+                pygame.draw.rect(self.screen, (150, 128, 98), (sx, sy + wh - 3, ww, 3))
+                # окна
+                for wx2 in range(int(sx + 12), int(sx + ww - 14), 34):
+                    if wh > 22:
+                        pygame.draw.rect(self.screen, (58, 74, 92), (wx2, sy + wh * 0.5, 14, 11), border_radius=2)
+                        pygame.draw.rect(self.screen, (150, 196, 224), (wx2, sy + wh * 0.5, 14, 5), border_radius=2)
+                        pygame.draw.rect(self.screen, (36, 44, 56), (wx2, sy + wh * 0.5, 14, 11), 1, border_radius=2)
+                pygame.draw.rect(self.screen, (72, 58, 42), (sx, sy, ww, wh), 2, border_radius=3)
 
     def draw_ghost(self, game, cam):
         if not hasattr(game, "ghost") or not game.ghost:
@@ -2650,37 +3222,69 @@ class View:
         bx, by = sx - fx * r * 0.75, sy - fy * r * 0.75 + 2
         pygame.draw.circle(self.screen, shade(a.skin_main, -0.5), (int(bx), int(by)), int(r * 0.52))
 
-        # корпус
-        pygame.draw.circle(self.screen, shade(a.skin_main, -0.55), (int(sx), int(sy)), int(r) + 3)
-        pygame.draw.circle(self.screen, a.skin_main, (int(sx), int(sy)), int(r))
-        # блик сверху-слева
-        pygame.draw.circle(self.screen, shade(a.skin_main, 0.28),
-                           (int(sx - r * 0.3), int(sy - r * 0.34)), int(r * 0.45))
-        # ремень/жилет
-        pygame.draw.line(self.screen, shade(a.skin_main, -0.3),
-                         (sx + px * r * 0.7, sy + py * r * 0.7), (sx - px * r * 0.7, sy - py * r * 0.7), 3)
+        # корпус: тень-обводка, основной тон, объёмный градиент бликов
+        pygame.draw.circle(self.screen, shade(a.skin_main, -0.66), (int(sx), int(sy) + 1), int(r) + 3)
+        pygame.draw.circle(self.screen, shade(a.skin_main, -0.18), (int(sx), int(sy)), int(r))
+        pygame.draw.circle(self.screen, a.skin_main, (int(sx - r * 0.12), int(sy - r * 0.14)), int(r * 0.82))
+        pygame.draw.circle(self.screen, shade(a.skin_main, 0.3),
+                           (int(sx - r * 0.34), int(sy - r * 0.38)), int(r * 0.42))
+        pygame.draw.circle(self.screen, shade(a.skin_main, 0.52),
+                           (int(sx - r * 0.44), int(sy - r * 0.48)), int(r * 0.2))
+        # бронежилет: две пластины и стропы
+        vest = shade(a.skin_main, -0.36)
+        for side in (-1, 1):
+            vxc = sx + px * side * r * 0.34 + fx * r * 0.16
+            vyc = sy + py * side * r * 0.34 + fy * r * 0.16
+            pygame.draw.ellipse(self.screen, vest, (vxc - r * 0.34, vyc - r * 0.4, r * 0.68, r * 0.8))
+        pygame.draw.line(self.screen, shade(a.skin_main, -0.5),
+                         (sx + px * r * 0.72, sy + py * r * 0.72), (sx - px * r * 0.72, sy - py * r * 0.72), 4)
+        pygame.draw.line(self.screen, shade(a.skin_main, -0.16),
+                         (sx + px * r * 0.72, sy + py * r * 0.72), (sx - px * r * 0.72, sy - py * r * 0.72), 1)
+        # ремень с подсумком
+        pygame.draw.line(self.screen, (62, 52, 44), (sx - r * 0.7, sy + r * 0.36),
+                         (sx + r * 0.7, sy + r * 0.3), 3)
+        pygame.draw.circle(self.screen, (78, 66, 54), (int(sx + px * r * 0.3), int(sy + r * 0.34)), int(r * 0.22))
 
         # руки с оружием
         hand_x, hand_y = sx + fx * (r * 0.95) + px * r * 0.5, sy + fy * (r * 0.95) + py * r * 0.5
         if a.weapon:
-            reach = 24 + a.weapon.length * 0.55
+            reach = 26 + a.weapon.length * 0.6
             wx, wy = sx + fx * reach, sy + fy * reach
-            pygame.draw.line(self.screen, shade(a.skin_main, -0.35), (hand_x, hand_y), (wx, wy), 8)
-            pygame.draw.line(self.screen, (34, 40, 52), (hand_x, hand_y), (wx, wy), 5)
-            pygame.draw.line(self.screen, a.weapon.color, (hand_x + fx * 6, hand_y + fy * 6),
+            # тень оружия
+            pygame.draw.line(self.screen, (20, 26, 34), (hand_x + 2, hand_y + 3), (wx + 2, wy + 3), 6)
+            pygame.draw.line(self.screen, shade(a.skin_main, -0.42), (hand_x, hand_y), (wx, wy), 9)
+            pygame.draw.line(self.screen, (44, 50, 64), (hand_x, hand_y), (wx, wy), 6)
+            pygame.draw.line(self.screen, (96, 104, 120), (hand_x + fx * 6, hand_y + fy * 6),
                              (wx, wy), 2)
+            pygame.draw.line(self.screen, a.weapon.color, (hand_x + fx * 10, hand_y + fy * 10),
+                             (wx - fx * 4, wy - fy * 4), 2)
+            # магазин и приклад
+            mx_, my_ = hand_x + fx * 12, hand_y + fy * 12
+            pygame.draw.circle(self.screen, (30, 34, 44), (int(mx_), int(my_)), 4)
+            pygame.draw.line(self.screen, (58, 62, 76), (wx, wy),
+                             (wx + fx * 5 - px * 4, wy + fy * 5 - py * 4), 3)
+            # руки поверх оружия
+            pygame.draw.circle(self.screen, shade(a.skin_main, -0.1), (int(hand_x), int(hand_y)), int(r * 0.3))
         else:
-            pygame.draw.circle(self.screen, shade(a.skin_main, -0.2), (int(hand_x), int(hand_y)), 5)
+            pygame.draw.circle(self.screen, shade(a.skin_main, -0.2), (int(hand_x), int(hand_y)), int(r * 0.3))
 
         # голова/шлем
-        hx, hy = sx + fx * r * 0.35, sy + fy * r * 0.35 - 2
-        pygame.draw.circle(self.screen, shade(a.skin_main, -0.62), (int(hx), int(hy)), int(r * 0.62))
-        pygame.draw.arc(self.screen, a.skin[1], (hx - r * 0.62, hy - r * 0.62, r * 1.24, r * 1.24),
-                        ang - 1.1, ang + 1.1, 4)
-        # визор
-        vx, vy = hx + fx * r * 0.34, hy + fy * r * 0.34
-        pygame.draw.circle(self.screen, (150, 220, 255) if a is game.player else (255, 205, 130),
-                           (int(vx), int(vy)), int(r * 0.2))
+        hx, hy = sx + fx * r * 0.38, sy + fy * r * 0.38 - 2
+        pygame.draw.circle(self.screen, (18, 22, 30), (int(hx), int(hy)), int(r * 0.68))
+        pygame.draw.circle(self.screen, shade(a.skin[1], -0.32), (int(hx), int(hy)), int(r * 0.62))
+        pygame.draw.circle(self.screen, a.skin[1], (int(hx - r * 0.1), int(hy - r * 0.12)), int(r * 0.56))
+        pygame.draw.circle(self.screen, shade(a.skin[1], 0.34), (int(hx - r * 0.24), int(hy - r * 0.28)),
+                           int(r * 0.26))
+        # козырёк/обод шлема
+        pygame.draw.arc(self.screen, shade(a.skin[1], -0.55),
+                        (hx - r * 0.64, hy - r * 0.64, r * 1.28, r * 1.28), ang - 1.2, ang + 1.2, 4)
+        # визор со стеклянным бликом
+        vx, vy = hx + fx * r * 0.36, hy + fy * r * 0.36
+        vcol = (150, 220, 255) if a is game.player else (255, 205, 130)
+        pygame.draw.circle(self.screen, shade(vcol, -0.55), (int(vx), int(vy)), int(r * 0.24))
+        pygame.draw.circle(self.screen, vcol, (int(vx), int(vy)), int(r * 0.19))
+        pygame.draw.circle(self.screen, (255, 255, 255), (int(vx - r * 0.07), int(vy - r * 0.07)),
+                           max(1, int(r * 0.07)))
 
         if a is game.player:
             pulse = 0.5 + 0.5 * math.sin(game.time * 3.4)
@@ -2965,7 +3569,13 @@ class View:
         for zx, zy, zr, _ in game.world.zones:
             pygame.draw.circle(mini, (110, 160, 110), (int(zx * scale), int(zy * scale)), int(zr * scale))
         for lx, ly, lr in game.world.lakes:
-            pygame.draw.circle(mini, (58, 144, 189), (int(lx * scale), int(ly * scale)), int(lr * scale))
+            pygame.draw.circle(mini, (58, 144, 189), (int(lx * scale), int(ly * scale)), max(2, int(lr * scale)))
+        for (x1, y1, x2, y2, _w) in getattr(game.world, "roads", []):
+            pygame.draw.line(mini, (206, 190, 152), (int(x1 * scale), int(y1 * scale)),
+                             (int(x2 * scale), int(y2 * scale)), 2)
+        for p_ in game.world.props:
+            if p_.hp > 0 and p_.kind == "tree":
+                pygame.draw.circle(mini, (62, 116, 66), (int(p_.x * scale), int(p_.y * scale)), 1)
         for b in game.world.buildings:
             pygame.draw.rect(mini, (235, 225, 205), (b.x * scale, b.y * scale,
                                                      max(2, b.w * scale), max(2, b.h * scale)))
@@ -3181,6 +3791,40 @@ class View:
 _MENU_CACHE = {}
 
 
+MENU_MODE_KEYS = ("solo", "blitz", "build")
+MENU_DIFF_KEYS = ("easy", "normal", "hard")
+
+
+def menu_layout():
+    """Прямоугольники кликабельных элементов меню: режимы, сложность, кнопка Играть."""
+    mw, mgap, mh = 214, 14, 56
+    mx0 = WIDTH / 2 - (mw * 3 + mgap * 2) / 2
+    modes = {}
+    for i, key in enumerate(MENU_MODE_KEYS):
+        modes[key] = pygame.Rect(mx0 + i * (mw + mgap), 196, mw, mh)
+    dw, gap2 = 132, 12
+    dx0 = WIDTH / 2 - (dw * 3 + gap2 * 2) / 2
+    diffs = {}
+    for i, key in enumerate(MENU_DIFF_KEYS):
+        diffs[key] = pygame.Rect(dx0 + i * (dw + gap2), 286, dw, 34)
+    play = pygame.Rect(WIDTH / 2 - 190, HEIGHT - 99, 380, 62)
+    return dict(modes=modes, diffs=diffs, play=play)
+
+
+def menu_hit(x, y):
+    """Что нажали в меню: ("mode", ключ), ("diff", ключ), ("play", None) или None."""
+    rects = menu_layout()
+    for key, rect in rects["modes"].items():
+        if rect.collidepoint(x, y):
+            return ("mode", key)
+    for key, rect in rects["diffs"].items():
+        if rect.collidepoint(x, y):
+            return ("diff", key)
+    if rects["play"].collidepoint(x, y):
+        return ("play", None)
+    return None
+
+
 def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
     """Меню: параллакс-фон с бегущими бойцами, режимы, сложность, управление."""
     screen.fill((8, 14, 26))
@@ -3235,11 +3879,10 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
 
     # режимы
     cols = {"solo": GOLD, "blitz": (255, 140, 90), "build": (120, 210, 255)}
-    mw, mgap = 214, 14
-    mx0 = WIDTH / 2 - (mw * 3 + mgap * 2) / 2
-    for i, (key, meta) in enumerate(MODES.items()):
-        x = mx0 + i * (mw + mgap)
-        y = 196
+    rects = menu_layout()
+    for key, meta in MODES.items():
+        r = rects["modes"][key]
+        x, y, mw = r.x, r.y, r.width
         col = cols[key]
         active = mode == key
         panel = pygame.Surface((mw, 56), pygame.SRCALPHA)
@@ -3251,16 +3894,14 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
         screen.blit(name, (x + 14, y + 9))
         desc = fonts.tiny.render(meta["desc"], True, (176, 190, 208) if active else (112, 126, 144))
         screen.blit(desc, (x + 14, y + 32))
-    mhint = fonts.tiny.render("режим: Q / W / E", True, MUTED)
+    mhint = fonts.tiny.render("режим: клик мышью или Q / W / E", True, MUTED)
     screen.blit(mhint, (WIDTH / 2 - mhint.get_width() / 2, 258))
 
     # сложность
     labels = {"easy": "ЛЕГКО", "normal": "НОРМА", "hard": "СЛОЖНО"}
-    dw, gap2 = 132, 12
-    dx0 = WIDTH / 2 - (dw * 3 + gap2 * 2) / 2
-    for i, key in enumerate(("easy", "normal", "hard")):
-        x = dx0 + i * (dw + gap2)
-        y = 286
+    for key in MENU_DIFF_KEYS:
+        r = rects["diffs"][key]
+        x, y, dw = r.x, r.y, r.width
         active = difficulty == key
         col = GREEN if key == "easy" else GOLD if key == "normal" else RED
         panel = pygame.Surface((dw, 34), pygame.SRCALPHA)
@@ -3270,7 +3911,7 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
         screen.blit(panel, (x, y))
         t2 = fonts.small.render(labels[key], True, WHITE if active else MUTED)
         screen.blit(t2, (x + dw / 2 - t2.get_width() / 2, y + 9))
-    dhint = fonts.tiny.render("сложность: 1 / 2 / 3", True, MUTED)
+    dhint = fonts.tiny.render("сложность: клик или 1 / 2 / 3", True, MUTED)
     screen.blit(dhint, (WIDTH / 2 - dhint.get_width() / 2, 326))
 
     # управление в три колонки
@@ -3301,9 +3942,10 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
     glow = pygame.Surface((surf.get_width() + 26, 62 + 26), pygame.SRCALPHA)
     pygame.draw.rect(glow, (255, 209, 102, int(38 + 40 * pulse)), (0, 0, glow.get_width(), glow.get_height()),
                      border_radius=24)
-    screen.blit(glow, (WIDTH / 2 - glow.get_width() / 2, HEIGHT - 112))
-    screen.blit(surf, (WIDTH / 2 - surf.get_width() / 2, HEIGHT - 99))
-    screen.blit(cta, (WIDTH / 2 - cta.get_width() / 2, HEIGHT - 85))
+    play = rects["play"]
+    screen.blit(surf, (play.x + play.width / 2 - surf.get_width() / 2, play.y))
+    screen.blit(glow, (play.x + play.width / 2 - glow.get_width() / 2, play.y - 13))
+    screen.blit(cta, (play.x + play.width / 2 - cta.get_width() / 2, play.y + 14))
 
     hint = fonts.tiny.render("F11 — полный экран · Esc — выход", True, MUTED)
     screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 24))
@@ -3525,14 +4167,48 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                             _sfx.start_ambient()
                 elif event.key == pygame.K_F3:
                     show_fps = not show_fps
-                elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3) and game.state == "menu":
-                    game.difficulty = {pygame.K_1: "easy", pygame.K_2: "normal", pygame.K_3: "hard"}[event.key]
-                    game.save_best()
-                elif event.key in (pygame.K_q, pygame.K_w, pygame.K_e) and game.state == "menu":
-                    game.mode = {pygame.K_q: "solo", pygame.K_w: "blitz", pygame.K_e: "build"}[event.key]
-                    game.save_best()
+                elif game.state == "menu":
+                    if event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                        game.difficulty = MENU_DIFF_KEYS[event.key - pygame.K_1]
+                        game.save_best()
+                    elif event.key in (pygame.K_q, pygame.K_w, pygame.K_e):
+                        game.mode = MENU_MODE_KEYS[{pygame.K_q: 0, pygame.K_w: 1, pygame.K_e: 2}[event.key]]
+                        game.save_best()
+                    elif event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d,
+                                       pygame.K_TAB):
+                        step = 1 if event.key in (pygame.K_RIGHT, pygame.K_d, pygame.K_TAB) else -1
+                        idx = (MENU_MODE_KEYS.index(game.mode) + step) % len(MENU_MODE_KEYS)
+                        game.mode = MENU_MODE_KEYS[idx]
+                        game.save_best()
+                    elif event.key in (pygame.K_UP, pygame.K_DOWN):
+                        step = 1 if event.key == pygame.K_DOWN else -1
+                        idx = (MENU_DIFF_KEYS.index(game.difficulty) + step) % len(MENU_DIFF_KEYS)
+                        game.difficulty = MENU_DIFF_KEYS[idx]
+                        game.save_best()
+                    if _sfx:
+                        _sfx.play("switch_gun")
+                    continue
                 inp.take_press(event)
             elif event.type == pygame.MOUSEBUTTONDOWN:
+                if game.state == "menu" and event.button == 1:
+                    kind, key = menu_hit(*event.pos) or (None, None)
+                    if kind in ("mode", "diff"):
+                        if kind == "mode":
+                            game.mode = key
+                        else:
+                            game.difficulty = key
+                        game.save_best()
+                        if _sfx:
+                            _sfx.play("switch_gun")
+                        continue
+                    if kind == "play":
+                        game.reset()
+                        view.bind(game)
+                        game.start()
+                        cam.x, cam.y = game.player.x, game.player.y
+                        if _sfx:
+                            _sfx.start_ambient()
+                        continue
                 inp.take_press(event)
 
         if deterministic_mouse is not None:
