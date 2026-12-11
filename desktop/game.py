@@ -16,6 +16,7 @@ import math
 import os
 import random
 import sys
+import time
 from dataclasses import dataclass, field
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -64,7 +65,19 @@ WEAPONS = {
     "sniper": dict(name="Снайперка «Гроза»", short="СНАЙП", damage=96, rpm=42, mag=1, reload=2.6,
                    spread=0.004, pellets=1, speed=3400, auto=False, kick=2.6, falloff=0.1,
                    range=2200, shake=8, length=46),
+    "lmg": dict(name="Пулемёт «Шквал»", short="ПУЛЕМ", damage=17, rpm=760, mag=60, reload=3.1,
+                spread=0.075, pellets=1, speed=2100, auto=True, kick=0.5, falloff=0.9,
+                range=1250, shake=2.0, length=34),
+    "deagle": dict(name="Револьвер «Кобра»", short="РЕВ", damage=52, rpm=150, mag=6, reload=1.9,
+                   spread=0.02, pellets=1, speed=2500, auto=False, kick=1.6, falloff=0.45,
+                   range=1100, shake=4.5, length=24),
 }
+
+# крупные достопримечательности — их видно на мини-карте, там жирный лут
+LANDMARKS = ["Радиовышка «Маяк»", "Завод «Гудрон»", "Сгоревший цирк", "Стадион «Вихрь»"]
+
+# множители урона по зонам попадания: голова / корпус / ноги
+HITZONE_MULT = dict(head=1.85, body=1.0, legs=0.78)
 
 ZONE_NAMES = [
     "Жуткая Роща", "Пыльный Каньон", "Сладкие Поля", "Наклонные Башни",
@@ -87,21 +100,28 @@ SKINS = [
 ]
 
 STORM_PHASES = [
-    dict(wait=24, shrink=20, radius=1180, dmg=1),
-    dict(wait=16, shrink=18, radius=820, dmg=2),
-    dict(wait=14, shrink=16, radius=560, dmg=4),
-    dict(wait=13, shrink=14, radius=370, dmg=6),
-    dict(wait=11, shrink=12, radius=230, dmg=8),
-    dict(wait=10, shrink=10, radius=140, dmg=11),
-    dict(wait=9, shrink=9, radius=70, dmg=15),
-    dict(wait=8, shrink=8, radius=18, dmg=20),
+    dict(wait=22, shrink=18, radius=1180, dmg=1),
+    dict(wait=14, shrink=16, radius=830, dmg=2),
+    dict(wait=12, shrink=14, radius=560, dmg=4),
+    dict(wait=10, shrink=11, radius=360, dmg=6),
+    dict(wait=8, shrink=9, radius=220, dmg=8),
+    dict(wait=6, shrink=7, radius=130, dmg=11),
+    dict(wait=5, shrink=6, radius=66, dmg=15),
+    dict(wait=4, shrink=5, radius=16, dmg=22),
 ]
 
 BUILD = {
     "wall": dict(label="Стена", hp=150, cost=10),
     "floor": dict(label="Пол", hp=130, cost=10),
     "ramp": dict(label="Рампа", hp=150, cost=10),
+    "cone": dict(label="Колпак", hp=170, cost=14),
 }
+
+# материалы трёх типов: у каждого своя прочность постройки
+MATS = ("wood", "stone", "metal")
+MAT_NAMES = dict(wood="Дерево", stone="Камень", metal="Металл")
+MAT_COLORS = dict(wood=(224, 164, 88), stone=(166, 172, 184), metal=(122, 196, 240))
+MAT_HP_BONUS = dict(wood=0.0, stone=0.45, metal=0.9)
 
 
 # --------------------------------------------------------------------------
@@ -230,6 +250,8 @@ class GroundItem:
     def color(self):
         if self.weapon:
             return self.weapon.color
+        if self.kind == "ammo":
+            return GOLD
         return BLUE if self.kind == "shield" else RED
 
 
@@ -391,6 +413,31 @@ class World:
                 wid = rnd.choice(list(WEAPONS))
                 self.loot.append(GroundItem(x, y, "weapon", Weapon(wid, roll_rarity()), rnd.uniform(0, 6.28)))
 
+        # сундуки-склады с патронами: их видно по жёлтой полосе
+        for _ in range(26):
+            x, y = rnd.randint(200, MAP_W - 200), rnd.randint(200, MAP_H - 200)
+            if in_lake(x, y, 20):
+                continue
+            self.loot.append(GroundItem(x, y, "ammo", None, rnd.uniform(0, 6.28)))
+
+        # достопримечательности: крупные открытые арены с щедрым лутом
+        self.landmarks = []
+        picks = rnd.sample(places_ok, min(len(LANDMARKS), len(places_ok))) if (places_ok := [
+            (zx, zy, zr) for zx, zy, zr, _ in self.zones
+            if not any(dist(zx, zy, lx, ly) < lr + 240 for lx, ly, lr in self.lakes)]) else []
+        for i, (zx, zy, zr) in enumerate(picks):
+            name = LANDMARKS[i % len(LANDMARKS)]
+            self.zones = [(x, y, r, (name if (x, y) == (zx, zy) else nm)) for x, y, r, nm in self.zones]
+            self.landmarks.append((zx, zy, name))
+            for _ in range(7):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(30, zr * 0.55)
+                self.chests.append(Chest(zx + math.cos(a) * d, zy + math.sin(a) * d))
+            for _ in range(5):
+                a, d = rnd.uniform(0, math.tau), rnd.uniform(40, zr * 0.7)
+                self.loot.append(GroundItem(zx + math.cos(a) * d, zy + math.sin(a) * d, "weapon",
+                                            Weapon(rnd.choice(list(WEAPONS)), roll_rarity(True)),
+                                            rnd.uniform(0, 6.28)))
+
         # building walls, precomputed for collisions and cover
         self.walls = []
         t, gap = 14, 54
@@ -478,6 +525,8 @@ class Actor:
         self.max_shield = 100.0
         self.alive = True
         self.mats = 120
+        self.stock = dict(wood=60, stone=25, metal=8)
+        self.mat_kind = "wood"
         self.is_bot = is_bot
         self.name = name
         self.skin = skin
@@ -517,6 +566,16 @@ class Actor:
         self.loot_cd = 0.0
         self.loot_target = None
         self.last_pos = (x, y)
+        # расширенная боевка и прогрессия
+        self.ammo = 0            # запас патронов (без перезарядки: только из лута)
+        self.level = 1
+        self.xp = 0.0
+        self.dash_cd = 0.0
+        self.dash_t = 0.0
+        self.dash_ang = 0.0
+        self.sprint_t = 0.0      # усталость/разгон для следа
+        self.crit_t = 0.0
+        self.headshot_cd = 0.0
 
     @property
     def skin_main(self):
@@ -524,7 +583,7 @@ class Actor:
 
 
 class BuildPiece:
-    __slots__ = ("layer", "cx", "cy", "hp", "max_hp", "owner", "color", "born", "rot", "dead")
+    __slots__ = ("layer", "cx", "cy", "hp", "max_hp", "owner", "color", "born", "rot", "dead", "mat")
 
     def __init__(self, layer, cx, cy, owner, color, now):
         self.layer = layer
@@ -537,6 +596,7 @@ class BuildPiece:
         self.born = now
         self.rot = 0
         self.dead = False
+        self.mat = "wood"
 
 
 # --------------------------------------------------------------------------
@@ -544,6 +604,7 @@ class BuildPiece:
 # --------------------------------------------------------------------------
 class Game:
     def __init__(self, seed=None):
+        self.seed = seed
         self.world = World(seed)
         self.state = "menu"
         self.time = 0.0
@@ -567,6 +628,16 @@ class Game:
                           dmg=0, shrink_t=0.0, shrink_dur=1.0)
         self.storm_tick = 0.0
         self.paused = False
+        self.streak = 0
+        self.xp_total = 0.0
+        self.stats = dict(shots=0, hits=0, damage=0.0, headshots=0, built=0)
+        self.difficulty = "normal"
+        self.supply = None      # аэродроп: ящик с легендаркой
+        self.supply_next = 2    # на какой фазе шторма упадёт следующий
+        self.level_up_t = 0.0
+        self.hitstop = 0.0
+        self.last_frame = None
+        self.killcam = None
         self.best = 0
         self.load_best()
 
@@ -597,12 +668,15 @@ class Game:
     def start(self):
         self.state = "playing"
         self.time = 0.0
+        # матч воспроизводим по сиду: ИИ использует общий ГПСЧ
+        random.seed(self.world.seed)
         w = self.world
         zones = list(w.zones)
         pz = random.choice(zones)
         self.player = Actor(0, pz[0] + random.uniform(-40, 40), pz[1] + random.uniform(-40, 40),
                             False, "Ты", SKINS[0])
         self.player.weapon = Weapon("pistol", "common")
+        self.player.ammo = 60 if self.difficulty != "easy" else 90
         self.players = [self.player]
         for i in range(1, TOTAL_PLAYERS):
             z = random.choice(zones)
@@ -610,8 +684,19 @@ class Game:
             x = clamp(z[0] + random.uniform(-spread, spread), 120, MAP_W - 120)
             y = clamp(z[1] + random.uniform(-spread, spread), 120, MAP_H - 120)
             bot = Actor(i, x, y, True, SKIN_NAMES[i % len(SKIN_NAMES)], SKINS[i % len(SKINS)])
-            bot.weapon = Weapon(random.choice(("pistol", "smg", "rifle", "shotgun", "rifle")),
+            bot.weapon = Weapon(random.choice(("pistol", "smg", "rifle", "shotgun", "rifle", "deagle")),
                                 random.choice(("common", "uncommon", "rare")))
+            bot.ammo = random.randint(40, 110)
+            if self.difficulty == "easy":
+                bot.accuracy *= 0.72
+                bot.aggression *= 0.75
+                bot.react_t *= 1.5
+            elif self.difficulty == "hard":
+                bot.accuracy = min(1.0, bot.accuracy * 1.12 + 0.08)
+                bot.aggression = min(1.0, bot.aggression * 1.2)
+                bot.react_t *= 0.7
+                bot.weapon = Weapon(bot.weapon.id, random.choice(("uncommon", "rare", "epic")))
+                bot.ammo += 40
             bot.target = (clamp(z[0] + random.uniform(-z[2], z[2]), 120, MAP_W - 120),
                           clamp(z[1] + random.uniform(-z[2], z[2]), 120, MAP_H - 120))
             self.players.append(bot)
@@ -649,7 +734,7 @@ class Game:
             self.start_reload(a)
             return
         w.ammo -= 1
-        a.fire_cd = w.fire_delay * (random.uniform(1.15, 1.7) if a.is_bot else 1.0)
+        a.fire_cd = w.fire_delay * (random.uniform(1.15, 1.7) if a.is_bot else 1.0) * (1 - 0.012 * (a.level - 1))
         if w.auto and a.is_bot and random.random() < 0.22:
             a.fire_cd += random.uniform(0.35, 0.9)
         mx, my = self.muzzle(a)
@@ -659,9 +744,12 @@ class Game:
             spread = w.spread * (2.1 - a.accuracy) * 1.5 * (0.6 + min(2.6, d / 300))
         else:
             spread = w.spread * 1.45 if a.moving else w.spread
+        if a is self.player:
+            self.stats["shots"] += 1
+        lvl = 1 + 0.05 * (a.level - 1)
         for _ in range(w.pellets):
             ang = a.angle + random.uniform(-spread, spread)
-            dmg = w.damage * ((0.34 + a.accuracy * 0.22) if a.is_bot else 1.0)
+            dmg = w.damage * ((0.34 + a.accuracy * 0.22) if a.is_bot else 1.0) * lvl
             self.bullets.append(Bullet(mx, my, math.cos(ang) * w.speed, math.sin(ang) * w.speed,
                                        dmg, a.id, w.color, max_range=w.range,
                                        falloff=w.falloff, big=w.id == "sniper"))
@@ -690,8 +778,21 @@ class Game:
     def start_reload(self, a):
         if not a.weapon or a.reloading or a.weapon.ammo >= a.weapon.mag:
             return
+        if a.ammo <= 0:
+            if not a.is_bot:
+                self.add_text(a.x, a.y - 40, "Нет патронов!", RED)
+            return
         a.reloading = True
-        a.reload_t = a.weapon.reload
+        a.reload_t = a.weapon.reload * (1 - 0.03 * (a.level - 1))
+
+    def finish_reload(self, a):
+        a.reloading = False
+        if not a.weapon:
+            return
+        need = a.weapon.mag - a.weapon.ammo
+        take = min(need, a.ammo)
+        a.weapon.ammo += take
+        a.ammo -= take
 
     def apply_damage(self, target, amount, from_id=None, kind="bullet", hx=None, hy=None):
         if not target.alive or amount <= 0:
@@ -709,8 +810,14 @@ class Game:
             self.hit_marker = 0.18
             self.add_text(hx or target.x, (hy or target.y) - 18, f"-{int(amount)}", GOLD)
         if target is self.player:
+            self.hitstop = max(self.hitstop, 0.035)
             self.flash = min(1.0, self.flash + (0.18 if kind == "storm" else 0.5))
             self.shake = min(16, self.shake + (1 if kind == "storm" else 4))
+        if kind == "bullet" and from_id == 0:
+            self.stats["hits"] += 1
+            self.stats["damage"] += amount
+        if kind == "bullet" and amount >= 12:
+            self.add_xp(target, amount * 0.05)
         if target.hp <= 0:
             self.eliminate(target, from_id)
 
@@ -726,19 +833,105 @@ class Game:
             self.world.loot.append(GroundItem(target.x + random.uniform(-18, 18),
                                               target.y + random.uniform(-18, 18),
                                               "weapon", target.weapon.copy()))
+        # выпадает запас патронов, чтобы бой не упирался в пустой магазин
+        self.world.loot.append(GroundItem(target.x + random.uniform(-14, 14),
+                                          target.y + random.uniform(-14, 14),
+                                          "ammo", None, random.uniform(0, 6.28)))
+        if random.random() < 0.45:
+            self.world.loot.append(GroundItem(target.x + random.uniform(-20, 20),
+                                              target.y + random.uniform(-20, 20),
+                                              "shield" if random.random() < 0.5 else "medkit"))
         killer = next((p for p in self.players if p.id == killer_id), None)
         if killer and killer.id != target.id:
             killer.kills += 1
         if killer is self.player:
             self.kills += 1
-            self.player.mats = min(999, self.player.mats + 120)
+            self.streak = (self.streak + 1) if target is not self.player else 0
+            self.player.stock["wood"] = min(400, self.player.stock["wood"] + 90)
+            self.player.stock["stone"] = min(400, self.player.stock["stone"] + 30)
+            self.player.mats = sum(self.player.stock.values())
+            self.player.ammo = min(400, self.player.ammo + 30)
+            self.player.shield = min(self.player.max_shield, self.player.shield + 15)
+            self.add_xp(self.player, 60)
+            self.hitstop = max(self.hitstop, 0.07)
             self.add_text(target.x, target.y - 40, "УСТРАНЁН +120", GOLD)
+            if _sfx:
+                _sfx.play("kill")
+            if self.streak >= 3:
+                self.add_text(self.player.x, self.player.y - 70, f"СЕРИЯ {self.streak}!", GOLD)
             self.push_feed(f"Ты устранил {target.name}", GOLD)
         else:
             who = killer.name if killer else "Шторм"
             self.push_feed(f"{who} устранил {target.name}", VIOLET if not killer else (255, 141, 141))
         if target is self.player:
             self.spectate_t = 2.6
+
+    # ---------------------------------------------------------------- аэродроп
+    def spawn_supply(self):
+        s = self.storm
+        a = random.uniform(0, math.tau)
+        d = random.uniform(0, max(30.0, s["r"] * 0.65))
+        x = clamp(s["x"] + math.cos(a) * d, 200, MAP_W - 200)
+        y = clamp(s["y"] + math.sin(a) * d, 200, MAP_H - 200)
+        self.supply = dict(x=x, y=y, drop=1.0, opened=False, bob=0.0)
+        self.push_feed("Аэродроп с легендарным оружием!", GOLD)
+        if _sfx:
+            _sfx.play("chest")
+
+    def open_supply(self, a):
+        sp = self.supply
+        if not sp or sp["opened"] or sp["drop"] > 0.05:
+            return False
+        sp["opened"] = True
+        w = Weapon(random.choice(list(WEAPONS)), "legendary")
+        a.weapon = w
+        a.weapon.ammo = w.mag
+        a.ammo = min(400, a.ammo + 90)
+        a.shield = min(a.max_shield, a.shield + 50)
+        self.add_particles(sp["x"], sp["y"], 30, GOLD, speed=240, life=0.9, size=4, grav=-40)
+        self.add_text(sp["x"], sp["y"] - 46, "ЛЕГЕНДАРКА!", GOLD)
+        self.push_feed(f"{a.name} забрал аэродроп: {w.name}", GOLD)
+        if a is self.player:
+            self.add_xp(a, 80)
+            if _sfx:
+                _sfx.play("level")
+        return True
+
+    # ---------------------------------------------------------------- прогрессия
+    XP_PER_LEVEL = 120.0
+
+    def add_xp(self, a, amount):
+        """Опыт за урон и устранения: уровни дают урон, скорость перезарядки и щит."""
+        if a is self.player:
+            self.xp_total += amount
+        a.xp += amount
+        while a.xp >= self.XP_PER_LEVEL * a.level and a.level < 12:
+            a.xp -= self.XP_PER_LEVEL * a.level
+            a.level += 1
+            a.max_hp = 100.0
+            a.max_shield += 10
+            if a is self.player:
+                self.level_up_t = 1.6
+                self.add_text(a.x, a.y - 54, f"УРОВЕНЬ {a.level}!", GOLD)
+                self.add_particles(a.x, a.y, 26, GOLD, speed=240, life=0.8, size=3.5)
+                if _sfx:
+                    _sfx.play("level")
+
+    def dash(self, a, ang):
+        """Рывок: короткая неуязвимость-ускорение, кд 1.6 c."""
+        if a.dash_cd > 0:
+            return
+        a.dash_cd = 1.6
+        a.dash_t = 0.16
+        if _sfx and a is self.player:
+            _sfx.play("dash")
+        a.dash_ang = ang
+        a.vx += math.cos(ang) * 900
+        a.vy += math.sin(ang) * 900
+        self.add_particles(a.x, a.y, 10, (150, 220, 255), speed=150, life=0.35, size=3,
+                           angle=ang + math.pi, spread=0.8)
+        if a is self.player:
+            self.shake = min(8, self.shake + 2.5)
 
     # ---------------------------------------------------------------- build
     def cell_of(self, x, y):
@@ -747,18 +940,27 @@ class Game:
     def piece_at(self, cx, cy, layer):
         return self.builds.get((cx, cy, layer))
 
-    def place(self, a, cx, cy, layer):
+    def place(self, a, cx, cy, layer, mat_kind=None):
         if layer not in BUILD:
             return
         if self.piece_at(cx, cy, layer) or not (1 <= cx < MAP_W // CELL - 1 and 1 <= cy < MAP_H // CELL - 1):
             return
-        if a.mats < BUILD[layer]["cost"]:
-            return
-        a.mats -= BUILD[layer]["cost"]
-        color = (201, 138, 75) if a.is_bot else (224, 164, 88)
+        kind = mat_kind if mat_kind in MATS else getattr(a, "mat_kind", "wood")
+        cost = BUILD[layer]["cost"]
+        if a.stock.get(kind, 0) < cost:
+            kind = "wood" if a.stock.get("wood", 0) >= cost else kind
+            if a.stock.get(kind, 0) < cost:
+                return
+        a.stock[kind] -= cost
+        a.mats = sum(a.stock.values())
+        color = shade(MAT_COLORS[kind], -0.14) if a.is_bot else MAT_COLORS[kind]
         piece = BuildPiece(layer, cx, cy, a.id, color, self.time)
+        piece.mat = kind
+        piece.hp = piece.max_hp = BUILD[layer]["hp"] * (1 + MAT_HP_BONUS[kind])
         piece.rot = a.ramp_rot
         self.builds[(cx, cy, layer)] = piece
+        if a is self.player:
+            self.stats["built"] += 1
         self.add_particles(cx * CELL + CELL / 2, cy * CELL + CELL / 2, 8, (255, 208, 138),
                            speed=130, life=0.35, size=3, grav=120)
         if _sfx:
@@ -768,6 +970,9 @@ class Game:
         piece.hp -= amount
         if piece.hp <= 0:
             piece.dead = True
+            if _sfx and self.player and dist(piece.cx * CELL, piece.cy * CELL, self.player.x,
+                                             self.player.y) < 900:
+                _sfx.play("break")
             cx, cy, layer = piece.cx, piece.cy, piece.layer
             if self.builds.get((cx, cy, layer)) is piece:
                 del self.builds[(cx, cy, layer)]
@@ -891,6 +1096,8 @@ class Game:
         self.flash = max(0.0, self.flash - dt * 3)
         self.hit_marker = max(0.0, self.hit_marker - dt)
         self.shake = max(0.0, self.shake - dt * 26)
+        self.level_up_t = max(0.0, self.level_up_t - dt)
+        self.hitstop = max(0.0, self.hitstop - dt)
 
         for a in self.players:
             if a.alert_t > 0:
@@ -921,6 +1128,8 @@ class Game:
             s["shrink_t"] = 0.0
             s["dmg"] = cfg["dmg"]
             self.push_feed("Шторм сжимается", VIOLET)
+            if _sfx:
+                _sfx.play("storm")
         elif s["state"] == "shrink":
             s["shrink_t"] += dt
             k = clamp(s["shrink_t"] / s["shrink_dur"], 0, 1)
@@ -933,16 +1142,20 @@ class Game:
                 s["phase"] = min(s["phase"] + 1, len(STORM_PHASES) - 1)
                 s["state"] = "wait"
                 s["timer"] = STORM_PHASES[s["phase"]]["wait"]
+                if s["phase"] >= self.supply_next and self.supply is None:
+                    self.supply_next = s["phase"] + 2
+                    self.spawn_supply()
 
         self.storm_tick += dt
-        if self.storm_tick >= 0.5:
+        tick = self.storm_tick >= 0.5
+        if tick:
             self.storm_tick = 0.0
-            for a in self.players:
-                if not a.alive:
-                    continue
-                a.in_storm = dist(a.x, a.y, s["x"], s["y"]) > s["r"]
-                if a.in_storm and s["dmg"] > 0:
-                    self.apply_damage(a, s["dmg"] * 0.5, None, "storm")
+        for a in self.players:
+            if not a.alive:
+                continue
+            a.in_storm = dist(a.x, a.y, s["x"], s["y"]) > s["r"]
+            if tick and a.in_storm and s["dmg"] > 0:
+                self.apply_damage(a, s["dmg"] * 0.5, None, "storm")
 
     def update_player(self, dt, inp):
         p = self.player
@@ -960,15 +1173,24 @@ class Game:
         p.moving = length > 0
         p.angle = angle_lerp(p.angle, inp["aim"], 22 * dt)
         self.move_actor(p, dt, self.world.walls)
+        if p.moving and _sfx and p.hp > 0:
+            p.step_cd = getattr(p, "step_cd", 0.0) - dt
+            if p.step_cd <= 0:
+                p.step_cd = 0.27 if sprint else 0.38
+                _sfx.play("step")
 
         p.fire_cd -= dt
+        p.dash_cd = max(0.0, p.dash_cd - dt)
+        if p.dash_t > 0:
+            p.dash_t -= dt
+            p.vx = damp(p.vx, math.cos(p.dash_ang) * 900, 14, dt)
+            p.vy = damp(p.vy, math.sin(p.dash_ang) * 900, 14, dt)
         p.swing_cd -= dt
         p.swing_t = max(0.0, p.swing_t - dt * 3)
         if p.reloading:
             p.reload_t -= dt
             if p.reload_t <= 0:
-                p.reloading = False
-                p.weapon.ammo = p.weapon.mag
+                self.finish_reload(p)
 
         if inp["build_toggle"]:
             p.build_mode = not p.build_mode
@@ -980,17 +1202,31 @@ class Game:
             p.picking = "weapon"
         if inp["piece"]:
             p.build_piece = inp["piece"]
+        if inp.get("mat"):
+            i = MATS.index(p.mat_kind)
+            p.mat_kind = MATS[(i + 1) % len(MATS)]
+            self.add_text(p.x, p.y - 46, MAT_NAMES[p.mat_kind], MAT_COLORS[p.mat_kind])
+        if inp.get("dash"):
+            self.dash(p, inp["aim"] if not inp["move"] or inp["move"] == [0.0, 0.0]
+                      else math.atan2(inp["move"][1], inp["move"][0]))
         if inp["reload"]:
             self.start_reload(p)
         if inp["pickup"]:
             self.try_pickup(p)
 
         if p.build_mode:
-            ang = p.angle
-            cx, cy = self.cell_of(p.x + math.cos(ang) * 110, p.y + math.sin(ang) * 110)
+            if inp.get("cursor_world"):
+                wx, wy = inp["cursor_world"]
+                d = dist(p.x, p.y, wx, wy)
+                if d > 230:  # ограничение дальности постройки
+                    k = 230 / max(1.0, d)
+                    wx, wy = p.x + (wx - p.x) * k, p.y + (wy - p.y) * k
+                cx, cy = self.cell_of(wx, wy)
+            else:
+                cx, cy = self.cell_of(p.x + math.cos(p.angle) * 110, p.y + math.sin(p.angle) * 110)
             self.ghost = (cx, cy)
             if inp["place"]:
-                self.place(p, cx, cy, p.build_piece)
+                self.place(p, cx, cy, p.build_piece, p.mat_kind)
                 inp["place"] = False
             if inp["rotate"] and p.build_piece == "ramp" and p.swing_cd <= 0:
                 p.ramp_rot = (p.ramp_rot + 1) % 4
@@ -1049,14 +1285,20 @@ class Game:
                 continue
             if dist(a.x, a.y, pr.x, pr.y) < pr.r + 46:
                 pr.hp -= 34
-                wood = random.randint(12, 22)
-                a.mats = min(999, a.mats + wood)
-                self.add_text(a.x, a.y - 30, f"+{wood}", GOLD)
+                kind = {"tree": "wood", "rock": "stone", "crate": "wood", "barrel": "metal"}.get(pr.kind, "wood")
+                got = random.randint(12, 22) if kind == "wood" else random.randint(7, 13)
+                a.stock[kind] = min(400, a.stock.get(kind, 0) + got)
+                a.mats = sum(a.stock.values())
+                self.add_text(a.x, a.y - 30, f"+{got} {MAT_NAMES[kind].lower()}", MAT_COLORS[kind])
                 self.add_particles(pr.x, pr.y, 7, (122, 196, 127) if pr.kind == "tree" else (170, 178, 186),
                                    speed=150, life=0.45, size=3, grav=300)
                 return
 
     def try_pickup(self, a):
+        sp = self.supply
+        if sp and not sp["opened"] and sp["drop"] <= 0.05 and dist(a.x, a.y, sp["x"], sp["y"]) < 74:
+            self.open_supply(a)
+            return
         for c in self.world.chests:
             if not c.opened and dist(a.x, a.y, c.x, c.y) < 64:
                 c.opened = True
@@ -1068,6 +1310,8 @@ class Game:
                 self.world.loot.append(GroundItem(drops[1][0], drops[1][1],
                                                   "shield" if random.random() < 0.6 else "medkit"))
                 self.add_text(c.x, c.y - 40, "Сундук открыт!", GOLD)
+                if _sfx:
+                    _sfx.play("chest")
                 return
         nearest, best = None, 62 * 62
         for item in self.world.loot:
@@ -1094,6 +1338,19 @@ class Game:
                                                   a.y + random.uniform(-10, 24), "weapon", old))
             if not a.is_bot:
                 self.add_text(a.x, a.y - 36, a.weapon.name, a.weapon.color)
+                if _sfx:
+                    _sfx.play("pickup")
+            return True
+        if item.kind == "ammo":
+            if a.ammo >= 400:
+                return False
+            gain = 24 if a.is_bot else 36
+            a.ammo = min(400, a.ammo + gain)
+            item.taken = True
+            if not a.is_bot:
+                self.add_text(a.x, a.y - 36, f"+{gain} патронов", GOLD)
+                if _sfx:
+                    _sfx.play("pickup")
             return True
         if item.kind == "shield":
             if a.shield >= a.max_shield:
@@ -1107,9 +1364,21 @@ class Game:
         if not a.is_bot:
             self.add_text(a.x, a.y - 36, "+25 щит" if item.kind == "shield" else "+50 HP",
                           BLUE if item.kind == "shield" else GREEN)
+            if _sfx:
+                _sfx.play("pickup")
         return True
 
     def update_loot(self, dt):
+        if self.supply:
+            sp = self.supply
+            if sp["drop"] > 0:
+                sp["drop"] = max(0.0, sp["drop"] - dt * 0.5)
+            sp["bob"] += dt * 2.4
+            if not sp["opened"]:
+                for b in self.players:
+                    if b.alive and not b.is_bot and dist(b.x, b.y, sp["x"], sp["y"]) < 70                             and sp["drop"] <= 0.05:
+                        self.open_supply(b)
+                        break
         self.world.loot = [l for l in self.world.loot if not l.taken]
         for l in self.world.loot:
             l.bob += dt * 2.2
@@ -1177,9 +1446,20 @@ class Game:
         if hit_actor and hit_t <= closest:
             hx, hy = x0 + nx * hit_t, y0 + ny * hit_t
             frac = clamp(b.travel / b.max_range, 0, 1)
-            self.apply_damage(hit_actor, b.damage * (1 - b.falloff * frac * 0.75), b.owner, "bullet", hx, hy)
+            dmg = b.damage * (1 - b.falloff * frac * 0.75)
+            crit = random.random() < (0.22 if b.owner == 0 else 0.14)
+            if crit:
+                dmg *= HITZONE_MULT["head"]
+                if b.owner == 0:
+                    self.stats["headshots"] += 1
+                    self.add_text(hx, hy - 26, "КРИТ!", GOLD)
+                    if _sfx:
+                        _sfx.play("hit")
+            self.apply_damage(hit_actor, dmg, b.owner, "bullet", hx, hy)
             self.add_particles(hx, hy, 6, (255, 138, 128), speed=150, life=0.3, size=2.4,
                                angle=math.atan2(-ny, -nx), spread=0.9)
+            if _sfx and hit_actor is self.player:
+                _sfx.play("hit")
             return True
         if closest < 1e9:
             hx, hy = x0 + nx * closest, y0 + ny * closest
@@ -1203,11 +1483,21 @@ class Game:
                 continue
             enemy = None
             best = 620 * 620
+            scan = getattr(b, "scan_t", 0.0) - dt
+            b.scan_t = scan
+            refresh = scan <= 0
+            if refresh:
+                b.scan_t = 0.18 + (b.id % 5) * 0.02  # разносим проверки по кадрам
             for other in self.players:
                 if other is b or not other.alive:
                     continue
                 d2 = (other.x - b.x) ** 2 + (other.y - b.y) ** 2
                 if d2 >= best:
+                    continue
+                if other is b.enemy and d2 < (620 * 1.7) ** 2:
+                    best, enemy = d2, other  # уже видели — не перепроверяем линию видимости
+                    continue
+                if not refresh:
                     continue
                 alerted = other.alert_t > 0 and d2 < (620 * 1.5) ** 2
                 if not alerted and not self.can_see(b, other):
@@ -1227,7 +1517,7 @@ class Game:
                     if b.mode == "fight":
                         b.mode = "roam"
 
-            if self.alive_count <= 6 and b.mode != "fight":
+            if self.alive_count <= 9 and b.mode != "fight":
                 nearest, nd = None, 1e18
                 for other in self.players:
                     if other is b or not other.alive:
@@ -1235,9 +1525,11 @@ class Game:
                     d2 = (other.x - b.x) ** 2 + (other.y - b.y) ** 2
                     if d2 < nd:
                         nd, nearest = d2, other
-                if nearest:
+                b.hunt_t = getattr(b, "hunt_t", 0.0) - dt
+                if nearest and b.hunt_t <= 0:
                     b.mode = "hunt"
                     b.target = (nearest.x, nearest.y)
+                    b.hunt_t = 2.5
 
             d_to_storm = dist(b.x, b.y, s["x"], s["y"])
             if d_to_storm > s["r"] * 0.8:
@@ -1307,6 +1599,14 @@ class Game:
                             if d2 < bd and item.weapon.score() > (b.weapon.score() if b.weapon else 0) * 1.02:
                                 bd, best_item = d2, item
                         b.loot_target = best_item
+                    if b.ammo < 12 and not b.loot_target:
+                        for item in self.world.loot:
+                            if item.taken or item.kind != "ammo":
+                                continue
+                            d2 = (item.x - b.x) ** 2 + (item.y - b.y) ** 2
+                            if d2 < 560 ** 2:
+                                b.loot_target = item
+                                break
                 t = b.loot_target or b.target
                 d = dist(b.x, b.y, t.x if hasattr(t, "x") else t[0], t.y if hasattr(t, "y") else t[1])
                 if d < 60 and b.loot_target:
@@ -1325,14 +1625,12 @@ class Game:
                     mx, my = math.cos(ang), math.sin(ang)
                     b.angle = angle_lerp(b.angle, raw, 5 * dt)
                 speed = 305 if b.mode == "storm" else 285 if b.mode == "hunt" else 190
-                if b.weapon and b.weapon.ammo < b.weapon.mag * 0.2:
+                if b.weapon and (b.weapon.ammo <= 0 or (b.weapon.ammo < b.weapon.mag * 0.25 and b.ammo > 0)):
                     self.start_reload(b)
             if b.reloading:
                 b.reload_t -= dt
                 if b.reload_t <= 0:
-                    b.reloading = False
-                    if b.weapon:
-                        b.weapon.ammo = b.weapon.mag
+                    self.finish_reload(b)
 
             for other in self.players:
                 if other is b or not other.alive:
@@ -1488,12 +1786,25 @@ class Sfx:
             self.enabled = False
         self.sounds = {}
         if self.enabled:
-            for name, fn in (("pistol", self._shot), ("smg", self._shot), ("rifle", self._shot),
-                             ("shotgun", self._shot), ("sniper", self._shot)):
-                self.sounds[name] = fn(0.09 if name != "shotgun" else 0.22)
-            self.sounds["build"] = self._tone(220, 150, 0.1)
+            self.sounds["pistol"] = self._gun(0.09, 0.10, 1400)
+            self.sounds["deagle"] = self._gun(0.16, 0.06, 900)
+            self.sounds["smg"] = self._gun(0.06, 0.16, 2200)
+            self.sounds["rifle"] = self._gun(0.10, 0.11, 1700)
+            self.sounds["shotgun"] = self._gun(0.24, 0.05, 700)
+            self.sounds["sniper"] = self._gun(0.38, 0.03, 520)
+            self.sounds["lmg"] = self._gun(0.08, 0.14, 1900)
+            self.sounds["build"] = self._thunk()
+            self.sounds["break"] = self._noise(0.22, 0.22, 300)
+            self.sounds["pickup"] = self._arp([784, 1046], 0.09, 0.16)
+            self.sounds["chest"] = self._arp([523, 659, 784, 1046], 0.1, 0.2)
+            self.sounds["hit"] = self._tone(1200, 500, 0.05, 0.18)
+            self.sounds["kill"] = self._arp([659, 880, 1174], 0.08, 0.22)
+            self.sounds["level"] = self._arp([523, 659, 784, 1046, 1318], 0.1, 0.22)
+            self.sounds["dash"] = self._noise(0.16, 0.3, 900)
+            self.sounds["storm"] = self._tone(180, 90, 0.6, 0.16)
+            self.sounds["step"] = self._noise(0.06, 0.10, 420)
             self.sounds["lose"] = self._tone(300, 90, 0.5)
-            self.sounds["win"] = self._arp([523, 659, 784, 1046])
+            self.sounds["win"] = self._arp([523, 659, 784, 1046], 0.18, 0.22)
 
     def _tone(self, f0, f1, dur, volume=0.25):
         import array
@@ -1517,6 +1828,76 @@ class Sfx:
     def win(self):
         self.play("win")
 
+    def start_ambient(self):
+        """Тихий ветер фоном: держит тишину «живой», без внешних файлов."""
+        if not self.enabled or "_amb" in self.sounds:
+            return
+        import array
+        rate = 22050
+        dur = 6.0
+        n = int(rate * dur)
+        data = array.array("h")
+        prev = 0.0
+        k = 1 - math.exp(-2 * math.pi * 260 / rate)
+        for i in range(n):
+            t = i / n
+            fade = min(1.0, t * 6) * min(1.0, (1 - t) * 6)
+            wob = 0.6 + 0.4 * math.sin(2 * math.pi * 0.17 * i / rate)
+            prev += k * (random.uniform(-1, 1) - prev)
+            data.append(int(32767 * 0.055 * fade * wob * prev))
+        snd = pygame.mixer.Sound(buffer=data.tobytes())
+        self.sounds["_amb"] = snd
+        ch = snd.play(loops=-1)
+        self._amb_channel = ch
+
+    def stop_ambient(self):
+        ch = getattr(self, "_amb_channel", None)
+        if ch:
+            ch.fadeout(400)
+
+    def _gun(self, dur, brightness, cutoff):
+        """Выстрел: шум + низкий удар + затухание по экспоненте (низкочастотный фильтр)."""
+        import array
+        rate = 22050
+        n = int(rate * dur)
+        data = array.array("h")
+        prev = 0.0
+        k = 1 - math.exp(-2 * math.pi * cutoff / rate)
+        for i in range(n):
+            t = i / n
+            env = math.exp(-4.2 * t) * max(0.0, 1 - t) ** 0.4
+            noise = random.uniform(-1, 1)
+            prev += k * (noise - prev)
+            body = math.sin(2 * math.pi * (120 - 60 * t) * (i / rate)) * 0.5
+            data.append(int(32767 * clamp(brightness * env * (prev + body), -1, 1)))
+        return pygame.mixer.Sound(buffer=data.tobytes())
+
+    def _noise(self, dur, vol, cutoff):
+        import array
+        rate = 22050
+        n = int(rate * dur)
+        data = array.array("h")
+        prev = 0.0
+        k = 1 - math.exp(-2 * math.pi * cutoff / rate)
+        for i in range(n):
+            env = max(0.0, 1 - i / n) ** 1.6
+            prev += k * (random.uniform(-1, 1) - prev)
+            data.append(int(32767 * vol * env * prev))
+        return pygame.mixer.Sound(buffer=data.tobytes())
+
+    def _thunk(self):
+        import array
+        rate = 22050
+        dur = 0.14
+        n = int(rate * dur)
+        data = array.array("h")
+        for i in range(n):
+            t = i / rate
+            env = max(0.0, 1 - i / n) ** 2.4
+            s = math.sin(2 * math.pi * 210 * t) * 0.6 + math.sin(2 * math.pi * 132 * t) * 0.4
+            data.append(int(32767 * 0.24 * env * s))
+        return pygame.mixer.Sound(buffer=data.tobytes())
+
     def _shot(self, dur):
         import array
         rate = 22050
@@ -1529,17 +1910,16 @@ class Sfx:
             data.append(int(32767 * 0.28 * env * noise))
         return pygame.mixer.Sound(buffer=data.tobytes())
 
-    def _arp(self, notes):
+    def _arp(self, notes, dur=0.18, volume=0.22):
         import array
         rate = 22050
-        dur = 0.18
         n = int(rate * dur)
         data = array.array("h")
         for f in notes:
             for i in range(n):
                 t = i / rate
                 env = max(0.0, 1.0 - i / n) ** 2
-                data.append(int(32767 * 0.22 * env * math.sin(2 * math.pi * f * t)))
+                data.append(int(32767 * volume * env * math.sin(2 * math.pi * f * t)))
         return pygame.mixer.Sound(buffer=data.tobytes())
 
     def play(self, name, distance=0.0):
@@ -1575,6 +1955,8 @@ class Input:
         self.reload = False
         self.pickup = False
         self.place = False
+        self.dash = False
+        self.mat = False
 
     def read(self, game, mouse_world):
         keys = pygame.key.get_pressed()
@@ -1605,16 +1987,24 @@ class Input:
             self.piece = "floor"
         elif k == pygame.K_c:
             self.piece = "ramp"
+        elif k == pygame.K_z:
+            self.piece = "cone"
         elif k == pygame.K_r:
             self.reload = True
         elif k == pygame.K_f:
             self.pickup = True
+        elif k in (pygame.K_SPACE, pygame.K_LCTRL, pygame.K_RCTRL):
+            self.dash = True
+        elif k == pygame.K_x:
+            self.mat = True
 
     def consume(self):
         self.build_toggle = self.pickaxe = self.gun = False
         self.reload = self.pickup = False
         self.piece = None
         self.place = False
+        self.dash = False
+        self.mat = False
 
 
 class Camera:
@@ -1651,28 +2041,70 @@ class View:
         self._world = None
         self.ground = None
         self.clock = pygame.time.Clock()
+        self._vignette = None
+        self._storm_overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self._lights = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self.flash_sprites = []
+        self.flash_bolts = []
 
     def _render_ground(self):
         """Pre-render the map background once (grass, lakes, roads, buildings)."""
         world = self.world_for
         surf = pygame.Surface((MAP_W, MAP_H))
-        surf.fill((118, 186, 102))
+        surf.fill((96, 166, 88))
         rnd = random.Random(world.seed)
-        for _ in range(9000):
+        # крупные пятна биома
+        for _ in range(140):
+            cx, cy = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
+            r = rnd.randint(120, 420)
+            tone = rnd.choice(((88, 158, 80), (110, 180, 98), (82, 146, 84), (120, 178, 92)))
+            blob = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+            pygame.draw.circle(blob, (*tone, 70), (r, r), r)
+            surf.blit(blob, (cx - r, cy - r))
+        # сетка травы
+        for gx in range(0, MAP_W, 34):
+            for gy in range(0, MAP_H, 34):
+                if rnd.random() < 0.55:
+                    x = gx + rnd.randint(-8, 8)
+                    y = gy + rnd.randint(-8, 8)
+                    c = (rnd.choice(((70, 132, 70), (150, 202, 120), (86, 150, 84))))
+                    pygame.draw.line(surf, c, (x, y), (x + rnd.randint(-2, 2), y - rnd.randint(3, 7)))
+        # редкие цветы и камешки
+        for _ in range(520):
             x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
-            c = (58, 104, 56) if rnd.random() < 0.5 else (168, 214, 138)
-            pygame.draw.line(surf, c, (x, y), (x, y - rnd.randint(2, 5)))
+            if rnd.random() < 0.55:
+                col = rnd.choice(((232, 226, 170), (236, 186, 200), (200, 212, 240)))
+                pygame.draw.circle(surf, col, (x, y), 2)
+            else:
+                pygame.draw.circle(surf, (146, 150, 138), (x, y), rnd.randint(2, 4))
         for zx, zy, zr, _ in world.zones:
             glow = pygame.Surface((zr * 2, zr * 2), pygame.SRCALPHA)
-            pygame.draw.circle(glow, (150, 210, 140, 46), (zr, zr), zr)
+            for k in range(3):
+                pygame.draw.circle(glow, (150, 210, 140, 14), (zr, zr), int(zr * (1 - k * 0.22)))
             surf.blit(glow, (zx - zr, zy - zr))
         for lx, ly, lr in world.lakes:
             pygame.draw.circle(surf, (203, 189, 147), (lx, ly), lr + 6)
             pygame.draw.circle(surf, (58, 144, 189), (lx, ly), lr)
             pygame.draw.circle(surf, (99, 179, 214), (lx, ly), lr, 4)
+        # тропинки-дороги: связываем локации в маршрутную сеть
+        road = pygame.Surface((MAP_W, MAP_H), pygame.SRCALPHA)
+        pts = [(z[0], z[1]) for z in world.zones]
+        for i in range(len(pts)):
+            for j in range(i + 1, len(pts)):
+                if dist(*pts[i], *pts[j]) < 900:
+                    pygame.draw.line(road, (214, 200, 164, 130), pts[i], pts[j], 22)
+        surf.blit(road, (0, 0))
         for b in world.buildings:
             pygame.draw.rect(surf, (215, 201, 177), (b.x, b.y, b.w, b.h))
-            pygame.draw.rect(surf, (160, 140, 108), (b.x, b.y, b.w, b.h), 2)
+            pygame.draw.rect(surf, (160, 140, 108), (b.x, b.y, b.w, b.h), 3)
+            # черепица/доски внутри здания
+            for tx in range(b.x + 8, b.x + b.w - 8, 26):
+                pygame.draw.line(surf, (196, 182, 158), (tx, b.y + 6), (tx, b.y + b.h - 6), 1)
+        for lx, ly, name in getattr(world, "landmarks", []):
+            ring = pygame.Surface((360, 360), pygame.SRCALPHA)
+            pygame.draw.circle(ring, (222, 204, 164, 60), (180, 180), 150, 4)
+            pygame.draw.circle(ring, (222, 204, 164, 44), (180, 180), 112, 3)
+            surf.blit(ring, (lx - 180, ly - 180))
         return surf
 
     @property
@@ -1695,24 +2127,93 @@ class View:
         self.draw_props(game, cam, max_y=game.player.y if game.player else MAP_H)
         self.draw_buildings(game, cam)
         self.draw_builds(game, cam, under=False)
+        if game.player and game.player.alive:
+            psx, psy = cam.to_screen(game.player.x, game.player.y)
+            spot = pygame.Surface((120, 120), pygame.SRCALPHA)
+            pygame.draw.circle(spot, (255, 255, 255, 16), (60, 60), 56)
+            self.screen.blit(spot, (psx - 60, psy - 60))
         if game.player and game.player.alive and game.player.build_mode:
             self.draw_ghost(game, cam)
         self.draw_actors(game, cam)
         self.draw_bullets(game, cam)
         self.draw_particles(game, cam)
         self.draw_texts(game, cam)
+        self.draw_lighting(game, cam)
         self.draw_hud(game, mouse_screen)
 
     def draw_storm(self, game, cam):
         s = game.storm
         cx, cy = cam.to_screen(s["x"], s["y"])
-        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        overlay.fill((112, 70, 205, 78))
+        overlay = self._storm_overlay
+        overlay.fill((104, 58, 196, 92))
         pygame.draw.circle(overlay, (0, 0, 0, 0), (int(cx), int(cy)), int(s["r"]))
+        for i, (wdt, alpha) in enumerate(((14, 26), (8, 44), (3, 90))):
+            pygame.draw.circle(overlay, (196, 156, 255, alpha), (int(cx), int(cy)), int(s["r"] + i * 2), wdt)
         self.screen.blit(overlay, (0, 0))
-        pygame.draw.circle(self.screen, (170, 120, 255), (int(cx), int(cy)), int(s["r"]), 6)
+        pygame.draw.circle(self.screen, (206, 176, 255), (int(cx), int(cy)), int(s["r"]), 3)
         tx, ty = cam.to_screen(s["tx"], s["ty"])
-        pygame.draw.circle(self.screen, (235, 225, 255), (int(tx), int(ty)), int(s["tr"]), 2)
+        # пунктир будущего круга
+        steps = max(36, int(s["tr"] / 26))
+        for i in range(steps):
+            if i % 2:
+                continue
+            a0 = i / steps * math.tau
+            a1 = (i + 1) / steps * math.tau
+            pygame.draw.line(self.screen, (240, 232, 255),
+                             (tx + math.cos(a0) * s["tr"], ty + math.sin(a0) * s["tr"]),
+                             (tx + math.cos(a1) * s["tr"], ty + math.sin(a1) * s["tr"]), 2)
+        # молнии в штормовой зоне
+        if s["state"] == "shrink" and random.random() < 0.14:
+            a = random.uniform(0, math.tau)
+            d = random.uniform(s["r"] * 0.9, s["r"] * 1.9)
+            lx, ly = cx + math.cos(a) * d, cy + math.sin(a) * d
+            pts = [(lx, ly)]
+            for k in range(5):
+                pts.append((pts[-1][0] + random.uniform(-26, 26), pts[-1][1] + random.uniform(18, 40)))
+            pygame.draw.lines(self.screen, (236, 226, 255), False, pts, 3)
+            self.flash_bolts.append(pts)
+
+    def draw_lighting(self, game, cam):
+        """Мягкий свет: тёмная виньетка + свет от выстрелов, сундуков и рамп."""
+        dark = self._vignette if self._vignette else self._build_vignette()
+        self.screen.blit(dark, (0, 0))
+        lights = self._lights
+        lights.fill((0, 0, 0, 0))
+        drew = False
+        for b in game.bullets[-40:]:
+            sx, sy = cam.to_screen(b.x, b.y)
+            if -40 < sx < WIDTH + 40 and -40 < sy < HEIGHT + 40:
+                pygame.draw.circle(lights, (*b.color, 46), (int(sx), int(sy)), 26)
+                drew = True
+        for c in game.world.chests:
+            if c.opened:
+                continue
+            sx, sy = cam.to_screen(c.x, c.y)
+            if -60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60:
+                pulse = 0.6 + 0.4 * math.sin(game.time * 2.2 + c.x)
+                pygame.draw.circle(lights, (255, 208, 120, int(28 * pulse)), (int(sx), int(sy)), 52)
+                drew = True
+        for a in game.players:
+            if not a.alive:
+                continue
+            sx, sy = cam.to_screen(a.x, a.y)
+            if -60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60:
+                pygame.draw.circle(lights, (255, 255, 255, 10), (int(sx), int(sy)), 60)
+                drew = True
+        if drew:
+            self.screen.blit(lights, (0, 0))
+        # вспышки выстрелов
+        for p in self.flash_sprites:
+            p.life -= 1
+        self.flash_sprites = [p for p in self.flash_sprites if p.life > 0]
+
+    def _build_vignette(self):
+        surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        for i in range(22):
+            a = int(58 * (1 - i / 22) ** 2.2)
+            pygame.draw.rect(surf, (4, 8, 16, a), (i * 6, i * 4, WIDTH - i * 12, HEIGHT - i * 8), width=7)
+        self._vignette = surf
+        return surf
 
     def draw_loot(self, game, cam):
         for item in game.world.loot:
@@ -1723,13 +2224,53 @@ class View:
                 continue
             if item.weapon:
                 col = item.weapon.color
+                glow = pygame.Surface((44, 44), pygame.SRCALPHA)
+                pygame.draw.circle(glow, (*col, 40), (22, 22), 21)
+                self.screen.blit(glow, (sx - 22, sy - 22))
                 pygame.draw.circle(self.screen, shade(col, -0.55), (int(sx), int(sy)), 14, 2)
                 pygame.draw.rect(self.screen, col, (int(sx) - 12, int(sy) - 3, 24, 6), border_radius=3)
-                self.fonts.tiny_badge(self.screen, item.weapon.short, int(sx), int(sy) + 20, col)
+                pygame.draw.circle(self.screen, WHITE, (int(sx), int(sy)), 2)
+                tag = item.weapon.short
+                if rarity(item.weapon.rarity)[0] in ("epic", "legendary"):
+                    tag = "★ " + tag
+                self.fonts.tiny_badge(self.screen, tag, int(sx), int(sy) + 20, col)
+            elif item.kind == "ammo":
+                pygame.draw.rect(self.screen, (60, 46, 20), (int(sx) - 11, int(sy) - 8, 22, 16), border_radius=3)
+                pygame.draw.rect(self.screen, GOLD, (int(sx) - 9, int(sy) - 6, 18, 12), border_radius=2)
+                pygame.draw.line(self.screen, (120, 90, 20), (int(sx) - 5, int(sy) - 6),
+                                 (int(sx) - 5, int(sy) + 6), 2)
+                pygame.draw.line(self.screen, (120, 90, 20), (int(sx) + 1, int(sy) - 6),
+                                 (int(sx) + 1, int(sy) + 6), 2)
             else:
                 col = item.color
                 pygame.draw.circle(self.screen, col, (int(sx), int(sy)), 9)
                 pygame.draw.circle(self.screen, WHITE, (int(sx), int(sy)), 9, 2)
+        sp = game.supply
+        if sp and not sp["opened"]:
+            sx, sy = cam.to_screen(sp["x"], sp["y"])
+            drop = sp["drop"]
+            sy -= drop * 620
+            if -200 < sx < WIDTH + 200 and -700 < sy < HEIGHT + 200:
+                shadow = sp["drop"]
+                self.draw_shadow(sx, cam.to_screen(sp["x"], sp["y"])[1] + 12, int(30 * (1 - drop * 0.5)),
+                                 int(12 * (1 - drop * 0.5)), int(90 * (1 - shadow)))
+                if drop > 0:  # парашют
+                    pygame.draw.arc(self.screen, (240, 240, 250), (sx - 46, sy - 96, 92, 78), 0, math.pi, 4)
+                    pygame.draw.polygon(self.screen, (222, 226, 238), [(sx - 46, sy - 58),
+                                                                      (sx - 20, sy - 44),
+                                                                      (sx, sy - 58),
+                                                                      (sx + 20, sy - 44),
+                                                                      (sx + 46, sy - 58)])
+                    pygame.draw.line(self.screen, (180, 186, 200), (sx - 30, sy - 20), (sx - 22, sy), 2)
+                    pygame.draw.line(self.screen, (180, 186, 200), (sx + 30, sy - 20), (sx + 22, sy), 2)
+                pulse = 0.5 + 0.5 * math.sin(game.time * 4 + sp["bob"])
+                glow = pygame.Surface((150, 150), pygame.SRCALPHA)
+                pygame.draw.circle(glow, (255, 209, 102, int(60 + 40 * pulse)), (75, 75), 60)
+                self.screen.blit(glow, (sx - 75, sy - 75))
+                pygame.draw.rect(self.screen, (74, 58, 28), (int(sx) - 32, int(sy) - 24, 64, 48), border_radius=8)
+                pygame.draw.rect(self.screen, (255, 196, 66), (int(sx) - 28, int(sy) - 20, 56, 40), border_radius=6)
+                pygame.draw.rect(self.screen, (255, 236, 180), (int(sx) - 28, int(sy) - 20, 56, 8), border_radius=4)
+                self.fonts.tiny_badge(self.screen, "АЭРОДРОП", int(sx), int(sy) - 44, GOLD)
         for c in game.world.chests:
             sx, sy = cam.to_screen(c.x, c.y)
             if not (-40 < sx < WIDTH + 40 and -40 < sy < HEIGHT + 40):
@@ -1762,11 +2303,34 @@ class View:
                 for i in (1, 2):
                     y = int((CELL - 6) / 3 * i)
                     pygame.draw.line(surf, shade(base, -0.22), (5, y), (CELL - 5, y), 2)
+                if p.mat == "metal":
+                    pygame.draw.line(surf, (235, 248, 255), (6, 6), (CELL - 10, 6), 2)
+                elif p.mat == "stone":
+                    pygame.draw.circle(surf, shade(base, 0.18), (int(CELL * 0.3), int(CELL * 0.45)), 5)
+                    pygame.draw.circle(surf, shade(base, 0.18), (int(CELL * 0.66), int(CELL * 0.28)), 4)
                 self.screen.blit(surf, (sx, sy))
                 if p.hp < p.max_hp:
                     k = p.hp / p.max_hp
                     pygame.draw.rect(self.screen, (42, 33, 24), (sx + 6, sy + CELL - 14, CELL - 12, 5))
                     pygame.draw.rect(self.screen, (255, 120, 90), (sx + 6, sy + CELL - 14, (CELL - 12) * k, 5))
+        for p in list(game.builds.values()):
+            if p.dead or p.layer != "cone":
+                continue
+            sx, sy = cam.to_screen(p.cx * CELL, p.cy * CELL)
+            if not (-CELL < sx < WIDTH + CELL and -CELL < sy < HEIGHT + CELL):
+                continue
+            dome = pygame.Surface((CELL + 8, CELL + 8), pygame.SRCALPHA)
+            pygame.draw.circle(dome, shade(p.color, 0.22), (int(CELL / 2) + 4, int(CELL / 2) + 4),
+                               int(CELL * 0.56))
+            pygame.draw.circle(dome, shade(p.color, -0.45), (int(CELL / 2) + 4, int(CELL / 2) + 4),
+                               int(CELL * 0.56), 3)
+            pygame.draw.circle(dome, (255, 255, 255, 60), (int(CELL * 0.36), int(CELL * 0.34)),
+                               int(CELL * 0.18))
+            self.screen.blit(dome, (sx - 4, sy - 4))
+            if p.hp < p.max_hp:
+                k = p.hp / p.max_hp
+                pygame.draw.rect(self.screen, (30, 34, 42), (sx + 6, sy + CELL - 12, CELL - 12, 5))
+                pygame.draw.rect(self.screen, (255, 120, 90), (sx + 6, sy + CELL - 12, (CELL - 12) * k, 5))
         for p in list(game.builds.values()):
             if p.dead or p.layer != "ramp":
                 continue
@@ -1792,13 +2356,19 @@ class View:
             if not (-60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60):
                 continue
             if p.kind == "tree":
-                pygame.draw.ellipse(self.screen, (0, 0, 0, 60), (sx - p.r, sy + p.r * 0.3, p.r * 2, p.r))
-                pygame.draw.rect(self.screen, (107, 74, 43), (sx - 4, sy, 8, p.r * 0.8))
-                pygame.draw.circle(self.screen, shade(p.color, -0.22), (int(sx + 2), int(sy + 5)), int(p.r))
-                pygame.draw.circle(self.screen, p.color, (int(sx - 2), int(sy - 4)), int(p.r * 0.92))
-                pygame.draw.circle(self.screen, shade(p.color, 0.22), (int(sx - p.r * 0.3),
-                                                                      int(sy - p.r * 0.42)),
-                                   int(p.r * 0.42))
+                sway = math.sin(game.time * 1.4 + p.sway) * 2.6
+                self.draw_shadow(sx + 4, sy + p.r * 0.9, int(p.r * 1.1), int(p.r * 0.42), 66)
+                pygame.draw.rect(self.screen, (96, 66, 38), (sx - 4, sy + p.r * 0.2, 8, p.r * 0.75))
+                pygame.draw.rect(self.screen, (124, 88, 52), (sx - 4, sy + p.r * 0.2, 3, p.r * 0.75))
+                for k, (dx, dy, rr, amt) in enumerate(((0.12, 0.1, 1.0, -0.28), (-0.06, -0.02, 0.94, 0.0),
+                                                       (-0.3, -0.34, 0.55, 0.26))):
+                    pygame.draw.circle(self.screen, shade(p.color, amt),
+                                       (int(sx + dx * p.r + sway * (0.4 + k * 0.3)),
+                                        int(sy + dy * p.r - p.r * 0.25)), int(p.r * rr))
+                if p.hp < p.max_hp:
+                    pygame.draw.rect(self.screen, (30, 40, 28), (sx - p.r * 0.5, sy - p.r * 1.3, p.r, 4))
+                    pygame.draw.rect(self.screen, (150, 220, 130),
+                                     (sx - p.r * 0.5, sy - p.r * 1.3, p.r * (p.hp / p.max_hp), 4))
             elif p.kind == "rock":
                 pts = [(sx - p.r, sy + p.r * 0.4), (sx - p.r * 0.6, sy - p.r * 0.7),
                        (sx + p.r * 0.2, sy - p.r), (sx + p.r, sy - p.r * 0.1),
@@ -1821,8 +2391,12 @@ class View:
                 if not (b.x - 8 <= wx <= b.x + b.w and b.y - 8 <= wy <= b.y + b.h):
                     continue
                 sx, sy = cam.to_screen(wx, wy)
-                pygame.draw.rect(self.screen, (196, 173, 139), (sx, sy, ww, wh))
-                pygame.draw.rect(self.screen, (74, 62, 46), (sx, sy, ww, wh), 2)
+                shadow = pygame.Surface((ww + 10, wh + 16), pygame.SRCALPHA)
+                pygame.draw.rect(shadow, (20, 26, 16, 60), (0, 6, ww + 8, wh + 8))
+                self.screen.blit(shadow, (sx - 2, sy - 4))
+                pygame.draw.rect(self.screen, (198, 176, 142), (sx, sy, ww, wh))
+                pygame.draw.rect(self.screen, (222, 203, 172), (sx, sy, ww, max(3, wh * 0.35)))
+                pygame.draw.rect(self.screen, (86, 70, 50), (sx, sy, ww, wh), 2)
 
     def draw_ghost(self, game, cam):
         if not hasattr(game, "ghost") or not game.ghost:
@@ -1836,54 +2410,126 @@ class View:
         pygame.draw.rect(surf, (*col, 220), (0, 0, CELL, CELL), 2, border_radius=5)
         self.screen.blit(surf, (sx, sy))
 
+    def draw_shadow(self, sx, sy, rx, ry, alpha=70):
+        surf = pygame.Surface((rx * 2, ry * 2), pygame.SRCALPHA)
+        pygame.draw.ellipse(surf, (6, 14, 10, alpha), (0, 0, rx * 2, ry * 2))
+        self.screen.blit(surf, (sx - rx, sy - ry))
+
+    def draw_actor(self, game, cam, a):
+        sx, sy = cam.to_screen(a.x, a.y)
+        if not (-90 < sx < WIDTH + 90 and -90 < sy < HEIGHT + 90):
+            return
+        r = a.r
+        step = math.sin(a.step_phase * 2)
+        bob = step * (2.4 if a.moving else 0.4)
+        bob -= 3 if a.dash_t > 0 else 0
+        sy += bob
+        # направление взгляда
+        ang = a.angle
+        fx, fy = math.cos(ang), math.sin(ang)
+        px, py = -fy, fx  # перпендикуляр
+
+        self.draw_shadow(sx, cam.to_screen(a.x, a.y)[1] + r * 0.75, int(r * 1.15), int(r * 0.5), 76)
+
+        # ноги
+        if a.moving:
+            for side in (-1, 1):
+                k = step * side * 5
+                lx = sx + px * side * r * 0.4 + fx * k
+                ly = sy + py * side * r * 0.4 + r * 0.85 + fy * k * 0.4
+                pygame.draw.line(self.screen, shade(a.skin_main, -0.65), (sx + px * side * r * 0.35, sy + r * 0.35),
+                                 (lx, ly), 6)
+                pygame.draw.circle(self.screen, (38, 44, 58), (int(lx), int(ly)), 4)
+
+        # рюкзак
+        bx, by = sx - fx * r * 0.75, sy - fy * r * 0.75 + 2
+        pygame.draw.circle(self.screen, shade(a.skin_main, -0.5), (int(bx), int(by)), int(r * 0.52))
+
+        # корпус
+        pygame.draw.circle(self.screen, shade(a.skin_main, -0.55), (int(sx), int(sy)), int(r) + 3)
+        pygame.draw.circle(self.screen, a.skin_main, (int(sx), int(sy)), int(r))
+        # блик сверху-слева
+        pygame.draw.circle(self.screen, shade(a.skin_main, 0.28),
+                           (int(sx - r * 0.3), int(sy - r * 0.34)), int(r * 0.45))
+        # ремень/жилет
+        pygame.draw.line(self.screen, shade(a.skin_main, -0.3),
+                         (sx + px * r * 0.7, sy + py * r * 0.7), (sx - px * r * 0.7, sy - py * r * 0.7), 3)
+
+        # руки с оружием
+        hand_x, hand_y = sx + fx * (r * 0.95) + px * r * 0.5, sy + fy * (r * 0.95) + py * r * 0.5
+        if a.weapon:
+            reach = 24 + a.weapon.length * 0.55
+            wx, wy = sx + fx * reach, sy + fy * reach
+            pygame.draw.line(self.screen, shade(a.skin_main, -0.35), (hand_x, hand_y), (wx, wy), 8)
+            pygame.draw.line(self.screen, (34, 40, 52), (hand_x, hand_y), (wx, wy), 5)
+            pygame.draw.line(self.screen, a.weapon.color, (hand_x + fx * 6, hand_y + fy * 6),
+                             (wx, wy), 2)
+        else:
+            pygame.draw.circle(self.screen, shade(a.skin_main, -0.2), (int(hand_x), int(hand_y)), 5)
+
+        # голова/шлем
+        hx, hy = sx + fx * r * 0.35, sy + fy * r * 0.35 - 2
+        pygame.draw.circle(self.screen, shade(a.skin_main, -0.62), (int(hx), int(hy)), int(r * 0.62))
+        pygame.draw.arc(self.screen, a.skin[1], (hx - r * 0.62, hy - r * 0.62, r * 1.24, r * 1.24),
+                        ang - 1.1, ang + 1.1, 4)
+        # визор
+        vx, vy = hx + fx * r * 0.34, hy + fy * r * 0.34
+        pygame.draw.circle(self.screen, (150, 220, 255) if a is game.player else (255, 205, 130),
+                           (int(vx), int(vy)), int(r * 0.2))
+
+        if a is game.player:
+            pulse = 0.5 + 0.5 * math.sin(game.time * 3.4)
+            ring = pygame.Surface((int(r * 4), int(r * 4)), pygame.SRCALPHA)
+            col = (140, 230, 255, int(120 + 80 * pulse))
+            pygame.draw.circle(ring, col, (int(r * 2), int(r * 2)), int(r * 1.55 + pulse * 2), 3)
+            self.screen.blit(ring, (sx - r * 2, sy - r * 2))
+            tag = self.fonts.tiny.render("ТЫ", True, (12, 20, 32))
+            badge = pygame.Surface((tag.get_width() + 10, 15), pygame.SRCALPHA)
+            pygame.draw.rect(badge, (150, 226, 255, 235), (0, 0, badge.get_width(), 15), border_radius=7)
+            badge.blit(tag, (5, 1))
+            self.screen.blit(badge, (sx - badge.get_width() / 2, sy + r + 8))
+
+        if a.hurt_t > 0:
+            over = pygame.Surface((int(r * 4), int(r * 4)), pygame.SRCALPHA)
+            pygame.draw.circle(over, (255, 255, 255, int(min(1.0, a.hurt_t) * 210)),
+                               (int(r * 2), int(r * 2)), int(r))
+            self.screen.blit(over, (sx - r * 2, sy - r * 2))
+
+        if a is not game.player:
+            bw = 46
+            by_ = sy - r - 26
+            self.draw_shadow(sx, by_ + 4, bw // 2 + 2, 5, 60)
+            pygame.draw.rect(self.screen, (10, 14, 22), (sx - bw / 2 - 1, by_ - 1, bw + 2, 8), border_radius=4)
+            pygame.draw.rect(self.screen, RED, (sx - bw / 2, by_, bw * clamp(a.hp / a.max_hp, 0, 1), 6),
+                             border_radius=3)
+            if a.shield > 0:
+                pygame.draw.rect(self.screen, BLUE, (sx - bw / 2, by_ - 5,
+                                                     bw * clamp(a.shield / a.max_shield, 0, 1), 3),
+                                 border_radius=2)
+            label = self.fonts.tiny.render(a.name, True, (222, 232, 244))
+            shadow_lbl = self.fonts.tiny.render(a.name, True, (0, 0, 0))
+            self.screen.blit(shadow_lbl, (sx - label.get_width() / 2 + 1, by_ - 31))
+            self.screen.blit(label, (sx - label.get_width() / 2, by_ - 32))
+
     def draw_actors(self, game, cam):
         actors = [a for a in game.players if a.alive]
         actors.sort(key=lambda a: a.y)
         for a in actors:
-            sx, sy = cam.to_screen(a.x, a.y)
-            bob = math.sin(a.step_phase * 2) * (2.2 if a.moving else 0)
-            sy += bob
-            if not (-50 < sx < WIDTH + 50 and -50 < sy < HEIGHT + 50):
-                continue
-            pygame.draw.ellipse(self.screen, (0, 0, 0), (sx - 16, sy + 6, 32, 13))
-            # weapon
-            if a.weapon:
-                wx = sx + math.cos(a.angle) * (24 + a.weapon.length * 0.4)
-                wy = sy + math.sin(a.angle) * (24 + a.weapon.length * 0.4)
-                pygame.draw.line(self.screen, (43, 50, 64), (sx, sy), (wx, wy), 9)
-                pygame.draw.line(self.screen, a.weapon.color, (sx, sy), (wx, wy), 4)
-            pygame.draw.circle(self.screen, shade(a.skin_main, -0.45), (int(sx), int(sy)), int(a.r) + 3)
-            pygame.draw.circle(self.screen, a.skin_main, (int(sx), int(sy)), int(a.r))
-            vx = sx + math.cos(a.angle) * a.r * 0.4
-            vy = sy + math.sin(a.angle) * a.r * 0.4
-            pygame.draw.circle(self.screen, (28, 36, 48), (int(vx), int(vy)), int(a.r * 0.55))
-            pygame.draw.circle(self.screen, (150, 220, 255) if a is game.player else (255, 190, 120),
-                               (int(vx), int(vy)), int(a.r * 0.26))
-            if a is game.player:
-                pygame.draw.circle(self.screen, (255, 255, 255), (int(sx), int(sy)), int(a.r) + 6, 2)
-                tag = self.fonts.tiny.render("ТЫ", True, (232, 242, 255))
-                self.screen.blit(tag, (sx - tag.get_width() / 2, sy + a.r + 10))
-            if a.hurt_t > 0:
-                over = pygame.Surface((60, 60), pygame.SRCALPHA)
-                pygame.draw.circle(over, (255, 255, 255, int(min(1.0, a.hurt_t) * 200)), (30, 30), int(a.r))
-                self.screen.blit(over, (sx - 30, sy - 30))
-            if a is not game.player:
-                bw = 44
-                pygame.draw.rect(self.screen, (0, 0, 0), (sx - bw / 2, sy - a.r - 20, bw, 6), border_radius=3)
-                pygame.draw.rect(self.screen, RED, (sx - bw / 2, sy - a.r - 20, bw * clamp(a.hp / a.max_hp, 0, 1), 6),
-                                 border_radius=3)
-                if a.shield > 0:
-                    pygame.draw.rect(self.screen, BLUE, (sx - bw / 2, sy - a.r - 25,
-                                                         bw * clamp(a.shield / a.max_shield, 0, 1), 3),
-                                     border_radius=2)
-                label = self.fonts.tiny.render(a.name, True, WHITE)
-                self.screen.blit(label, (sx - label.get_width() / 2, sy - a.r - 38))
+            self.draw_actor(game, cam, a)
 
     def draw_bullets(self, game, cam):
         for b in game.bullets:
             sx, sy = cam.to_screen(b.x, b.y)
-            pygame.draw.line(self.screen, b.color, (sx, sy),
-                             (sx - b.vx * 0.008, sy - b.vy * 0.008), 3 if b.big else 2)
+            if not (-60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60):
+                continue
+            tx, ty = sx - b.vx * 0.012, sy - b.vy * 0.012
+            halo = pygame.Surface((26, 26), pygame.SRCALPHA)
+            pygame.draw.circle(halo, (*b.color, 60), (13, 13), 11 if b.big else 8)
+            self.screen.blit(halo, (sx - 13, sy - 13))
+            pygame.draw.line(self.screen, shade(b.color, 0.55), (tx, ty), (sx, sy),
+                             5 if b.big else 3)
+            pygame.draw.line(self.screen, WHITE, ((tx + sx) / 2, (ty + sy) / 2), (sx, sy),
+                             2 if b.big else 1)
 
     def draw_particles(self, game, cam):
         for p in game.particles:
@@ -1892,9 +2538,12 @@ class View:
                 continue
             a = max(0.0, p.life / p.max_life)
             size = max(1.0, p.size * (0.4 + a * 0.6))
-            surf = pygame.Surface((int(size * 2) + 2, int(size * 2) + 2), pygame.SRCALPHA)
-            pygame.draw.circle(surf, (*p.color[:3], int(255 * a)), (int(size) + 1, int(size) + 1), int(size))
-            self.screen.blit(surf, (sx - size, sy - size))
+            if size < 2.5:
+                pygame.draw.circle(self.screen, shade(p.color, -0.3 * (1 - a)), (int(sx), int(sy)), int(size))
+            else:
+                surf = pygame.Surface((int(size * 2) + 2, int(size * 2) + 2), pygame.SRCALPHA)
+                pygame.draw.circle(surf, (*p.color[:3], int(255 * a)), (int(size) + 1, int(size) + 1), int(size))
+                self.screen.blit(surf, (sx - size, sy - size))
 
     def draw_texts(self, game, cam):
         for t in game.texts:
@@ -1908,6 +2557,10 @@ class View:
             self.screen.blit(surf, (sx - surf.get_width() / 2, sy))
 
     # ---------------------------------------------------------------- HUD
+    @staticmethod
+    def xp_need(game, p):
+        return game.XP_PER_LEVEL * p.level
+
     def panel(self, rect, radius=12, color=(12, 18, 28, 190)):
         surf = pygame.Surface((rect[2], rect[3]), pygame.SRCALPHA)
         pygame.draw.rect(surf, color, (0, 0, rect[2], rect[3]), border_radius=radius)
@@ -1929,6 +2582,58 @@ class View:
         self.screen.blit(kills, (WIDTH / 2 + 40, 18))
         lbl2 = f.tiny.render("УБИЙСТВ", True, MUTED)
         self.screen.blit(lbl2, (WIDTH / 2 + 40, 40))
+        # уровень и опыт
+        need = self.xp_need(game, p)
+        lvl = f.small.render(f"УР {p.level}", True, GOLD)
+        self.panel((WIDTH / 2 - 96, 96, 192, 18), 9, (10, 14, 24, 150))
+        pygame.draw.rect(self.screen, (255, 209, 102),
+                         (WIDTH / 2 - 93, 99, 186 * clamp(p.xp / max(1.0, need), 0, 1), 12), border_radius=6)
+        self.screen.blit(lvl, (WIDTH / 2 - 92, 112))
+        if game.level_up_t > 0:
+            glow = f.mid.render("НОВЫЙ УРОВЕНЬ", True, GOLD)
+            glow.set_alpha(int(255 * min(1.0, game.level_up_t)))
+            self.screen.blit(glow, (WIDTH / 2 - glow.get_width() / 2, 130))
+
+        # рывок
+        dash_w = 62
+        dash_x, dash_y = WIDTH / 2 - dash_w / 2, 148
+        self.panel((dash_x, dash_y, dash_w, 8), 4, (10, 14, 24, 160))
+        ready = 1 - clamp(p.dash_cd / 1.6, 0, 1)
+        pygame.draw.rect(self.screen, (120, 210, 255) if ready >= 1 else (90, 130, 170),
+                         (dash_x + 2, dash_y + 2, (dash_w - 4) * ready, 4), border_radius=2)
+        if ready < 1:
+            dt_txt = f.tiny.render(f"ПРОБЕЛ · {p.dash_cd:.1f}", True, MUTED)
+            self.screen.blit(dt_txt, (WIDTH / 2 - dt_txt.get_width() / 2, dash_y + 10))
+        else:
+            dt_txt = f.tiny.render("ПРОБЕЛ — РЫВОК", True, (150, 220, 255))
+            self.screen.blit(dt_txt, (WIDTH / 2 - dt_txt.get_width() / 2, dash_y + 10))
+
+        # подсказки-цели по ходу матча
+        goal = None
+        if not p.build_mode and p.mats >= 10 and game.stats["built"] == 0 and game.time > 12:
+            goal = "B — режим стройки, поставь укрытие"
+        elif p.ammo <= 10 and p.weapon and p.weapon.ammo <= 3:
+            goal = "патроны на нуле — ищи жёлтые ящики или сундуки"
+        elif p.hp < 45 and not p.in_storm:
+            goal = "мало здоровья: F у аптечки или сундука"
+        elif p.in_storm and game.storm["state"] == "shrink":
+            goal = "ТЫ В ШТОРМЕ — беги к центру белого круга"
+        elif game.supply and not game.supply["opened"] and game.supply["drop"] <= 0.05:
+            goal = "аэродроп на карте — легендарка внутри"
+        elif p.level < 3 and game.time > 45:
+            goal = "опыт за урон и устранения: уровни дают щит и урон"
+        if goal:
+            gs = f.small.render(goal, True, (250, 235, 190))
+            self.panel((WIDTH / 2 - gs.get_width() / 2 - 14, 196, gs.get_width() + 28, 26), 8,
+                       (10, 16, 26, 170))
+            self.screen.blit(gs, (WIDTH / 2 - gs.get_width() / 2, 202))
+
+        # серия убийств
+        if game.streak >= 2:
+            st = f.title.render(f"СЕРИЯ ×{game.streak}", True, GOLD)
+            st.set_alpha(200)
+            self.screen.blit(st, (WIDTH / 2 - st.get_width() / 2, 178))
+
         # storm timer
         s = game.storm
         phase = STORM_PHASES[min(s["phase"], len(STORM_PHASES) - 1)]
@@ -1956,18 +2661,34 @@ class View:
         for b in game.world.buildings:
             pygame.draw.rect(mini, (235, 225, 205), (b.x * scale, b.y * scale,
                                                      max(2, b.w * scale), max(2, b.h * scale)))
+        if game.supply and not game.supply["opened"]:
+            spx, spy = int(game.supply["x"] * scale), int(game.supply["y"] * scale)
+            pulse = 1 + 0.6 * math.sin(game.time * 5)
+            pygame.draw.circle(mini, (255, 209, 102), (spx, spy), int(6 * pulse), 2)
+            pygame.draw.circle(mini, (255, 255, 255), (spx, spy), 2)
+        for lx, ly, _n in getattr(game.world, "landmarks", []):
+            pygame.draw.circle(mini, (255, 214, 120), (int(lx * scale), int(ly * scale)), 4)
+            pygame.draw.circle(mini, (60, 44, 16), (int(lx * scale), int(ly * scale)), 4, 1)
         pygame.draw.circle(mini, (210, 180, 255), (int(s["x"] * scale), int(s["y"] * scale)),
                            int(s["r"] * scale), 1)
         pygame.draw.circle(mini, (240, 230, 255), (int(s["tx"] * scale), int(s["ty"] * scale)),
                            int(s["tr"] * scale), 1)
-        pygame.draw.circle(mini, WHITE, (int(p.x * scale), int(p.y * scale)), 4)
+        # затемнение всего, что вне шторма
+        mask = pygame.Surface((size, size), pygame.SRCALPHA)
+        mask.fill((90, 50, 170, 70))
+        pygame.draw.circle(mask, (0, 0, 0, 0), (int(s["x"] * scale), int(s["y"] * scale)), int(s["r"] * scale))
+        mini.blit(mask, (0, 0))
+        mx_, my_ = int(p.x * scale), int(p.y * scale)
+        pygame.draw.polygon(mini, WHITE, [(mx_ + math.cos(p.angle) * 7, my_ + math.sin(p.angle) * 7),
+                                          (mx_ + math.cos(p.angle + 2.4) * 5, my_ + math.sin(p.angle + 2.4) * 5),
+                                          (mx_ + math.cos(p.angle - 2.4) * 5, my_ + math.sin(p.angle - 2.4) * 5)])
         self.screen.blit(mini, (mx, my))
         zone = min(game.world.zones, key=lambda z: dist(p.x, p.y, z[0], z[1]))[3] if game.world.zones else ""
         zt = f.small.render(zone, True, WHITE)
         self.screen.blit(zt, (mx + size / 2 - zt.get_width() / 2, my + size + 2))
 
         # feed
-        y = 96
+        y = 196
         for entry in game.feed:
             text, color, t0 = entry
             if game.time - t0 > 7:
@@ -1999,8 +2720,10 @@ class View:
             elif kind == "weapon" and p.weapon:
                 pygame.draw.rect(self.screen, (43, 50, 64), (x + 12, y0 + 26, 36, 8), border_radius=3)
                 pygame.draw.rect(self.screen, p.weapon.color, (x + 28, y0 + 27, 18, 6), border_radius=2)
-                ammo = f.small.render(f"{p.weapon.ammo}/{p.weapon.mag}", True, WHITE)
-                self.screen.blit(ammo, (x + slot / 2 - ammo.get_width() / 2, y0 + slot - 16))
+                ammo = f.small.render(f"{p.weapon.ammo}", True, WHITE)
+                self.screen.blit(ammo, (x + slot / 2 - ammo.get_width() / 2, y0 + slot - 18))
+                res = f.tiny.render(f"/ {p.ammo}", True, GOLD if p.ammo <= 15 else MUTED)
+                self.screen.blit(res, (x + slot - res.get_width() - 5, y0 + slot - 15))
             else:
                 pygame.draw.rect(self.screen, (224, 164, 88), (x + 18, y0 + 18, 24, 26), border_radius=3)
                 lbl = f.tiny.render(BUILD[p.build_piece]["label"].upper(), True, WHITE)
@@ -2008,12 +2731,25 @@ class View:
             badge = f.tiny.render(key, True, (223, 231, 240))
             self.screen.blit(badge, (x + slot - 14, y0 + 4))
 
-        # materials
-        mat = f.mid.render(f"{p.mats}", True, GOLD)
-        self.panel((x0 - 118, y0 + 6, 104, 54), 10)
-        self.screen.blit(mat, (x0 - 104, y0 + 11))
-        mlbl = f.tiny.render("МАТЕРИАЛЫ", True, MUTED)
-        self.screen.blit(mlbl, (x0 - 104, y0 + 37))
+        # материалы: три типа + активный
+        self.panel((x0 - 152, y0 + 2, 140, 58), 10)
+        total = f.mid.render(f"{p.mats}", True, GOLD)
+        self.screen.blit(total, (x0 - 142, y0 + 4))
+        for i, kind in enumerate(MATS):
+            col = MAT_COLORS[kind]
+            bx = x0 - 142 + i * 44
+            by = y0 + 30
+            if p.mat_kind == kind:
+                pygame.draw.rect(self.screen, col, (bx - 2, by - 2, 40, 22), border_radius=5, width=2)
+            pygame.draw.rect(self.screen, shade(col, -0.55), (bx, by, 36, 18), border_radius=4)
+            k = clamp(p.stock.get(kind, 0) / 60, 0, 1)
+            if k > 0:
+                pygame.draw.rect(self.screen, col, (bx + 3, by + (16 - 16 * k), 30, 16 * k), border_radius=3)
+            num = f.tiny.render(str(p.stock.get(kind, 0)), True, (10, 14, 22) if k > 0.45 else (210, 220, 232))
+            self.screen.blit(num, (bx + 18 - num.get_width() / 2, by + 3))
+        if p.build_mode:
+            hint_m = f.tiny.render(f"X — материал: {MAT_NAMES[p.mat_kind]}", True, MAT_COLORS[p.mat_kind])
+            self.screen.blit(hint_m, (x0 - 152, y0 + 62))
 
         # health + shield
         self.panel((20, HEIGHT - 84, 250, 24), 8)
@@ -2028,8 +2764,8 @@ class View:
 
         # weapon name / reload
         if p.weapon and not p.build_mode:
-            nm = f.small.render(f"{p.weapon.name} · {p.weapon.rarity_label}", True, p.weapon.color)
-            self.screen.blit(nm, (WIDTH / 2 - nm.get_width() / 2, y0 - 40))
+            nm = f.tiny.render(f"{p.weapon.name} · {p.weapon.rarity_label}", True, p.weapon.color)
+            self.screen.blit(nm, (WIDTH / 2 - nm.get_width() / 2, y0 - 16))
         if p.reloading:
             k = 1 - p.reload_t / max(0.01, p.weapon.reload)
             pygame.draw.rect(self.screen, (255, 255, 255), (WIDTH / 2 - 60, y0 - 10, 120, 5), border_radius=2)
@@ -2049,12 +2785,18 @@ class View:
 
         # hints
         if p.build_mode:
-            hint = f.small.render("Q стена · E пол · C рампа · ЛКМ поставить · ПКМ сломать", True, WHITE)
+            hint = f.small.render("Q стена · E пол · C рампа · Z колпак · ЛКМ поставить · X материал", True, WHITE)
             hint.set_alpha(190)
             self.screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 150))
         else:
+            sp_near = game.supply and not game.supply["opened"] and game.supply["drop"] <= 0.05 \
+                and dist(p.x, p.y, game.supply["x"], game.supply["y"]) < 74
             near = next((c for c in game.world.chests if not c.opened and dist(p.x, p.y, c.x, c.y) < 64), None)
-            if near is None:
+            if sp_near:
+                s2 = f.small.render("F — забрать аэродроп (легендарка)", True, GOLD)
+                self.panel((WIDTH / 2 - s2.get_width() / 2 - 14, HEIGHT - 186, s2.get_width() + 28, 30), 8)
+                self.screen.blit(s2, (WIDTH / 2 - s2.get_width() / 2, HEIGHT - 180))
+            elif near is None:
                 near_item = None
                 bd = 62 * 62
                 for item in game.world.loot:
@@ -2096,80 +2838,216 @@ class View:
 # --------------------------------------------------------------------------
 # Screens
 # --------------------------------------------------------------------------
-def draw_menu(screen, fonts, best):
-    screen.fill(INK)
-    for i in range(0, HEIGHT, 4):
-        k = i / HEIGHT
-        pygame.draw.rect(screen, (int(10 + 12 * k), int(17 + 16 * k), int(29 + 20 * k)), (0, i, WIDTH, 4))
-    title = fonts.big.render("ЭВРИКШОТ", True, WHITE)
-    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, 90))
-    sub = fonts.mid.render("2D battle royale со строительством · 30 бойцов · шторм", True, MUTED)
-    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 158))
+_MENU_CACHE = {}
 
-    lines = [
-        ("WASD", "движение"), ("Shift", "бег"), ("ЛКМ", "стрелять / ставить / бить киркой"),
-        ("ПКМ", "поворот рампы"), ("B", "режим строительства"),
-        ("Q / E / C", "стена / пол / рампа"), ("1 / 2", "кирка / оружие"),
-        ("F", "подобрать лут / сундук"), ("R", "перезарядка"), ("Esc", "пауза"),
+
+def draw_menu(screen, fonts, best, t=0.0, difficulty="normal"):
+    """Меню с параллаксом, живыми бойцами на фоне и сеткой кнопок."""
+    screen.fill(INK)
+    for i in range(0, HEIGHT, 3):
+        k = i / HEIGHT
+        pygame.draw.rect(screen, (int(9 + 14 * k), int(16 + 20 * k), int(28 + 26 * k)), (0, i, WIDTH, 3))
+
+    # дальний план: холмы + шторм
+    screen.fill((8, 14, 26))
+    far = _MENU_CACHE.get("far")
+    if far is None:
+        far = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        rnd = random.Random(11)
+        for layer, col in ((0, (16, 30, 46)), (1, (20, 38, 56))):
+            pts = [(0, HEIGHT)]
+            for x in range(0, WIDTH + 80, 80):
+                pts.append((x, HEIGHT - 150 - layer * 60 + rnd.randint(-40, 40)))
+            pts.append((WIDTH, HEIGHT))
+            pygame.draw.polygon(far, col, pts)
+        glow = pygame.Surface((700, 700), pygame.SRCALPHA)
+        pygame.draw.circle(glow, (120, 80, 220, 46), (350, 350), 340)
+        far.blit(glow, (WIDTH - 620, -160))
+        _MENU_CACHE["far"] = far
+    screen.blit(far, (0, 0))
+
+    # бегущие силуэты бойцов (параллакс)
+    for i in range(7):
+        x = (t * (26 + i * 11) + i * 205) % (WIDTH + 260) - 130
+        y = HEIGHT - 176 - (i % 3) * 20
+        r = 20 + (i % 4) * 5
+        run = math.sin(t * 7 + i) * r * 0.18
+        pygame.draw.ellipse(screen, (8, 14, 22), (x - r, y + r * 0.9, r * 2, r * 0.6))
+        body = (18 + i * 2, 30 + i * 3, 46 + i * 4)
+        # ноги
+        for side in (-1, 1):
+            pygame.draw.line(screen, body, (x + side * r * 0.32, y + r * 0.5),
+                             (x + side * r * 0.42 + run, y + r * 1.35), 7)
+        pygame.draw.circle(screen, body, (int(x), int(y)), r)
+        pygame.draw.circle(screen, tuple(min(255, c + 18) for c in body),
+                           (int(x - r * 0.32), int(y - r * 0.36)), int(r * 0.46))
+        # ствол
+        pygame.draw.line(screen, (18, 26, 38), (x + r * 0.6, y - r * 0.1), (x + r * 1.7, y - r * 0.35), 5)
+
+    # заголовок с золотым градиентом и линией
+    title = fonts.big.render("ЭВРИКШОТ", True, WHITE)
+    shadow = fonts.big.render("ЭВРИКШОТ", True, (255, 209, 102))
+    tx = WIDTH / 2 - title.get_width() / 2
+    screen.blit(shadow, (tx + 3, 93))
+    screen.blit(title, (tx, 90))
+    line = pygame.Surface((300, 3), pygame.SRCALPHA)
+    for x in range(300):
+        a = int(220 * (1 - abs(x - 150) / 150))
+        pygame.draw.line(line, (255, 209, 102, a), (x, 0), (x, 3))
+    screen.blit(line, (WIDTH / 2 - 150, 168))
+    sub = fonts.mid.render("2D battle royale со строительством · 30 бойцов · шторм", True, MUTED)
+    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 180))
+
+    # карточки с механиками
+    cards = [
+        ("СТРОЙКА", "стены · полы · рампы", GOLD),
+        ("5 РЕДКОСТЕЙ", "от обычного до легендарного", (195, 123, 255)),
+        ("ШТОРМ", "8 фаз · финал 18 px", VIOLET),
+        ("РЫВОК", "пробел · кд 1.6 c", (120, 210, 255)),
     ]
-    y = 230
-    for key, desc in lines:
-        ks = fonts.small.render(key, True, GOLD)
-        ds = fonts.small.render(desc, True, (205, 216, 230))
-        screen.blit(ks, (WIDTH / 2 - 300, y))
-        screen.blit(ds, (WIDTH / 2 - 180, y))
-        y += 30
+    cw, ch, gap = 208, 62, 16
+    total = cw * len(cards) + gap * (len(cards) - 1)
+    cx0 = WIDTH / 2 - total / 2
+    for i, (head, desc, col) in enumerate(cards):
+        x = cx0 + i * (cw + gap)
+        y = 228
+        panel = pygame.Surface((cw, ch), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (14, 22, 36, 210), (0, 0, cw, ch), border_radius=12)
+        pygame.draw.rect(panel, (*col, 90), (0, 0, cw, ch), 1, border_radius=12)
+        pygame.draw.rect(panel, col, (0, 10, 3, ch - 20), border_radius=2)
+        screen.blit(panel, (x, y))
+        h = fonts.small.render(head, True, col)
+        d = fonts.tiny.render(desc, True, (168, 182, 200))
+        screen.blit(h, (x + 16, y + 14))
+        screen.blit(d, (x + 16, y + 36))
+
+    # управление в две колонки
+    left = [("WASD", "движение"), ("Shift", "бег"), ("Пробел", "рывок"),
+            ("ЛКМ", "огонь / поставить"), ("ПКМ", "поворот рампы"), ("B", "стройка")]
+    right = [("Q / E / C", "стена / пол / рампа"), ("1 / 2", "кирка / оружие"),
+             ("F", "лут / сундук"), ("R", "перезарядка"), ("Esc", "пауза"), ("F11", "полный экран")]
+    for col_i, rows in enumerate((left, right)):
+        x = WIDTH / 2 - 330 + col_i * 340
+        y = 322
+        for key, desc in rows:
+            ks = fonts.small.render(key, True, GOLD)
+            ds = fonts.small.render(desc, True, (198, 210, 226))
+            screen.blit(ks, (x, y))
+            screen.blit(ds, (x + 110, y))
+            y += 26
+
     if best:
-        b = fonts.mid.render(f"Лучший результат: {best} убийств", True, GOLD)
-        screen.blit(b, (WIDTH / 2 - b.get_width() / 2, HEIGHT - 140))
-    hint = fonts.tiny.render("F11 — полный экран · Esc — выход", True, MUTED)
-    screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 30))
+        b = fonts.small.render(f"Лучший результат: {best} убийств", True, GOLD)
+        screen.blit(b, (WIDTH / 2 - b.get_width() / 2, HEIGHT - 112))
+
+    pulse = 0.5 + 0.5 * math.sin(t * 3.2)
+    # выбор сложности
+    labels = {"easy": "ЛЕГКО", "normal": "НОРМА", "hard": "СЛОЖНО"}
+    dw, gap2 = 120, 12
+    total_w = dw * 3 + gap2 * 2
+    dx0 = WIDTH / 2 - total_w / 2
+    for i, key in enumerate(("easy", "normal", "hard")):
+        x = dx0 + i * (dw + gap2)
+        y = 508
+        active = difficulty == key
+        col = GREEN if key == "easy" else GOLD if key == "normal" else RED
+        panel = pygame.Surface((dw, 32), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (*col, 60) if active else (255, 255, 255, 14), (0, 0, dw, 32), border_radius=9)
+        pygame.draw.rect(panel, (*col, 230) if active else (255, 255, 255, 40), (0, 0, dw, 32),
+                         2 if active else 1, border_radius=9)
+        screen.blit(panel, (x, y))
+        t = fonts.small.render(labels[key], True, WHITE if active else MUTED)
+        screen.blit(t, (x + dw / 2 - t.get_width() / 2, y + 8))
+    dhint = fonts.tiny.render("сложность: 1 / 2 / 3", True, MUTED)
+    screen.blit(dhint, (WIDTH / 2 - dhint.get_width() / 2, 546))
+
     cta = fonts.title.render("ENTER — ИГРАТЬ", True, (36, 26, 3))
-    surf = pygame.Surface((cta.get_width() + 70, 64), pygame.SRCALPHA)
-    pygame.draw.rect(surf, GOLD, (0, 0, surf.get_width(), 64), border_radius=16)
-    screen.blit(surf, (WIDTH / 2 - surf.get_width() / 2, HEIGHT - 100))
-    screen.blit(cta, (WIDTH / 2 - cta.get_width() / 2, HEIGHT - 84))
+    surf = pygame.Surface((cta.get_width() + 80, 66), pygame.SRCALPHA)
+    pygame.draw.rect(surf, GOLD, (0, 0, surf.get_width(), 66), border_radius=18)
+    glow = pygame.Surface((surf.get_width() + 26, 66 + 26), pygame.SRCALPHA)
+    pygame.draw.rect(glow, (255, 209, 102, int(38 + 40 * pulse)), (0, 0, glow.get_width(), glow.get_height()),
+                     border_radius=24)
+    screen.blit(glow, (WIDTH / 2 - glow.get_width() / 2, HEIGHT - 104))
+    screen.blit(surf, (WIDTH / 2 - surf.get_width() / 2, HEIGHT - 91))
+    screen.blit(cta, (WIDTH / 2 - cta.get_width() / 2, HEIGHT - 75))
+
+    hint = fonts.tiny.render("F11 — полный экран · Esc — выход", True, MUTED)
+    screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 24))
 
 
 def draw_result(screen, fonts, game):
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((5, 9, 16, 165))
+    overlay.fill((5, 9, 16, 195))
     screen.blit(overlay, (0, 0))
     won = game.state == "won"
     place, kills, secs = game.result or (1, 0, 0)
+    if getattr(game, "last_frame", None) is not None:
+        ghost = game.last_frame.copy()
+        ghost.set_alpha(80)
+        screen.blit(ghost, (0, 0))
     title = fonts.big.render("ПОБЕДА!" if won else "Ты устранён", True, GOLD if won else (255, 143, 155))
-    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, 190))
+    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, 58))
+    crown = pygame.Surface((title.get_width() + 60, 100), pygame.SRCALPHA)
+    pygame.draw.rect(crown, (255, 209, 102, 26) if won else (255, 95, 109, 18), (0, 0, crown.get_width(), 100),
+                     border_radius=20)
+    screen.blit(crown, (WIDTH / 2 - crown.get_width() / 2, 50))
+    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, 58))
     sub = fonts.mid.render("Ты последний выживший на острове." if won else f"Место {place} из {TOTAL_PLAYERS}",
                            True, (205, 216, 230))
-    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 258))
-    stats = [("#" + str(place), "МЕСТО"), (str(kills), "УБИЙСТВА"),
-             (f"{int(secs // 60)}:{int(secs % 60):02d}", "ВРЕМЯ")]
-    x = WIDTH / 2 - 240
-    for value, label in stats:
-        box = pygame.Surface((150, 80), pygame.SRCALPHA)
-        pygame.draw.rect(box, (255, 255, 255, 20), (0, 0, 150, 80), border_radius=14)
-        pygame.draw.rect(box, (255, 255, 255, 40), (0, 0, 150, 80), 1, border_radius=14)
-        screen.blit(box, (x, 310))
-        v = fonts.title.render(value, True, WHITE)
-        screen.blit(v, (x + 75 - v.get_width() / 2, 324))
+    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 148))
+
+    acc = 100.0 * game.stats["hits"] / max(1, game.stats["shots"])
+    stats = [
+        ("#" + str(place), "МЕСТО", WHITE),
+        (str(kills), "УБИЙСТВА", GOLD),
+        (f"{int(secs // 60)}:{int(secs % 60):02d}", "ВРЕМЯ", WHITE),
+        (str(int(game.xp_total)), "ОПЫТ", (150, 220, 255)),
+        (f"{int(acc)}%", "ТОЧНОСТЬ", (150, 255, 180)),
+        (str(int(game.stats["damage"])), "УРОН", (255, 170, 150)),
+    ]
+    cw, ch, gap = 150, 84, 14
+    total = cw * 3 + gap * 2
+    x0 = WIDTH / 2 - total / 2
+    for i, (value, label, col) in enumerate(stats):
+        col_i, row = i % 3, i // 3
+        x = x0 + col_i * (cw + gap)
+        y = 196 + row * (ch + 12)
+        box = pygame.Surface((cw, ch), pygame.SRCALPHA)
+        pygame.draw.rect(box, (255, 255, 255, 18), (0, 0, cw, ch), border_radius=14)
+        pygame.draw.rect(box, (*col, 70), (0, 0, cw, ch), 1, border_radius=14)
+        screen.blit(box, (x, y))
+        v = fonts.title.render(value, True, col)
+        screen.blit(v, (x + cw / 2 - v.get_width() / 2, y + 14))
         lab = fonts.tiny.render(label, True, MUTED)
-        screen.blit(lab, (x + 75 - lab.get_width() / 2, 366))
-        x += 165
+        screen.blit(lab, (x + cw / 2 - lab.get_width() / 2, y + 58))
+
+    best_txt = f"Рекорд: {game.best} убийств" + ("  ·  НОВЫЙ РЕКОРД!" if kills and kills >= game.best else "")
+    b = fonts.small.render(best_txt, True, GOLD)
+    screen.blit(b, (WIDTH / 2 - b.get_width() / 2, 396))
+
     cta = fonts.title.render("ENTER — ЕЩЁ ПОПЫТКА", True, (36, 26, 3))
-    surf = pygame.Surface((cta.get_width() + 60, 60), pygame.SRCALPHA)
-    pygame.draw.rect(surf, GOLD, (0, 0, surf.get_width(), 60), border_radius=15)
+    surf = pygame.Surface((cta.get_width() + 60, 62), pygame.SRCALPHA)
+    pygame.draw.rect(surf, GOLD, (0, 0, surf.get_width(), 62), border_radius=16)
     screen.blit(surf, (WIDTH / 2 - surf.get_width() / 2, 440))
-    screen.blit(cta, (WIDTH / 2 - cta.get_width() / 2, 455))
+    screen.blit(cta, (WIDTH / 2 - cta.get_width() / 2, 456))
+    hint = fonts.tiny.render("Backspace — в меню · F11 — полный экран", True, MUTED)
+    screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, 520))
 
 
 def draw_pause(screen, fonts):
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((5, 9, 16, 150))
+    overlay.fill((5, 9, 16, 190))
     screen.blit(overlay, (0, 0))
     title = fonts.big.render("ПАУЗА", True, WHITE)
-    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, HEIGHT / 2 - 90))
-    hint = fonts.mid.render("Esc — продолжить · Backspace — в меню", True, MUTED)
-    screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT / 2 - 20))
+    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, HEIGHT / 2 - 130))
+    rows = [("Esc", "продолжить"), ("Backspace", "выйти в меню"), ("F11", "полный экран")]
+    y = HEIGHT / 2 - 50
+    for key, desc in rows:
+        ks = fonts.small.render(key, True, GOLD)
+        ds = fonts.small.render(desc, True, (205, 216, 230))
+        screen.blit(ks, (WIDTH / 2 - 130, y))
+        screen.blit(ds, (WIDTH / 2 - 10, y))
+        y += 30
 
 
 # Small helpers hung on Fonts for badge drawing
@@ -2237,6 +3115,8 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
         else:
             dt = 0.0
         frames += 1
+        if game.hitstop > 0:
+            dt *= 0.25  # микро-стоп времени на попаданиях: вес удара
         fps = damp(fps, 1 / max(0.0001, dt) if dt > 0 else fps, 3.0, 1 / FPS)
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -2253,7 +3133,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         game.paused = not game.paused
                     else:
                         running = False
-                elif event.key == pygame.K_BACKSPACE and game.paused:
+                elif event.key == pygame.K_BACKSPACE and (game.paused or game.state in ("won", "dead")):
                     game.paused = False
                     game.state = "menu"
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
@@ -2262,8 +3142,12 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         view.bind(game)
                         game.start()
                         cam.x, cam.y = game.player.x, game.player.y
+                        if _sfx:
+                            _sfx.start_ambient()
                 elif event.key == pygame.K_F3:
                     show_fps = not show_fps
+                elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3) and game.state == "menu":
+                    game.difficulty = {pygame.K_1: "easy", pygame.K_2: "normal", pygame.K_3: "hard"}[event.key]
                 inp.take_press(event)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 inp.take_press(event)
@@ -2276,13 +3160,15 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
 
         if game.state == "playing" and not game.paused:
             inp.read(game, mouse_world)
-            game.update(dt, inp.__dict__)
+            state = inp.__dict__
+            state["cursor_world"] = mouse_world
+            game.update(dt, state)
             inp.consume()
             if game.player:
                 cam.follow(game.player, dt, game.shake)
 
         if game.state == "menu":
-            draw_menu(screen, view.fonts, game.best)
+            draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty)
         else:
             view.draw(game, cam, mouse_screen)
             if game.paused:
@@ -2293,6 +3179,11 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             t = view.fonts.small.render(f"{int(fps)} fps · builds {len(game.builds)}", True, GREEN)
             screen.blit(t, (10, HEIGHT - 24))
 
+        if game.state in ("won", "dead"):
+            try:
+                game.last_frame = screen.copy()
+            except Exception:
+                pass
         pygame.display.flip()
         if screenshot and game.state == "playing" and frames > 30:
             pygame.image.save(screen, screenshot)

@@ -44,7 +44,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 def neutral_input() -> dict:
     return dict(move=[0.0, 0.0], sprint=False, aim=0.0, fire=False, rotate=False,
                 build_toggle=False, pickaxe=False, gun=False, piece=None,
-                reload=False, pickup=False, place=False)
+                reload=False, pickup=False, place=False, dash=False)
 
 
 def test_world() -> None:
@@ -65,11 +65,14 @@ def test_building() -> None:
     g = G.Game(seed=9)
     g.start()
     p = g.player
+    p.stock = dict(wood=200, stone=200, metal=200)  # полный запас, чтобы проверка не зависела от лута
+    p.mats = sum(p.stock.values())
+    p.mat_kind = "wood"
     mats = p.mats
     cx, cy = g.cell_of(p.x + 120, p.y)
     for layer, cost in (("wall", 10), ("floor", 10), ("ramp", 10)):
         g.place(p, g.cell_of(p.x + 120, p.y + 0)[0], g.cell_of(p.x, p.y + 120)[0], layer) if False else None
-        g.place(p, cx + (0 if layer == "wall" else 1), cy + (0 if layer != "ramp" else 1), layer)
+        g.place(p, cx + (0 if layer == "wall" else 1), cy + (0 if layer != "ramp" else 1), layer, "wood")
         check(f"{layer} поставлен", g.piece_at(cx + (0 if layer == "wall" else 1),
                                                cy + (0 if layer != "ramp" else 1), layer) is not None)
     check("материалы списались", p.mats == mats - 30, f"{mats} → {p.mats}")
@@ -105,8 +108,11 @@ def test_combat_and_storm() -> None:
     p = g.player
     p.hp = 1e9  # бессмертный тестировщик, чтобы досмотреть матч
     p.max_hp = 1e9
+    p.ammo = 4000
+    p.weapon.ammo = p.weapon.mag
     inp = neutral_input()
     shots = 0
+    kills0 = 0
     ended = False
     for i in range(60 * 240):
         target, best = None, 1e18
@@ -119,9 +125,12 @@ def test_combat_and_storm() -> None:
         if target:
             inp["aim"] = math.atan2(target.y - p.y, target.x - p.x)
             inp["move"] = [math.cos(inp["aim"]), math.sin(inp["aim"])] if best > 340 ** 2 else [0.0, 0.0]
-            inp["fire"] = best < 700 ** 2
+            inp["fire"] = best < 700 ** 2 and p.weapon.ammo > 0
             if inp["fire"]:
                 shots += 1
+            if p.weapon.ammo <= 0:  # темп перезарядки проверяем отдельно, здесь важен бой
+                p.ammo = max(p.ammo, 200)
+                p.weapon.ammo = p.weapon.mag
         g.update(1 / 60, inp)
         if g.state != "playing":
             ended = True
@@ -178,6 +187,106 @@ def test_loot() -> None:
           f"{loot_before} → {len(g.world.loot)}")
 
 
+def test_new_systems() -> None:
+    print("новые механики:")
+    g = G.Game(seed=31)
+    g.start()
+    p = g.player
+    inp = neutral_input()
+
+    # магазин и запас патронов
+    p.fire_cd = 0
+    mag0, res0 = p.weapon.ammo, p.ammo
+    g.update(1 / 60, {**inp, "fire": True})
+    check("выстрел тратит магазин", p.weapon.ammo == mag0 - 1, f"{mag0} → {p.weapon.ammo}")
+    g.update(1 / 60, {**inp, "reload": True})
+    for _ in range(180):
+        g.update(1 / 60, inp)
+    check("перезарядка берёт из запаса", p.weapon.ammo == p.weapon.mag and p.ammo < res0,
+          f"магазин {p.weapon.ammo}, запас {p.ammo}")
+
+    # рывок
+    x0, y0 = p.x, p.y
+    g.update(1 / 60, {**inp, "dash": True, "move": [1.0, 0.0]})
+    for _ in range(12):
+        g.update(1 / 60, {**inp, "move": [1.0, 0.0]})
+    moved = math.hypot(p.x - x0, p.y - y0)
+    check("рывок сдвигает игрока", moved > 45, f"{moved:.0f} px")
+    check("рывок уходит в кд", p.dash_cd > 0.5, f"{p.dash_cd:.2f} c")
+
+    # уровни
+    lvl0, shield0 = p.level, p.max_shield
+    g.add_xp(p, 600)
+    check("опыт повышает уровень", p.level > lvl0, f"{lvl0} → {p.level}")
+    check("уровень добавляет щит", p.max_shield > shield0, f"{shield0} → {p.max_shield}")
+
+    # материалы трёх типов
+    wood0, stone0 = p.stock["wood"], p.stock["stone"]
+    cx, cy = g.cell_of(p.x + 120, p.y + 120)
+    g.place(p, cx, cy, "wall", "wood")
+    w_piece = g.piece_at(cx, cy, "wall")
+    check("деревянная стена поставлена", w_piece is not None and w_piece.mat == "wood")
+    g.damage_piece(w_piece, 999)
+    g.place(p, cx, cy, "wall", "stone")
+    s_piece = g.piece_at(cx, cy, "wall")
+    check("каменная стена прочнее", s_piece is not None and s_piece.hp > G.BUILD["wall"]["hp"],
+          f"{s_piece.hp:.0f} hp" if s_piece else "нет")
+    check("материалы тратятся по типам", p.stock["stone"] < stone0 and p.stock["wood"] <= wood0)
+    g.damage_piece(s_piece, 999)
+    check("колпак ставится", (g.place(p, cx, cy, "cone", "wood"), g.piece_at(cx, cy, "cone") is not None)[1])
+
+    # патроны из лута и с трупов
+    p.ammo = 0
+    it = G.GroundItem(p.x + 6, p.y, "ammo", None)
+    g.pickup(p, it)
+    check("патроны подбираются", p.ammo > 0, str(p.ammo))
+    loot_before = len(g.world.loot)
+    g.alive_count = 2
+    victim = next(a for a in g.players if a is not p and a.alive)
+    g.eliminate(victim, 0)
+    kinds = {l.kind for l in g.world.loot}
+    check("с трупа падает лут", len(g.world.loot) > loot_before and "ammo" in kinds, str(sorted(kinds)))
+
+    # достопримечательности и законы мира
+    check("достопримечательности есть", len(g.world.landmarks) >= 1, str(len(g.world.landmarks)))
+    check("новые стволы в игре", "lmg" in G.WEAPONS and "deagle" in G.WEAPONS,
+          ", ".join(G.WEAPONS))
+
+
+def test_balance() -> None:
+    print("баланс:")
+    g = G.Game(seed=41)
+    g.start()
+    p = g.player
+    p.hp = p.max_hp = 1e9
+    inp = neutral_input()
+    ended = False
+    for _ in range(60 * 300):
+        target, best = None, 1e18
+        for a in g.players:
+            if a is p or not a.alive:
+                continue
+            d2 = (a.x - p.x) ** 2 + (a.y - p.y) ** 2
+            if d2 < best:
+                best, target = d2, a
+        if target:
+            inp["aim"] = math.atan2(target.y - p.y, target.x - p.x)
+            inp["move"] = [math.cos(inp["aim"]), math.sin(inp["aim"])] if best > 320 ** 2 else [0.0, 0.0]
+            inp["fire"] = best < 640 ** 2
+        if p.weapon.ammo <= 0:  # бот-тестировщик не умеет искать патроны
+            p.ammo = max(p.ammo, 200)
+            p.weapon.ammo = p.weapon.mag
+        g.update(1 / 60, inp)
+        if g.state != "playing":
+            ended = True
+            break
+    check("матч укладывается в 5 минут", ended and g.time < 300, f"{g.time:.0f} c, state={g.state}")
+    if ended:
+        check("очки опыта начислялись", g.xp_total > 0, str(int(g.xp_total)))
+        check("статистика выстрелов ведётся", g.stats["shots"] > 0 and g.stats["hits"] > 0,
+              f"{g.stats['shots']} / {g.stats['hits']}")
+
+
 def test_render() -> None:
     print("рендер:")
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
@@ -215,6 +324,8 @@ def main() -> int:
     test_combat_and_storm()
     test_win_condition()
     test_loot()
+    test_new_systems()
+    test_balance()
     test_render()
     print()
     if FAILS:
