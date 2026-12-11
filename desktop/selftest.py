@@ -62,6 +62,17 @@ def test_world() -> None:
           f"{len(w.loot)} предметов / {len(w.chests)} сундуков")
     check("растительность", len(w.props) > 100, str(len(w.props)))
     check("индекс стен построен", len(w.wall_grid) > 0, str(len(w.wall_grid)))
+    # нормальная генерация: регионы, дороги, чистые поляны, свободные точки спавна
+    check("регионы карты 3×3", len(w.zones) == 9, str(len(w.zones)))
+    check("дороги связывают регионы", len(getattr(w, "roads", [])) >= 8, str(len(getattr(w, "roads", []))))
+    check("озёра не на дорогах", all(not w.near_road(lx, ly, lr) for lx, ly, lr in w.lakes),
+          str(len(w.lakes)))
+    check("центры локаций свободны от леса",
+          all(not w.blocked(zx, zy, 26) for zx, zy, _zr, _n in w.zones))
+    mats = {(int(p.x // 200), int(p.y // 200)) for p in w.props}
+    check("лес распределён, а не свален в кучу", len(mats) > 50, str(len(mats)))
+    check("лут не внутри стен", all(not w.blocked(i.x, i.y, 4) for i in w.loot),
+          str(sum(1 for i in w.loot if w.blocked(i.x, i.y, 4))))
 
 
 def test_building() -> None:
@@ -306,6 +317,8 @@ def test_inventory() -> None:
     g.update(1 / 60, {**inp, "switch": True})
     check("переключение обратно", p.slot == 1, f"slot={p.slot}")
 
+    # расходники: убираем ботов, чтобы случайный обстрел не сбивал замеры
+    g.players = [p]
     # расходники
     p.hp = 30
     kit = G.GroundItem(p.x, p.y, "medkit", None)
@@ -396,6 +409,9 @@ def test_render() -> None:
         cam.follow(p, 1 / 60, g.shake)
         view.draw(g, cam, (700, 300))
     check("кадр рисуется без ошибок", True)
+    check("слои графики: дороги и пост-обработка", hasattr(view, "_haze") and hasattr(view, "_dust"))
+    check("деревья/камни имеют отдельные отрисовщики",
+          all(hasattr(view, n) for n in ("draw_tree", "draw_rock", "draw_crate", "draw_bush")))
     check("режим стройки переключается", p.build_mode)
 
     surf = pygame.Surface((G.WIDTH, G.HEIGHT), pygame.SRCALPHA)
@@ -419,6 +435,72 @@ def test_render() -> None:
     check("HUD с инвентарём и виджетами рисуется", True)
 
 
+def test_menu_layout() -> None:
+    print("меню и выбор режима:")
+    layout = G.menu_layout()
+    check("три режима в раскладке", len(layout["modes"]) == 3, str(sorted(layout["modes"])))
+    check("три сложности в раскладке", len(layout["diffs"]) == 3, str(sorted(layout["diffs"])))
+    # клики попадают в кнопки ровно там, где они нарисованы
+    for key, rect in layout["modes"].items():
+        x, y = rect.center
+        check(f"клик по режиму {key}", G.menu_hit(x, y) == ("mode", key), str(G.menu_hit(x, y)))
+    for key, rect in layout["diffs"].items():
+        x, y = rect.center
+        check(f"клик по сложности {key}", G.menu_hit(x, y) == ("diff", key), str(G.menu_hit(x, y)))
+    px, py = layout["play"].center
+    check("клик по кнопке Играть", G.menu_hit(px, py) == ("play", None), str(G.menu_hit(px, py)))
+    check("клик мимо кнопок", G.menu_hit(2, 2) is None, str(G.menu_hit(2, 2)))
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    fonts = G.Fonts()
+    G.draw_menu(screen, fonts, 3, 0.0, "hard", "build")
+    check("меню рисуется с выбранными режимом и сложностью", True)
+
+
+def test_bots_navigation() -> None:
+    print("навигация ботов:")
+    g = G.Game(seed=17)
+    g.start()
+    w = g.world
+    check("спавн ботов не в препятствии",
+          all(not w.blocked(a.x, a.y, a.r) for a in g.players),
+          str([a.name for a in g.players if w.blocked(a.x, a.y, a.r)][:3]))
+    b = next(a for a in g.players if a.is_bot)
+    # путь обходит стену: ставим бота у здания и целимся в его противоположную сторону
+    wall = w.walls[0]
+    b.x, b.y = wall[0] - 40, wall[1] + wall[3] / 2
+    path = g.find_path(b.x, b.y, wall[0] + wall[2] + 60, wall[1] + wall[3] / 2)
+    check("A* находит маршрут в обход стены", bool(path), f"{len(path)} точек")
+    check("маршрут не идёт напрямик через стену",
+          all(not (wall[0] < x < wall[0] + wall[2] and wall[1] < y < wall[1] + wall[3]) for x, y in path))
+    check("навигация возвращает конечный угол", isinstance(g.navigate(b, b.x + 300, b.y + 40, 1 / 60), float))
+
+    # залипание: бот не двигается целую секунду подряд вне боя и вне зоны досягаемости цели
+    inp = neutral_input()
+    p = g.player
+    p.hp = p.max_hp = 1e9
+    last = {a.id: (a.x, a.y) for a in g.players}
+    still = {}
+    samples = 0
+    stuck = 0
+    for i in range(60 * 40):
+        g.update(1 / 60, inp)
+        if i % 30 == 0:
+            for a in g.players:
+                if not a.alive or a is p:
+                    continue
+                samples += 1
+                lx, ly = last[a.id]
+                moved = math.hypot(a.x - lx, a.y - ly)
+                near_enemy = any(o is not a and o.alive and math.hypot(a.x - o.x, a.y - o.y) < 520
+                                 for o in g.players)
+                still[a.id] = still.get(a.id, 0) + 1 if (moved < 12 and not near_enemy) else 0
+                if still[a.id] >= 2:   # секунда без движения
+                    stuck += 1
+                last[a.id] = (a.x, a.y)
+    ratio = stuck / max(1, samples)
+    check("боты не залипают (<4% времени)", ratio < 0.04, f"{ratio * 100:.1f}% из {samples}")
+
+
 TESTS = [
     ("мир", test_world),
     ("строительство", test_building),
@@ -429,6 +511,8 @@ TESTS = [
     ("инвентарь", test_inventory),
     ("режимы и профиль", test_modes_and_profile),
     ("обратная связь боя", test_feedback),
+    ("меню и режимы", test_menu_layout),
+    ("навигация ботов", test_bots_navigation),
     ("баланс", test_balance),
     ("рендер", test_render),
 ]
