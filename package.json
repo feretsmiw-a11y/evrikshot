@@ -1,13 +1,15 @@
 {
   "name": "evrikshot",
-  "version": "1.8.1",
-  "description": "2D battle royale shooter with building — canvas, no assets",
+  "version": "1.9.0",
+  "description": "2D battle royale shooter with building — web, desktop and Android",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "build:single": "npm run build && node tools/build-single.mjs",
-    "test": "node tools/smoke.mjs"
+    "test": "node tools/smoke.mjs && node tools/touch-test.mjs",
+    "build:android": "npm run build && node tools/make-android-icons.mjs && npx cap sync android",
+    "android:open": "npm run build:android && npx cap open android"
   },
   "repository": {
     "type": "git",
@@ -21,7 +23,12 @@
   },
   "homepage": "https://github.com/feretsmiw-a11y/evrikshot#readme",
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
     "vite": "^5.4.21"
   },
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11"
+  }
 }

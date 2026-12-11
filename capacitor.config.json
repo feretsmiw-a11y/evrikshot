@@ -1,0 +1,14 @@
+{
+  "appId": "ru.evrikshot.game",
+  "appName": "ЭВРИКШОТ",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#0a111d",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

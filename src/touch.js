@@ -33,10 +33,13 @@ export class TouchControls {
   }
 
   get isTouchDevice() {
-    return (
-      (typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0)) &&
-      window.matchMedia?.('(pointer: coarse)').matches
-    );
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches;
+    const touch = 'ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0;
+    // Android/WebView часто отдаёт coarse=true и maxTouchPoints=5, но бывает и
+    // только одно из двух — берём объединение, иначе стики не появятся.
+    const ua = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    return (coarse || touch) && (ua || !window.matchMedia?.('(pointer: fine)')?.matches || touch);
   }
 
   enable(on) {
@@ -51,23 +54,41 @@ export class TouchControls {
     }
   }
 
+  /** Отступы выреза/скруглений экрана (env(safe-area-inset-*)) в пикселях. */
+  safeInsets() {
+    const probe = typeof document !== 'undefined' && document.getElementById('safe-probe');
+    if (!probe) return { top: 0, right: 0, bottom: 0, left: 0 };
+    const cs = getComputedStyle(probe);
+    const n = (v) => parseFloat(v) || 0;
+    return {
+      top: n(cs.paddingTop),
+      right: n(cs.paddingRight),
+      bottom: n(cs.paddingBottom),
+      left: n(cs.paddingLeft),
+    };
+  }
+
   layout() {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    const pad = (this.pad = this.safeInsets());
     const u = Math.max(0.62, Math.min(1.05, Math.min(w, h) / 900));
     this.u = u;
     this.stickR = Math.max(48, 66 * u);
 
     // Sticks hug the bottom corners.
-    this.moveBase = { x: 24 + this.stickR + 12, y: h - this.stickR - 24 };
-    this.aimBase = { x: w - this.stickR - 24, y: h - this.stickR - 24 };
+    this.moveBase = { x: pad.left + 24 + this.stickR + 12, y: h - pad.bottom - this.stickR - 24 };
+    this.aimBase = { x: w - pad.right - this.stickR - 24, y: h - pad.bottom - this.stickR - 24 };
 
-    const r = 31 * u;
-    const colA = w - 54 * u;   // right column
-    const colB = w - 132 * u;  // second column
-    const row0 = h - 218 * u;
-    const row1 = h - 292 * u;
-    const row2 = h - 366 * u;
+    // Кнопки идут столбиком над правым стиком: ряд 0 гарантированно выше
+    // зоны стика, иначе на маленьких экранах палец попадал в кнопку.
+    const r = 33 * u;
+    const colA = w - pad.right - 54 * u;   // right column
+    const colB = w - pad.right - 132 * u;  // second column
+    const gapRow = r * 2 + 10;
+    const row0 = h - pad.bottom - this.stickR * 2 - 36 - r;
+    const row1 = row0 - gapRow;
+    const row2 = row1 - gapRow;
 
     this.buttons = [
       { id: 'pickup', ...BTN.pickup, x: colA, y: row0, r: r * 0.95 },
@@ -105,9 +126,14 @@ export class TouchControls {
         return true;
       }
     }
-    // sticks: left half = move, right half = aim
+    // sticks: left half = move, right half = aim; база встаёт под палец
     const role = x < window.innerWidth * 0.48 ? 'move' : 'aim';
     this.pointers.set(id, { role, sx: x, sy: y });
+    if (role === 'move') {
+      this.moveBase = { x, y };
+    } else {
+      this.aimBase = { x, y };
+    }
     if (role === 'move') {
       this.move.active = true;
       this.move.x = 0;
@@ -143,6 +169,7 @@ export class TouchControls {
   handleUp(id) {
     const p = this.pointers.get(id);
     if (!p) return;
+    if (p.role === 'move' || p.role === 'aim') this.layout();
     if (p.role === 'move') {
       this.move.active = false;
       this.move.x = this.move.y = 0;
@@ -195,10 +222,12 @@ export class TouchControls {
     input.setVirtual('KeyS', ay > 0.28);
     input.setVirtual('ShiftLeft', Math.hypot(ax, ay) > 0.92);
 
-    // aiming: the right stick sets the angle, auto-fire while held
+    // aiming: the right stick sets the angle and auto-fires while held;
+    // an empty magazine reloads on its own, as on desktop.
     if (this.aim.active && p && p.alive) {
       game.touchAimAngle = this.aim.angle;
       game.touchFire = this.aim.firing && Math.hypot(this.aim.x, this.aim.y) > 0.25;
+      // пустой магазин перезаряжается автоматически в game.js по touchFire
     } else {
       game.touchAimAngle = null;
       game.touchFire = false;
@@ -242,7 +271,8 @@ export class TouchControls {
       ctx.fillStyle = 'rgba(255,255,255,0.7)';
       ctx.font = '800 10px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(role === 'move' ? 'ДВИЖЕНИЕ' : 'ПРИЦЕЛ / ОГОНЬ', base.x, base.y + this.stickR + 16);
+      // подпись над стиком: под ним её срезал бы нижний край экрана
+      ctx.fillText(role === 'move' ? 'ДВИЖЕНИЕ' : 'ПРИЦЕЛ / ОГОНЬ', base.x, base.y - this.stickR - 10);
     }
     ctx.globalAlpha = 1;
 
