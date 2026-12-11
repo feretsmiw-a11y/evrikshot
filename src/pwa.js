@@ -44,8 +44,37 @@ self.addEventListener('fetch', (event) => {
 });
 `;
 
+/** Играем внутри Android-приложения (Capacitor), а не в браузере. */
+export function isNativeApp() {
+  if (typeof window === 'undefined') return false;
+  const cap = window.Capacitor;
+  if (cap && (cap.isNativePlatform ? cap.isNativePlatform() : cap.getPlatform?.() !== 'web')) return true;
+  // Capacitor подкладывает androidBridge в WebView даже без плагинов.
+  return /wv\)/.test(navigator.userAgent) && !!window.androidBridge;
+}
+
+/**
+ * В APK все файлы уже внутри приложения, интернет не нужен — сервис-воркер тут
+ * вреден: он кэширует старый бандл и после обновления APK продолжает отдавать
+ * первую версию игры. Поэтому в приложении сносим все кэши и найденные воркеры.
+ */
+async function purgeServiceWorkers() {
+  try {
+    const regs = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(regs.map((r) => r.unregister()));
+  } catch (e) { /* старые WebView без API — не страшно */ }
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k.startsWith('evrikshot-')).map((k) => caches.delete(k)));
+  } catch (e) { /* нет Cache API — тоже не страшно */ }
+}
+
 export async function registerServiceWorker(version = '1') {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  if (isNativeApp()) {
+    await purgeServiceWorkers();
+    return;
+  }
   if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
   try {
     const src = SW_SOURCE.replace('__VERSION__', version);

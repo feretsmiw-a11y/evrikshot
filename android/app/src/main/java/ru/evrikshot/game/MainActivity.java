@@ -24,6 +24,10 @@ public class MainActivity extends BridgeActivity {
             WebSettings s = getBridge().getWebView().getSettings();
             s.setMediaPlaybackRequiresUserGesture(false);
             s.setTextZoom(100);
+            // HTTP-кэш WebView чистим при каждом запуске: после обновления APK не
+            // должно остаться старого бандла. localStorage с прогрессом и настройками
+            // не трогаем.
+            getBridge().getWebView().clearCache(true);
             getBridge().getWebView().setLongClickable(false);
             getBridge().getWebView().setHapticFeedbackEnabled(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
