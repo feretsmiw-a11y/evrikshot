@@ -538,13 +538,12 @@ def test_bottom_bar() -> None:
     hint = G.View._fit(fonts, "Q стена · E пол · C рампа · Z колпак · ЛКМ поставить · X материал", 520,
                        G.WHITE)
     check("подсказка стройки вписана", hint.get_width() <= 520, f"{hint.get_width()} px")
-    # патроны в полосе ячейки не вылезают
+    # патроны: рендер сам подбирает кегль под ширину полосы (проверяем поведение, не метрики шрифта)
     for mag, ammo in ((60, 240), (1, 12), (6, 60)):
         strip_w = cell - 10
-        mag_s = G._bar_font(15).render(str(mag), True, G.WHITE)
-        res_s = G._bar_font(10).render(f"/{ammo}", True, G.MUTED)
-        check(f"патроны {mag}/{ammo} в ячейке", mag_s.get_width() + res_s.get_width() + 12 <= strip_w,
-              f"{mag_s.get_width() + res_s.get_width() + 12} / {strip_w}")
+        mag_s, res_s = G._ammo_pair(mag, ammo, strip_w - 10, low=ammo <= 15)
+        check(f"патроны {mag}/{ammo} в ячейке", mag_s.get_width() + res_s.get_width() <= strip_w - 10,
+              f"{mag_s.get_width() + res_s.get_width()} / {strip_w - 10}")
     # реальная отрисовка панели в разных состояниях не падает
     g = G.Game(seed=8)
     g.start()
