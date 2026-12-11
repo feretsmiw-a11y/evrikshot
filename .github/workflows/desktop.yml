@@ -41,6 +41,31 @@ jobs:
           SDL_AUDIODRIVER: dummy
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
+        shell: bash
+        run: |
+          set -o pipefail
+          python desktop/selftest.py --fast > selftest-fast.log 2>&1 || status=$?
+          cat selftest-fast.log
+          if [ "${status:-0}" -ne 0 ]; then
+            echo "=== self-test failed, tail of log (also in job summary) ==="
+            tail -45 selftest-fast.log
+            {
+              echo "### Self-test failed on ${{ matrix.os }}"
+              echo '```'
+              tail -45 selftest-fast.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Full self-test (медленный прогон матчей)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: '1'
+        shell: bash
         run: python desktop/selftest.py
 
       - name: Capture demo frame

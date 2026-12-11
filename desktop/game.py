@@ -79,6 +79,12 @@ LANDMARKS = ["Радиовышка «Маяк»", "Завод «Гудрон»",
 # множители урона по зонам попадания: голова / корпус / ноги
 HITZONE_MULT = dict(head=1.85, body=1.0, legs=0.78)
 
+MODES = {
+    "solo": dict(name="СОЛО", desc="30 бойцов · один выживший"),
+    "blitz": dict(name="БЛИЦ", desc="быстрый шторм · лута x2 · 20 бойцов"),
+    "build": dict(name="СТРОЙ-БАТЛ", desc="900 материалов · 24 бойца"),
+}
+
 ZONE_NAMES = [
     "Жуткая Роща", "Пыльный Каньон", "Сладкие Поля", "Наклонные Башни",
     "Шумный Город", "Тихие Лагуны", "Холодный Пик", "Ржавая Свалка",
@@ -530,7 +536,8 @@ class Actor:
         self.is_bot = is_bot
         self.name = name
         self.skin = skin
-        self.weapon = None
+        self.weapons = [None, None]   # слоты 1 и 3 (2 — свежий пикап)
+        self.slot = 0
         self.build_mode = False
         self.build_piece = "wall"
         self.ramp_rot = 0
@@ -540,6 +547,9 @@ class Actor:
         self.swing_cd = 0.0
         self.swing_t = 0.0
         self.picking = "weapon"
+        self.items = dict(medkit=0, shield=0)   # расходники в рюкзаке
+        self.use_t = 0.0
+        self.use_kind = None
         self.kills = 0
         self.hurt_t = 0.0
         self.step_phase = random.uniform(0, 6.28)
@@ -576,6 +586,18 @@ class Actor:
         self.sprint_t = 0.0      # усталость/разгон для следа
         self.crit_t = 0.0
         self.headshot_cd = 0.0
+
+    @property
+    def weapon(self):
+        return self.weapons[self.slot]
+
+    @weapon.setter
+    def weapon(self, value):
+        self.weapons[self.slot] = value
+
+    @property
+    def other_weapon(self):
+        return self.weapons[1 - self.slot]
 
     @property
     def skin_main(self):
@@ -631,7 +653,13 @@ class Game:
         self.streak = 0
         self.xp_total = 0.0
         self.stats = dict(shots=0, hits=0, damage=0.0, headshots=0, built=0)
+        self.damage_numbers = []   # цифры урона
+        self.hit_marks = []        # откуда прилетело
+        self.kill_feed = []        # лента устранений
+        self.popups = []           # центральные сообщения
+        self.shake_hint = 0.0
         self.difficulty = "normal"
+        self.mode = "solo"
         self.supply = None      # аэродроп: ящик с легендаркой
         self.supply_next = 2    # на какой фазе шторма упадёт следующий
         self.level_up_t = 0.0
@@ -641,21 +669,49 @@ class Game:
         self.best = 0
         self.load_best()
 
-    # ---------------------------------------------------------------- setup
+    # ---------------------------------------------------------------- профиль
     def load_best(self):
+        self.best = 0
+        self.profile = dict(records={}, matches=0, wins=0, kills=0, mode="solo", difficulty="normal")
         try:
             with open(self.save_path(), "r", encoding="utf-8") as f:
-                self.best = int(json.load(f).get("best_kills", 0))
+                data = json.load(f)
+            self.best = int(data.get("best_kills", 0))
+            self.profile.update({k: v for k, v in data.items()
+                                 if k in ("records", "matches", "wins", "kills", "mode", "difficulty")})
+            self.mode = self.profile.get("mode", "solo")
+            self.difficulty = self.profile.get("difficulty", "normal")
         except Exception:
-            self.best = 0
+            pass
 
     def save_best(self):
         try:
             os.makedirs(os.path.dirname(self.save_path()), exist_ok=True)
+            self.profile["mode"] = self.mode
+            self.profile["difficulty"] = self.difficulty
+            payload = {"best_kills": self.best}
+            payload.update(self.profile)
             with open(self.save_path(), "w", encoding="utf-8") as f:
-                json.dump({"best_kills": self.best}, f)
+                json.dump(payload, f, ensure_ascii=False)
         except Exception:
             pass
+
+    def best_for_mode(self, mode=None):
+        return int(self.profile.get("records", {}).get(mode or self.mode, 0))
+
+    def record_match(self):
+        """Итоги матча в профиль: рекорд по режиму, счётчики."""
+        if not self.result:
+            return
+        place, kills, _ = self.result
+        self.profile["matches"] = self.profile.get("matches", 0) + 1
+        self.profile["kills"] = self.profile.get("kills", 0) + kills
+        if place == 1:
+            self.profile["wins"] = self.profile.get("wins", 0) + 1
+        records = self.profile.setdefault("records", {})
+        records[self.mode] = max(records.get(self.mode, 0), kills)
+        self.best = max(self.best, kills)
+        self.save_best()
 
     @staticmethod
     def save_path():
@@ -670,6 +726,14 @@ class Game:
         self.time = 0.0
         # матч воспроизводим по сиду: ИИ использует общий ГПСЧ
         random.seed(self.world.seed)
+        self.storm_scale = 1.0
+        self.loot_bonus = 1
+        self.player_mats = 120
+        if self.mode == "blitz":
+            self.storm_scale = 0.62          # шторм сжимается быстрее
+            self.loot_bonus = 2
+        elif self.mode == "build":
+            self.player_mats = 900
         w = self.world
         zones = list(w.zones)
         pz = random.choice(zones)
@@ -677,8 +741,16 @@ class Game:
                             False, "Ты", SKINS[0])
         self.player.weapon = Weapon("pistol", "common")
         self.player.ammo = 60 if self.difficulty != "easy" else 90
+        if self.mode == "build":
+            self.player.stock = dict(wood=600, stone=200, metal=100)
+        self.player.mats = sum(self.player.stock.values())
+        count = TOTAL_PLAYERS
+        if self.mode == "blitz":
+            count = 20
+        elif self.mode == "build":
+            count = 24
         self.players = [self.player]
-        for i in range(1, TOTAL_PLAYERS):
+        for i in range(1, count):
             z = random.choice(zones)
             spread = z[2] * (2.6 if random.random() < 0.45 else 1.15)
             x = clamp(z[0] + random.uniform(-spread, spread), 120, MAP_W - 120)
@@ -701,7 +773,11 @@ class Game:
                           clamp(z[1] + random.uniform(-z[2], z[2]), 120, MAP_H - 120))
             self.players.append(bot)
         self.alive_count = len(self.players)
-        self.push_feed("Битва начинается. Осталось 30 игроков", GOLD)
+        self.push_feed(f"Битва начинается. Осталось {self.alive_count} игроков", GOLD)
+        if self.mode == "build":
+            self.push_feed("Строй-батл: материалов хватит на целую крепость", GOLD)
+        elif self.mode == "blitz":
+            self.push_feed("Блиц: шторм быстрее, лута вдвое больше", GOLD)
 
     def push_feed(self, text, color=WHITE):
         self.feed.insert(0, [text, color, self.time])
@@ -718,6 +794,10 @@ class Game:
                                            lf, lf, random.uniform(size * 0.6, size), color, drag, grav))
         if len(self.particles) > 900:
             del self.particles[:len(self.particles) - 900]
+
+    def popup(self, text, color=GOLD, life=1.6):
+        self.popups.append(dict(text=text, color=color, t=self.time, life=life))
+        del self.popups[:-4]
 
     def add_text(self, x, y, text, color=WHITE):
         self.texts.append(FloatText(x, y, text, color))
@@ -806,10 +886,18 @@ class Game:
             target.hp -= dmg
         if kind in ("bullet", "storm", "melee"):
             target.hurt_t = 0.35
+        if kind != "storm":
+            self.damage_numbers.append(dict(x=target.x + random.uniform(-8, 8), y=target.y - 26,
+                                            amount=amount, crit=amount >= 40, t=self.time))
+            del self.damage_numbers[:-40]
         if from_id == 0 and target is not self.player:
             self.hit_marker = 0.18
             self.add_text(hx or target.x, (hy or target.y) - 18, f"-{int(amount)}", GOLD)
         if target is self.player:
+            if from_id is not None and kind != "storm":
+                shooter = next((p for p in self.players if p.id == from_id), None)
+                if shooter:
+                    self.hit_marks.append(dict(x=shooter.x, y=shooter.y, t=self.time))
             self.hitstop = max(self.hitstop, 0.035)
             self.flash = min(1.0, self.flash + (0.18 if kind == "storm" else 0.5))
             self.shake = min(16, self.shake + (1 if kind == "storm" else 4))
@@ -857,12 +945,21 @@ class Game:
             self.add_text(target.x, target.y - 40, "УСТРАНЁН +120", GOLD)
             if _sfx:
                 _sfx.play("kill")
-            if self.streak >= 3:
-                self.add_text(self.player.x, self.player.y - 70, f"СЕРИЯ {self.streak}!", GOLD)
+            if self.streak >= 2:
+                self.popup(f"СЕРИЯ ×{self.streak}", GOLD, 1.4)
             self.push_feed(f"Ты устранил {target.name}", GOLD)
         else:
             who = killer.name if killer else "Шторм"
             self.push_feed(f"{who} устранил {target.name}", VIOLET if not killer else (255, 141, 141))
+        if killer is self.player:
+            self.kill_feed.append(dict(text=f"Ты → {target.name}", color=GOLD, t=self.time))
+        elif target is self.player:
+            who = killer.name if killer else "Шторм"
+            self.kill_feed.append(dict(text=f"{who} → Ты", color=RED, t=self.time))
+        else:
+            self.kill_feed.append(dict(text=f"{killer.name if killer else 'Шторм'} → {target.name}",
+                                       color=(230, 190, 190), t=self.time))
+        del self.kill_feed[:-5]
         if target is self.player:
             self.spectate_t = 2.6
 
@@ -913,6 +1010,7 @@ class Game:
             if a is self.player:
                 self.level_up_t = 1.6
                 self.add_text(a.x, a.y - 54, f"УРОВЕНЬ {a.level}!", GOLD)
+                self.popup(f"УРОВЕНЬ {a.level}", (150, 220, 255), 1.6)
                 self.add_particles(a.x, a.y, 26, GOLD, speed=240, life=0.8, size=3.5)
                 if _sfx:
                     _sfx.play("level")
@@ -1114,7 +1212,7 @@ class Game:
     def update_storm(self, dt):
         s = self.storm
         cfg = STORM_PHASES[min(s["phase"], len(STORM_PHASES) - 1)]
-        s["timer"] -= dt
+        s["timer"] -= dt * getattr(self, "storm_scale", 1.0)
         if s["state"] == "wait" and s["timer"] <= 0:
             s["tr"] = cfg["radius"]
             max_off = max(0.0, s["r"] - s["tr"]) * 0.62
@@ -1131,7 +1229,7 @@ class Game:
             if _sfx:
                 _sfx.play("storm")
         elif s["state"] == "shrink":
-            s["shrink_t"] += dt
+            s["shrink_t"] += dt * getattr(self, "storm_scale", 1.0)
             k = clamp(s["shrink_t"] / s["shrink_dur"], 0, 1)
             e = k * k * (3 - 2 * k)
             s["x"] = lerp(s["sx"], s["tx"], e)
@@ -1192,6 +1290,28 @@ class Game:
             if p.reload_t <= 0:
                 self.finish_reload(p)
 
+        # смена слота оружия и каст расходников
+        if p.use_t > 0:
+            if inp["fire"]:
+                p.use_t = 0.0
+                p.use_kind = None
+                self.add_text(p.x, p.y - 40, "Прервано", MUTED)
+            else:
+                p.use_t -= dt
+                if p.use_t <= 0:
+                    self.finish_use(p)
+        if inp.get("switch"):
+            other = 1 - p.slot
+            if p.weapons[other] is not None:
+                p.slot = other
+                p.reloading = False
+                if _sfx:
+                    _sfx.play("switch_gun")
+        if inp.get("heal"):
+            self.use_item(p, "medkit")
+        if inp.get("shieldkit"):
+            self.use_item(p, "shield")
+
         if inp["build_toggle"]:
             p.build_mode = not p.build_mode
         if inp["pickaxe"]:
@@ -1235,7 +1355,7 @@ class Game:
         else:
             self.ghost = None
             if p.picking == "weapon":
-                if inp["fire"] and p.fire_cd <= 0 and not p.reloading:
+                if inp["fire"] and p.fire_cd <= 0 and not p.reloading and p.use_t <= 0:
                     self.shoot(p)
                 if inp["fire"] and p.weapon.ammo <= 0:
                     self.start_reload(p)
@@ -1327,20 +1447,7 @@ class Game:
 
     def pickup(self, a, item):
         if item.kind == "weapon":
-            if a.is_bot and item.weapon.score() <= (a.weapon.score() if a.weapon else 0):
-                return False
-            old = a.weapon
-            a.weapon = item.weapon
-            item.taken = True
-            a.reloading = False
-            if old:
-                self.world.loot.append(GroundItem(a.x + random.uniform(-20, 20),
-                                                  a.y + random.uniform(-10, 24), "weapon", old))
-            if not a.is_bot:
-                self.add_text(a.x, a.y - 36, a.weapon.name, a.weapon.color)
-                if _sfx:
-                    _sfx.play("pickup")
-            return True
+            return self.take_weapon(a, item)
         if item.kind == "ammo":
             if a.ammo >= 400:
                 return False
@@ -1352,21 +1459,96 @@ class Game:
                 if _sfx:
                     _sfx.play("pickup")
             return True
-        if item.kind == "shield":
-            if a.shield >= a.max_shield:
-                return False
-            a.shield = min(a.max_shield, a.shield + 25)
-        else:
-            if a.hp >= a.max_hp:
-                return False
-            a.hp = min(a.max_hp, a.hp + 50)
+        kind = "shield" if item.kind == "shield" else "medkit"
+        if a.is_bot:
+            # боты лечатся сразу, чтобы ИИ не копил бесполезные аптечки
+            if kind == "shield":
+                if a.shield >= a.max_shield:
+                    return False
+                a.shield = min(a.max_shield, a.shield + 25)
+            else:
+                if a.hp >= a.max_hp:
+                    return False
+                a.hp = min(a.max_hp, a.hp + 50)
+            item.taken = True
+            return True
+        if a.items.get(kind, 0) >= 3:
+            return False
+        a.items[kind] = a.items.get(kind, 0) + 1
         item.taken = True
+        name = "щит" if kind == "shield" else "аптечка"
+        self.add_text(a.x, a.y - 36, f"+1 {name} ({a.items[kind]})", BLUE if kind == "shield" else GREEN)
+        if _sfx:
+            _sfx.play("pickup")
+        return True
+
+    def take_weapon(self, a, item):
+        """Второй слот, если свободен; иначе заменяем худший ствол."""
+        new_w = item.weapon
+        if a.is_bot and new_w.score() <= max((w.score() if w else 0) for w in a.weapons):
+            return False
+        free = next((i for i, w in enumerate(a.weapons) if w is None), None)
+        drop = None
+        if free is not None:
+            a.weapons[free] = new_w
+            a.slot = free
+        else:
+            worst = min(range(2), key=lambda i: a.weapons[i].score())
+            if not a.is_bot and new_w.score() < a.weapons[worst].score():
+                worst = a.slot  # игрок сам решает, что выбросить
+            drop = a.weapons[worst]
+            a.weapons[worst] = new_w
+            if worst == a.slot:
+                drop = None
+        item.taken = True
+        a.reloading = False
+        if drop:
+            self.world.loot.append(GroundItem(a.x + random.uniform(-20, 20),
+                                              a.y + random.uniform(-10, 24), "weapon", drop))
         if not a.is_bot:
-            self.add_text(a.x, a.y - 36, "+25 щит" if item.kind == "shield" else "+50 HP",
-                          BLUE if item.kind == "shield" else GREEN)
+            self.add_text(a.x, a.y - 36, new_w.name, new_w.color)
             if _sfx:
                 _sfx.play("pickup")
         return True
+
+    def use_item(self, a, kind=None):
+        """Использовать аптечку/щит: 1.5 c каста, прерывается выстрелом."""
+        if a.use_t > 0:
+            return False
+        kind = kind or ("medkit" if a.items.get("medkit", 0) > 0 and a.hp < a.max_hp else "shield")
+        if a.items.get(kind, 0) <= 0:
+            if not a.is_bot:
+                self.add_text(a.x, a.y - 40, "Нет " + ("аптечки" if kind == "medkit" else "щита"), MUTED)
+            return False
+        if kind == "medkit" and a.hp >= a.max_hp:
+            return False
+        if kind == "shield" and a.shield >= a.max_shield:
+            return False
+        a.use_kind = kind
+        a.use_t = 1.5
+        a.reloading = False
+        if not a.is_bot:
+            self.add_text(a.x, a.y - 44, "Лечение…", GREEN if kind == "medkit" else BLUE)
+        return True
+
+    def finish_use(self, a):
+        kind = a.use_kind or "medkit"
+        a.use_t = 0.0
+        a.use_kind = None
+        if a.items.get(kind, 0) <= 0:
+            return
+        a.items[kind] -= 1
+        if kind == "shield":
+            a.shield = min(a.max_shield, a.shield + 50)
+        else:
+            a.hp = min(a.max_hp, a.hp + 65)
+        self.add_particles(a.x, a.y, 14, BLUE if kind == "shield" else GREEN,
+                           speed=110, life=0.6, size=3, grav=-90)
+        if a is self.player:
+            self.add_text(a.x, a.y - 40, "+50 щита" if kind == "shield" else "+65 HP",
+                          BLUE if kind == "shield" else GREEN)
+            if _sfx:
+                _sfx.play("pickup")
 
     def update_loot(self, dt):
         if self.supply:
@@ -1702,9 +1884,7 @@ class Game:
         if self.player.alive and self.alive_count == 1:
             self.state = "won"
             self.result = (1, self.kills, self.time)
-            if self.kills > self.best:
-                self.best = self.kills
-                self.save_best()
+            self.record_match()
             if _sfx:
                 _sfx.win()
             return
@@ -1716,9 +1896,7 @@ class Game:
                 self.state = "dead"
                 place = self.alive_count + 1
                 self.result = (place, self.kills, self.time)
-                if self.kills > self.best:
-                    self.best = self.kills
-                    self.save_best()
+                self.record_match()
                 if _sfx:
                     _sfx.lose()
 
@@ -1778,6 +1956,7 @@ class Sfx:
 
     def __init__(self):
         self.enabled = False
+        self.volume = 0.7
         try:
             if not pygame.mixer.get_init():
                 pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
@@ -1803,6 +1982,8 @@ class Sfx:
             self.sounds["dash"] = self._noise(0.16, 0.3, 900)
             self.sounds["storm"] = self._tone(180, 90, 0.6, 0.16)
             self.sounds["step"] = self._noise(0.06, 0.10, 420)
+            self.sounds["switch_gun"] = self._noise(0.09, 0.18, 1200)
+            self.sounds["heal"] = self._arp([392, 523], 0.12, 0.15)
             self.sounds["lose"] = self._tone(300, 90, 0.5)
             self.sounds["win"] = self._arp([523, 659, 784, 1046], 0.18, 0.22)
 
@@ -1828,6 +2009,15 @@ class Sfx:
     def win(self):
         self.play("win")
 
+    def set_volume(self, volume):
+        self.volume = clamp(volume, 0.0, 1.0)
+        try:
+            ch = getattr(self, "_amb_channel", None)
+            if ch:
+                ch.set_volume(0.55 * self.volume)
+        except Exception:
+            pass
+
     def start_ambient(self):
         """Тихий ветер фоном: держит тишину «живой», без внешних файлов."""
         if not self.enabled or "_amb" in self.sounds:
@@ -1848,6 +2038,7 @@ class Sfx:
         snd = pygame.mixer.Sound(buffer=data.tobytes())
         self.sounds["_amb"] = snd
         ch = snd.play(loops=-1)
+        ch.set_volume(0.55 * getattr(self, "volume", 0.7))
         self._amb_channel = ch
 
     def stop_ambient(self):
@@ -1931,7 +2122,7 @@ class Sfx:
         vol = clamp(1.0 - distance / 1400.0, 0.0, 1.0)
         if vol <= 0.02:
             return
-        s.set_volume(vol * 0.9)
+        s.set_volume(vol * 0.9 * getattr(self, "volume", 0.7))
         s.play()
 
 
@@ -1957,6 +2148,9 @@ class Input:
         self.place = False
         self.dash = False
         self.mat = False
+        self.switch = False
+        self.heal = False
+        self.shieldkit = False
 
     def read(self, game, mouse_world):
         keys = pygame.key.get_pressed()
@@ -1981,6 +2175,12 @@ class Input:
             self.pickaxe = True
         elif k == pygame.K_2:
             self.gun = True
+        elif k == pygame.K_3:
+            self.switch = True
+        elif k == pygame.K_g:
+            self.heal = True
+        elif k == pygame.K_h:
+            self.shieldkit = True
         elif k == pygame.K_q:
             self.piece = "wall"
         elif k == pygame.K_e:
@@ -2005,6 +2205,7 @@ class Input:
         self.place = False
         self.dash = False
         self.mat = False
+        self.switch = self.heal = self.shieldkit = False
 
 
 class Camera:
@@ -2046,6 +2247,7 @@ class View:
         self._lights = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self.flash_sprites = []
         self.flash_bolts = []
+        self.widgets = []
 
     def _render_ground(self):
         """Pre-render the map background once (grass, lakes, roads, buildings)."""
@@ -2118,6 +2320,8 @@ class View:
     # ---------------------------------------------------------------- draw
     def draw(self, game, cam, mouse_screen):
         screen = self.screen
+        # виджеты живут поверх всего кадра (урон, киллфид, попапы, метки урона)
+        self.widgets = []
         screen.fill((26, 52, 33))
         ox, oy = cam.to_screen(0, 0)
         screen.blit(self.ground, (ox, oy))
@@ -2140,6 +2344,7 @@ class View:
         self.draw_texts(game, cam)
         self.draw_lighting(game, cam)
         self.draw_hud(game, mouse_screen)
+        self.draw_widgets(game, cam)
 
     def draw_storm(self, game, cam):
         s = game.storm
@@ -2561,6 +2766,107 @@ class View:
     def xp_need(game, p):
         return game.XP_PER_LEVEL * p.level
 
+    # ---------------------------------------------------------------- виджеты
+    def add_widget(self, kind, life, draw_fn):
+        self.widgets.append((kind, life, draw_fn))
+
+    def draw_widgets(self, game, cam):
+        dt = 1 / FPS
+        alive = []
+        for kind, life, fn in self.widgets:
+            if kind == "time":
+                life -= dt
+                if life > 0:
+                    fn(life)
+                    alive.append((kind, life, fn))
+            else:
+                fn(life)
+                alive.append((kind, life, fn))
+        self.widgets = alive
+
+        # цифры урона над головами
+        now = game.time
+        for dmg in game.damage_numbers:
+            age = now - dmg["t"]
+            k = clamp(1 - age / 0.85, 0, 1)
+            if k <= 0:
+                continue
+            ax, ay = cam.to_screen(dmg["x"], dmg["y"])
+            ay -= 14 + (1 - k) * 34
+            col = GOLD if dmg["crit"] else (255, 236, 226)
+            text = str(int(dmg["amount"]))
+            font = self.fonts.mid if dmg["crit"] else self.fonts.small
+            surf = font.render(text, True, col)
+            surf.set_alpha(int(255 * k))
+            shadow = font.render(text, True, (30, 10, 10))
+            shadow.set_alpha(int(160 * k))
+            size = 1 + (1.5 if dmg["crit"] else 0)
+            x = ax - surf.get_width() / 2
+            self.screen.blit(shadow, (x + int(size), ay + int(size)))
+            self.screen.blit(surf, (x, ay))
+        game.damage_numbers = [d for d in game.damage_numbers if now - d["t"] < 0.9]
+
+        # метки урона у краёв: откуда прилетает
+        for mark in list(game.hit_marks):
+            age = now - mark["t"]
+            k = clamp(1 - age / 0.7, 0, 1)
+            if k <= 0:
+                continue
+            if game.player:
+                px, py = game.player.x, game.player.y
+                ang = math.atan2(mark["y"] - py, mark["x"] - px)
+                cx = WIDTH / 2 + math.cos(ang) * (HEIGHT * 0.36)
+                cy = HEIGHT / 2 + math.sin(ang) * (HEIGHT * 0.36)
+                alpha = int(200 * k)
+                arc = pygame.Surface((160, 160), pygame.SRCALPHA)
+                pygame.draw.arc(arc, (255, 120, 110, alpha), (0, 0, 160, 160), ang - 0.35, ang + 0.35, 9)
+                self.screen.blit(arc, (cx - 80, cy - 80))
+        game.hit_marks = [m for m in game.hit_marks if now - m["t"] < 0.75]
+
+        # киллфид справа под мини-картой
+        y = 20 + 190 + 52
+        for entry in game.kill_feed:
+            age = now - entry["t"]
+            k = clamp(1 - age / 3.2, 0, 1)
+            if k <= 0:
+                continue
+            text = entry["text"]
+            surf = self.fonts.small.render(text, True, entry["color"])
+            surf.set_alpha(int(255 * min(1.0, k * 2)))
+            panel = pygame.Surface((surf.get_width() + 22, 26), pygame.SRCALPHA)
+            pygame.draw.rect(panel, (10, 16, 26, int(165 * min(1.0, k * 2))),
+                             (0, 0, panel.get_width(), 26), border_radius=7)
+            pygame.draw.rect(panel, (*entry["color"], int(90 * k)), (0, 0, panel.get_width(), 26), 1,
+                             border_radius=7)
+            panel.blit(surf, (11, 5))
+            self.screen.blit(panel, (WIDTH - panel.get_width() - 20, y))
+            y += 30
+        game.kill_feed = [e for e in game.kill_feed if now - e["t"] < 3.4]
+
+        # центральные попапы (серии, уровни, аэродроп)
+        y2 = 240
+        for pop in game.popups:
+            age = now - pop["t"]
+            k = clamp(1 - age / pop["life"], 0, 1)
+            if k <= 0:
+                continue
+            col = pop["color"]
+            alpha = int(255 * min(1.0, k * 2.2))
+            title = pop.get("big", self.fonts.title)
+            surf = title.render(pop["text"], True, col)
+            shadow = title.render(pop["text"], True, (10, 8, 16))
+            surf.set_alpha(alpha)
+            shadow.set_alpha(int(alpha * 0.6))
+            scale_in = 1.0 + (1 - min(1.0, age * 6)) * 0.16
+            if scale_in > 1.001:
+                surf = pygame.transform.smoothscale(
+                    surf, (int(surf.get_width() * scale_in), int(surf.get_height() * scale_in)))
+            x = WIDTH / 2 - surf.get_width() / 2
+            self.screen.blit(shadow, (x + 2, y2 + 2))
+            self.screen.blit(surf, (x, y2))
+            y2 += surf.get_height() + 6
+        game.popups = [p for p in game.popups if now - p["t"] < p["life"]]
+
     def panel(self, rect, radius=12, color=(12, 18, 28, 190)):
         surf = pygame.Surface((rect[2], rect[3]), pygame.SRCALPHA)
         pygame.draw.rect(surf, color, (0, 0, rect[2], rect[3]), border_radius=radius)
@@ -2581,6 +2887,8 @@ class View:
         kills = f.mid.render(str(game.kills), True, GOLD)
         self.screen.blit(kills, (WIDTH / 2 + 40, 18))
         lbl2 = f.tiny.render("УБИЙСТВ", True, MUTED)
+        mtag = f.tiny.render(MODES.get(getattr(game, "mode", "solo"), MODES["solo"])["name"], True, GOLD)
+        self.screen.blit(mtag, (WIDTH / 2 - 100, 40))
         self.screen.blit(lbl2, (WIDTH / 2 + 40, 40))
         # уровень и опыт
         need = self.xp_need(game, p)
@@ -2699,7 +3007,7 @@ class View:
             y += 28
 
         # hotbar
-        slots = [("1", "pickaxe"), ("2", "weapon"), ("B", "build")]
+        slots = [("1", "pickaxe"), ("2", "weapon"), ("3", "weapon2"), ("B", "build")]
         slot = 60
         gap = 10
         total = slot * 3 + gap * 2
@@ -2709,7 +3017,8 @@ class View:
             x = x0 + i * (slot + gap)
             active = (p.build_mode and kind == "build") or \
                      (not p.build_mode and kind == "pickaxe" and p.picking == "pickaxe") or \
-                     (not p.build_mode and kind == "weapon" and p.picking == "weapon")
+                     (not p.build_mode and kind == "weapon" and p.picking == "weapon" and p.slot == 0) or \
+                     (not p.build_mode and kind == "weapon2" and p.picking == "weapon" and p.slot == 1)
             fill = (74, 56, 24, 200) if active else (12, 18, 28, 160)
             self.panel((x, y0, slot, slot), 12, fill)
             if active:
@@ -2717,13 +3026,18 @@ class View:
             if kind == "pickaxe":
                 pygame.draw.line(self.screen, (201, 210, 220), (x + 20, y0 + 46), (x + 42, y0 + 20), 5)
                 pygame.draw.line(self.screen, (138, 90, 51), (x + 18, y0 + 48), (x + 32, y0 + 33), 5)
-            elif kind == "weapon" and p.weapon:
-                pygame.draw.rect(self.screen, (43, 50, 64), (x + 12, y0 + 26, 36, 8), border_radius=3)
-                pygame.draw.rect(self.screen, p.weapon.color, (x + 28, y0 + 27, 18, 6), border_radius=2)
-                ammo = f.small.render(f"{p.weapon.ammo}", True, WHITE)
-                self.screen.blit(ammo, (x + slot / 2 - ammo.get_width() / 2, y0 + slot - 18))
-                res = f.tiny.render(f"/ {p.ammo}", True, GOLD if p.ammo <= 15 else MUTED)
-                self.screen.blit(res, (x + slot - res.get_width() - 5, y0 + slot - 15))
+            elif kind in ("weapon", "weapon2"):
+                gun = p.weapons[0 if kind == "weapon" else 1]
+                if gun:
+                    pygame.draw.rect(self.screen, (43, 50, 64), (x + 12, y0 + 26, 36, 8), border_radius=3)
+                    pygame.draw.rect(self.screen, gun.color, (x + 28, y0 + 27, 18, 6), border_radius=2)
+                    ammo = f.small.render(f"{gun.ammo}", True, WHITE)
+                    self.screen.blit(ammo, (x + slot / 2 - ammo.get_width() / 2, y0 + slot - 18))
+                    res = f.tiny.render(f"/ {p.ammo}", True, GOLD if p.ammo <= 15 else MUTED)
+                    self.screen.blit(res, (x + slot - res.get_width() - 5, y0 + slot - 15))
+                else:
+                    empty = f.tiny.render("ПУСТО", True, (90, 104, 120))
+                    self.screen.blit(empty, (x + slot / 2 - empty.get_width() / 2, y0 + 24))
             else:
                 pygame.draw.rect(self.screen, (224, 164, 88), (x + 18, y0 + 18, 24, 26), border_radius=3)
                 lbl = f.tiny.render(BUILD[p.build_piece]["label"].upper(), True, WHITE)
@@ -2751,6 +3065,32 @@ class View:
             hint_m = f.tiny.render(f"X — материал: {MAT_NAMES[p.mat_kind]}", True, MAT_COLORS[p.mat_kind])
             self.screen.blit(hint_m, (x0 - 152, y0 + 62))
 
+        # расходники: аптечка (G) и щит (H)
+        for i, (key, kind, col, label) in enumerate((("G", "medkit", GREEN, "АПТ"),
+                                                     ("H", "shield", BLUE, "ЩИТ"))):
+            bx = x0 + slot * 4 + gap * 3 + 8 + i * 58
+            by = y0 + 10
+            count = p.items.get(kind, 0)
+            self.panel((bx, by, 52, 46), 10, (12, 18, 28, 170) if count else (12, 18, 28, 90))
+            pygame.draw.rect(self.screen, shade(col, -0.5), (bx + 8, by + 12, 18, 18), border_radius=4)
+            pygame.draw.line(self.screen, (240, 248, 255), (bx + 17, by + 15), (bx + 17, by + 27), 3)
+            pygame.draw.line(self.screen, (240, 248, 255), (bx + 11, by + 21), (bx + 23, by + 21), 3)
+            cnt = f.small.render(str(count), True, col if count else (80, 92, 108))
+            self.screen.blit(cnt, (bx + 32, by + 6))
+            kd = f.tiny.render(key, True, (200, 212, 226))
+            self.screen.blit(kd, (bx + 32, by + 26))
+
+        # полоса каста лечения
+        if p.use_t > 0:
+            total = 1.5
+            k = 1 - p.use_t / total
+            col = GREEN if p.use_kind == "medkit" else BLUE
+            self.panel((WIDTH / 2 - 100, y0 - 60, 200, 14), 7)
+            pygame.draw.rect(self.screen, col, (WIDTH / 2 - 97, y0 - 57, 194 * clamp(k, 0, 1), 8),
+                             border_radius=4)
+            lbl = f.tiny.render("ЛЕЧЕНИЕ" if p.use_kind == "medkit" else "ЩИТ", True, WHITE)
+            self.screen.blit(lbl, (WIDTH / 2 - lbl.get_width() / 2, y0 - 58))
+
         # health + shield
         self.panel((20, HEIGHT - 84, 250, 24), 8)
         pygame.draw.rect(self.screen, (71, 209, 104), (22, HEIGHT - 82, 246 * clamp(p.hp / p.max_hp, 0, 1), 20),
@@ -2764,8 +3104,8 @@ class View:
 
         # weapon name / reload
         if p.weapon and not p.build_mode:
-            nm = f.tiny.render(f"{p.weapon.name} · {p.weapon.rarity_label}", True, p.weapon.color)
-            self.screen.blit(nm, (WIDTH / 2 - nm.get_width() / 2, y0 - 16))
+            nm = f.small.render(f"{p.weapon.name} · {p.weapon.rarity_label}", True, p.weapon.color)
+            self.screen.blit(nm, (WIDTH / 2 - nm.get_width() / 2, y0 - 22))
         if p.reloading:
             k = 1 - p.reload_t / max(0.01, p.weapon.reload)
             pygame.draw.rect(self.screen, (255, 255, 255), (WIDTH / 2 - 60, y0 - 10, 120, 5), border_radius=2)
@@ -2841,15 +3181,13 @@ class View:
 _MENU_CACHE = {}
 
 
-def draw_menu(screen, fonts, best, t=0.0, difficulty="normal"):
-    """Меню с параллаксом, живыми бойцами на фоне и сеткой кнопок."""
-    screen.fill(INK)
+def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo"):
+    """Меню: параллакс-фон с бегущими бойцами, режимы, сложность, управление."""
+    screen.fill((8, 14, 26))
     for i in range(0, HEIGHT, 3):
         k = i / HEIGHT
         pygame.draw.rect(screen, (int(9 + 14 * k), int(16 + 20 * k), int(28 + 26 * k)), (0, i, WIDTH, 3))
 
-    # дальний план: холмы + шторм
-    screen.fill((8, 14, 26))
     far = _MENU_CACHE.get("far")
     if far is None:
         far = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
@@ -2866,110 +3204,106 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal"):
         _MENU_CACHE["far"] = far
     screen.blit(far, (0, 0))
 
-    # бегущие силуэты бойцов (параллакс)
     for i in range(7):
         x = (t * (26 + i * 11) + i * 205) % (WIDTH + 260) - 130
-        y = HEIGHT - 176 - (i % 3) * 20
+        y = HEIGHT - 136 - (i % 3) * 20
         r = 20 + (i % 4) * 5
         run = math.sin(t * 7 + i) * r * 0.18
         pygame.draw.ellipse(screen, (8, 14, 22), (x - r, y + r * 0.9, r * 2, r * 0.6))
         body = (18 + i * 2, 30 + i * 3, 46 + i * 4)
-        # ноги
         for side in (-1, 1):
             pygame.draw.line(screen, body, (x + side * r * 0.32, y + r * 0.5),
                              (x + side * r * 0.42 + run, y + r * 1.35), 7)
         pygame.draw.circle(screen, body, (int(x), int(y)), r)
         pygame.draw.circle(screen, tuple(min(255, c + 18) for c in body),
                            (int(x - r * 0.32), int(y - r * 0.36)), int(r * 0.46))
-        # ствол
         pygame.draw.line(screen, (18, 26, 38), (x + r * 0.6, y - r * 0.1), (x + r * 1.7, y - r * 0.35), 5)
 
-    # заголовок с золотым градиентом и линией
+    # заголовок
     title = fonts.big.render("ЭВРИКШОТ", True, WHITE)
     shadow = fonts.big.render("ЭВРИКШОТ", True, (255, 209, 102))
     tx = WIDTH / 2 - title.get_width() / 2
-    screen.blit(shadow, (tx + 3, 93))
-    screen.blit(title, (tx, 90))
+    screen.blit(shadow, (tx + 3, 63))
+    screen.blit(title, (tx, 60))
     line = pygame.Surface((300, 3), pygame.SRCALPHA)
     for x in range(300):
         a = int(220 * (1 - abs(x - 150) / 150))
         pygame.draw.line(line, (255, 209, 102, a), (x, 0), (x, 3))
-    screen.blit(line, (WIDTH / 2 - 150, 168))
-    sub = fonts.mid.render("2D battle royale со строительством · 30 бойцов · шторм", True, MUTED)
-    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 180))
+    screen.blit(line, (WIDTH / 2 - 150, 130))
+    sub = fonts.mid.render("2D battle royale со строительством · шторм · лут", True, MUTED)
+    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 142))
 
-    # карточки с механиками
-    cards = [
-        ("СТРОЙКА", "стены · полы · рампы", GOLD),
-        ("5 РЕДКОСТЕЙ", "от обычного до легендарного", (195, 123, 255)),
-        ("ШТОРМ", "8 фаз · финал 18 px", VIOLET),
-        ("РЫВОК", "пробел · кд 1.6 c", (120, 210, 255)),
-    ]
-    cw, ch, gap = 208, 62, 16
-    total = cw * len(cards) + gap * (len(cards) - 1)
-    cx0 = WIDTH / 2 - total / 2
-    for i, (head, desc, col) in enumerate(cards):
-        x = cx0 + i * (cw + gap)
-        y = 228
-        panel = pygame.Surface((cw, ch), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (14, 22, 36, 210), (0, 0, cw, ch), border_radius=12)
-        pygame.draw.rect(panel, (*col, 90), (0, 0, cw, ch), 1, border_radius=12)
-        pygame.draw.rect(panel, col, (0, 10, 3, ch - 20), border_radius=2)
+    # режимы
+    cols = {"solo": GOLD, "blitz": (255, 140, 90), "build": (120, 210, 255)}
+    mw, mgap = 214, 14
+    mx0 = WIDTH / 2 - (mw * 3 + mgap * 2) / 2
+    for i, (key, meta) in enumerate(MODES.items()):
+        x = mx0 + i * (mw + mgap)
+        y = 196
+        col = cols[key]
+        active = mode == key
+        panel = pygame.Surface((mw, 56), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (*col, 44) if active else (255, 255, 255, 10), (0, 0, mw, 56), border_radius=12)
+        pygame.draw.rect(panel, (*col, 235) if active else (255, 255, 255, 34), (0, 0, mw, 56),
+                         2 if active else 1, border_radius=12)
         screen.blit(panel, (x, y))
-        h = fonts.small.render(head, True, col)
-        d = fonts.tiny.render(desc, True, (168, 182, 200))
-        screen.blit(h, (x + 16, y + 14))
-        screen.blit(d, (x + 16, y + 36))
+        name = fonts.small.render(meta["name"], True, col if active else MUTED)
+        screen.blit(name, (x + 14, y + 9))
+        desc = fonts.tiny.render(meta["desc"], True, (176, 190, 208) if active else (112, 126, 144))
+        screen.blit(desc, (x + 14, y + 32))
+    mhint = fonts.tiny.render("режим: Q / W / E", True, MUTED)
+    screen.blit(mhint, (WIDTH / 2 - mhint.get_width() / 2, 258))
 
-    # управление в две колонки
-    left = [("WASD", "движение"), ("Shift", "бег"), ("Пробел", "рывок"),
-            ("ЛКМ", "огонь / поставить"), ("ПКМ", "поворот рампы"), ("B", "стройка")]
-    right = [("Q / E / C", "стена / пол / рампа"), ("1 / 2", "кирка / оружие"),
-             ("F", "лут / сундук"), ("R", "перезарядка"), ("Esc", "пауза"), ("F11", "полный экран")]
-    for col_i, rows in enumerate((left, right)):
-        x = WIDTH / 2 - 330 + col_i * 340
-        y = 322
+    # сложность
+    labels = {"easy": "ЛЕГКО", "normal": "НОРМА", "hard": "СЛОЖНО"}
+    dw, gap2 = 132, 12
+    dx0 = WIDTH / 2 - (dw * 3 + gap2 * 2) / 2
+    for i, key in enumerate(("easy", "normal", "hard")):
+        x = dx0 + i * (dw + gap2)
+        y = 286
+        active = difficulty == key
+        col = GREEN if key == "easy" else GOLD if key == "normal" else RED
+        panel = pygame.Surface((dw, 34), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (*col, 60) if active else (255, 255, 255, 12), (0, 0, dw, 34), border_radius=9)
+        pygame.draw.rect(panel, (*col, 230) if active else (255, 255, 255, 36), (0, 0, dw, 34),
+                         2 if active else 1, border_radius=9)
+        screen.blit(panel, (x, y))
+        t2 = fonts.small.render(labels[key], True, WHITE if active else MUTED)
+        screen.blit(t2, (x + dw / 2 - t2.get_width() / 2, y + 9))
+    dhint = fonts.tiny.render("сложность: 1 / 2 / 3", True, MUTED)
+    screen.blit(dhint, (WIDTH / 2 - dhint.get_width() / 2, 326))
+
+    # управление в три колонки
+    columns = [
+        [("WASD", "движение"), ("Shift", "бег"), ("Пробел", "рывок"), ("ЛКМ", "огонь / ставить")],
+        [("2 / 3", "слоты оружия"), ("G / H", "аптечка / щит"),
+         ("Q / E / C / Z", "стена · пол · рампа · колпак"), ("X", "материал постройки")],
+        [("B", "режим стройки"), ("F", "лут / сундук"), ("R", "перезарядка"), ("Esc", "пауза · F11 экран")],
+    ]
+    for col_i, rows in enumerate(columns):
+        x = WIDTH / 2 - 470 + col_i * 320
+        y = 366
         for key, desc in rows:
             ks = fonts.small.render(key, True, GOLD)
-            ds = fonts.small.render(desc, True, (198, 210, 226))
+            ds = fonts.tiny.render(desc, True, (196, 208, 224))
             screen.blit(ks, (x, y))
-            screen.blit(ds, (x + 110, y))
-            y += 26
+            screen.blit(ds, (x, y + 17))
+            y += 42
 
     if best:
         b = fonts.small.render(f"Лучший результат: {best} убийств", True, GOLD)
-        screen.blit(b, (WIDTH / 2 - b.get_width() / 2, HEIGHT - 112))
+        screen.blit(b, (WIDTH / 2 - b.get_width() / 2, HEIGHT - 126))
 
     pulse = 0.5 + 0.5 * math.sin(t * 3.2)
-    # выбор сложности
-    labels = {"easy": "ЛЕГКО", "normal": "НОРМА", "hard": "СЛОЖНО"}
-    dw, gap2 = 120, 12
-    total_w = dw * 3 + gap2 * 2
-    dx0 = WIDTH / 2 - total_w / 2
-    for i, key in enumerate(("easy", "normal", "hard")):
-        x = dx0 + i * (dw + gap2)
-        y = 508
-        active = difficulty == key
-        col = GREEN if key == "easy" else GOLD if key == "normal" else RED
-        panel = pygame.Surface((dw, 32), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (*col, 60) if active else (255, 255, 255, 14), (0, 0, dw, 32), border_radius=9)
-        pygame.draw.rect(panel, (*col, 230) if active else (255, 255, 255, 40), (0, 0, dw, 32),
-                         2 if active else 1, border_radius=9)
-        screen.blit(panel, (x, y))
-        t = fonts.small.render(labels[key], True, WHITE if active else MUTED)
-        screen.blit(t, (x + dw / 2 - t.get_width() / 2, y + 8))
-    dhint = fonts.tiny.render("сложность: 1 / 2 / 3", True, MUTED)
-    screen.blit(dhint, (WIDTH / 2 - dhint.get_width() / 2, 546))
-
     cta = fonts.title.render("ENTER — ИГРАТЬ", True, (36, 26, 3))
-    surf = pygame.Surface((cta.get_width() + 80, 66), pygame.SRCALPHA)
-    pygame.draw.rect(surf, GOLD, (0, 0, surf.get_width(), 66), border_radius=18)
-    glow = pygame.Surface((surf.get_width() + 26, 66 + 26), pygame.SRCALPHA)
+    surf = pygame.Surface((cta.get_width() + 80, 62), pygame.SRCALPHA)
+    pygame.draw.rect(surf, GOLD, (0, 0, surf.get_width(), 62), border_radius=18)
+    glow = pygame.Surface((surf.get_width() + 26, 62 + 26), pygame.SRCALPHA)
     pygame.draw.rect(glow, (255, 209, 102, int(38 + 40 * pulse)), (0, 0, glow.get_width(), glow.get_height()),
                      border_radius=24)
-    screen.blit(glow, (WIDTH / 2 - glow.get_width() / 2, HEIGHT - 104))
-    screen.blit(surf, (WIDTH / 2 - surf.get_width() / 2, HEIGHT - 91))
-    screen.blit(cta, (WIDTH / 2 - cta.get_width() / 2, HEIGHT - 75))
+    screen.blit(glow, (WIDTH / 2 - glow.get_width() / 2, HEIGHT - 112))
+    screen.blit(surf, (WIDTH / 2 - surf.get_width() / 2, HEIGHT - 99))
+    screen.blit(cta, (WIDTH / 2 - cta.get_width() / 2, HEIGHT - 85))
 
     hint = fonts.tiny.render("F11 — полный экран · Esc — выход", True, MUTED)
     screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 24))
@@ -3021,7 +3355,12 @@ def draw_result(screen, fonts, game):
         lab = fonts.tiny.render(label, True, MUTED)
         screen.blit(lab, (x + cw / 2 - lab.get_width() / 2, y + 58))
 
-    best_txt = f"Рекорд: {game.best} убийств" + ("  ·  НОВЫЙ РЕКОРД!" if kills and kills >= game.best else "")
+    mode_name = MODES.get(game.mode, MODES["solo"])["name"]
+    mode_best = game.best_for_mode()
+    new_rec = kills > 0 and kills >= mode_best
+    best_txt = (f"Рекорд режима {mode_name}: {mode_best} убийств"
+                + ("  ·  НОВЫЙ РЕКОРД!" if new_rec else "")
+                + f"   ·   побед: {game.profile.get('wins', 0)} из {game.profile.get('matches', 0)}")
     b = fonts.small.render(best_txt, True, GOLD)
     screen.blit(b, (WIDTH / 2 - b.get_width() / 2, 396))
 
@@ -3034,19 +3373,52 @@ def draw_result(screen, fonts, game):
     screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, 520))
 
 
-def draw_pause(screen, fonts):
+def draw_pause(screen, fonts, game=None, volume=0.7):
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((5, 9, 16, 190))
+    overlay.fill((5, 9, 16, 205))
     screen.blit(overlay, (0, 0))
     title = fonts.big.render("ПАУЗА", True, WHITE)
-    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, HEIGHT / 2 - 130))
+    screen.blit(title, (WIDTH / 2 - title.get_width() / 2, 96))
+    sub = fonts.small.render("матч остановлен · прогресс сохранён", True, MUTED)
+    screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, 158))
+
+    # текущая статистика матча
+    if game:
+        acc = 100.0 * game.stats["hits"] / max(1, game.stats["shots"])
+        rows = [(str(game.kills), "УБИЙСТВА", GOLD), (str(game.alive_count), "ЖИВЫХ", WHITE),
+                (f"{int(acc)}%", "ТОЧНОСТЬ", (150, 255, 180)),
+                (f"{game.player.level if game.player else 1}", "УРОВЕНЬ", (150, 220, 255))]
+        cw, gap = 150, 14
+        x0 = WIDTH / 2 - (cw * 4 + gap * 3) / 2
+        for i, (value, label, col) in enumerate(rows):
+            x = x0 + i * (cw + gap)
+            box = pygame.Surface((cw, 74), pygame.SRCALPHA)
+            pygame.draw.rect(box, (255, 255, 255, 16), (0, 0, cw, 74), border_radius=12)
+            pygame.draw.rect(box, (*col, 70), (0, 0, cw, 74), 1, border_radius=12)
+            screen.blit(box, (x, 196))
+            v = fonts.title.render(value, True, col)
+            screen.blit(v, (x + cw / 2 - v.get_width() / 2, 208))
+            lab = fonts.tiny.render(label, True, MUTED)
+            screen.blit(lab, (x + cw / 2 - lab.get_width() / 2, 248))
+
+    # громкость
+    bar_x, bar_y, bar_w = WIDTH / 2 - 120, 318, 240
+    lbl = fonts.small.render("ЗВУК", True, GOLD)
+    screen.blit(lbl, (bar_x - 70, bar_y - 6))
+    pygame.draw.rect(screen, (22, 30, 44), (bar_x, bar_y, bar_w, 12), border_radius=6)
+    pygame.draw.rect(screen, (150, 220, 255), (bar_x, bar_y, bar_w * clamp(volume, 0, 1), 12), border_radius=6)
+    knob = bar_x + bar_w * clamp(volume, 0, 1)
+    pygame.draw.circle(screen, WHITE, (int(knob), bar_y + 6), 8)
+    vhint = fonts.tiny.render("[ и ] — тише / громче", True, MUTED)
+    screen.blit(vhint, (bar_x + bar_w + 16, bar_y - 2))
+
     rows = [("Esc", "продолжить"), ("Backspace", "выйти в меню"), ("F11", "полный экран")]
-    y = HEIGHT / 2 - 50
+    y = 372
     for key, desc in rows:
         ks = fonts.small.render(key, True, GOLD)
         ds = fonts.small.render(desc, True, (205, 216, 230))
-        screen.blit(ks, (WIDTH / 2 - 130, y))
-        screen.blit(ds, (WIDTH / 2 - 10, y))
+        screen.blit(ks, (WIDTH / 2 - 150, y))
+        screen.blit(ds, (WIDTH / 2 - 20, y))
         y += 30
 
 
@@ -3099,6 +3471,9 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     clock = pygame.time.Clock()
     fps = 60.0
     show_fps = False
+    volume = float(game.profile.get("volume", 0.7) or 0.7)
+    if _sfx:
+        _sfx.set_volume(volume)
     frames = 0
 
     if demo:
@@ -3133,6 +3508,10 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         game.paused = not game.paused
                     else:
                         running = False
+                elif event.key in (pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET):
+                    volume = clamp(volume + (0.1 if event.key == pygame.K_RIGHTBRACKET else -0.1), 0.0, 1.0)
+                    if _sfx:
+                        _sfx.set_volume(volume)
                 elif event.key == pygame.K_BACKSPACE and (game.paused or game.state in ("won", "dead")):
                     game.paused = False
                     game.state = "menu"
@@ -3148,6 +3527,10 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                     show_fps = not show_fps
                 elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3) and game.state == "menu":
                     game.difficulty = {pygame.K_1: "easy", pygame.K_2: "normal", pygame.K_3: "hard"}[event.key]
+                    game.save_best()
+                elif event.key in (pygame.K_q, pygame.K_w, pygame.K_e) and game.state == "menu":
+                    game.mode = {pygame.K_q: "solo", pygame.K_w: "blitz", pygame.K_e: "build"}[event.key]
+                    game.save_best()
                 inp.take_press(event)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 inp.take_press(event)
@@ -3168,11 +3551,11 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 cam.follow(game.player, dt, game.shake)
 
         if game.state == "menu":
-            draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty)
+            draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode)
         else:
             view.draw(game, cam, mouse_screen)
             if game.paused:
-                draw_pause(screen, view.fonts)
+                draw_pause(screen, view.fonts, game, volume)
             elif game.state in ("won", "dead"):
                 draw_result(screen, view.fonts, game)
         if show_fps:
@@ -3191,6 +3574,11 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
         if max_frames is not None and frames >= max_frames:
             running = False
 
+    try:
+        game.profile["volume"] = round(volume, 2)
+        game.save_best()
+    except Exception:
+        pass
     pygame.quit()
     return game
 
