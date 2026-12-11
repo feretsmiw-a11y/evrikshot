@@ -50,6 +50,15 @@ export class Game {
     this.time = 0;
     this.events = [];
     this.rngSeed = Date.now() >>> 0;
+    // Режим и сложность задаются настройками и переживают reset().
+    this.settings = null;
+    this.mode = 'classic';
+    this.difficulty = 'normal';
+    this.modePreset = null;
+    this.difficultyPreset = null;
+    this.aimAssist = true;
+    this.invertSticks = false;
+    this.screenShake = true;
     this.reset();
   }
 
@@ -222,9 +231,17 @@ export class Game {
       };
     };
 
+    const diff = this.difficultyPreset;
+    const mode = this.modePreset;
+
     this.player = spawn(MAP_W / 2, MAP_H / 2, 0, false);
     this.player.name = 'Ты';
     this.player.weapon = makeWeapon('pistol', 'common');
+    if (diff) {
+      this.player.mats = Math.round((diff.startMats ?? MAT_START) * (mode?.mats || 1));
+      this.player.shield = diff.startShield ?? 50;
+    }
+    if (mode?.mats) this.player.mats = Math.round(MAT_START * mode.mats);
     this.players = [this.player];
     // Player spawns at a random zone.
     const pz = choice(zones);
@@ -233,7 +250,8 @@ export class Game {
     this.camera.x = this.player.x;
     this.camera.y = this.player.y;
 
-    for (let i = 1; i < TOTAL_PLAYERS; i++) {
+    const total = mode?.players || TOTAL_PLAYERS;
+    for (let i = 1; i < total; i++) {
       const z = choice(zones);
       const scattered = chance(0.45);
       const spreadR = scattered ? z.r * 2.6 : z.r * 1.15;
@@ -243,6 +261,17 @@ export class Game {
       b.weapon = makeWeapon(choice(['pistol', 'smg', 'rifle', 'shotgun', 'rifle']), choice(['common', 'uncommon', 'rare']));
       b.ai.target = { x: z.x + randRange(-z.r, z.r), y: z.y + randRange(-z.r, z.r) };
       b.ai.mode = 'roam';
+      // Сложность тянет меткость и агрессию к одному значению, не убирая разброс
+      // между ботами: на «лёгкой» все мажут, на «сложной» все злые.
+      if (diff) {
+        const k = diff.botSkill ?? 0.68;
+        b.ai.accuracy = clamp(lerp(b.ai.accuracy, k + randRange(-0.12, 0.12), 0.85), 0.2, 0.98);
+        b.ai.aggression = clamp(lerp(b.ai.aggression, k + randRange(-0.2, 0.2), 0.8), 0.25, 1);
+      }
+      if (mode && mode.bots < 1) {
+        b.ai.aggression *= mode.bots;
+        b.ai.accuracy *= 0.85 + 0.15 * mode.bots;
+      }
       this.players.push(b);
     }
     this.aliveCount = this.players.length;
@@ -281,12 +310,24 @@ export class Game {
     };
   }
 
+  /** Применяет настройки режима/сложности (объект gameConfig из settings.js). */
+  applyConfig(cfg) {
+    if (!cfg) return;
+    if (cfg.mode) this.mode = cfg.mode;
+    if (cfg.difficulty) this.difficulty = cfg.difficulty;
+    this.modePreset = cfg.modePreset || null;
+    this.difficultyPreset = cfg.difficultyPreset || null;
+    if (cfg.aimAssist != null) this.aimAssist = !!cfg.aimAssist;
+    if (cfg.invertSticks != null) this.invertSticks = !!cfg.invertSticks;
+    if (cfg.screenShake != null) this.screenShake = !!cfg.screenShake;
+  }
+
   begin() {
     this.reset();
     this.state = 'playing';
     this.audio?.init();
     this.time = 0;
-    this._pushFeed('Битва начинается. Осталось 30 игроков', '#ffd166');
+    this._pushFeed(`Битва начинается. Осталось ${this.aliveCount} игроков`, '#ffd166');
   }
 
   // ---------------------------------------------------------------- attack
@@ -324,6 +365,15 @@ export class Game {
 
   _updateStorm(dt) {
     const s = this.storm;
+    const modeScale = this.modePreset?.stormScale ?? 1;
+    // Тренировка: шторм не начинается вовсе, круг стоит на месте.
+    if (modeScale === 0) {
+      s.timer = s.duration;
+      return;
+    }
+    // Блиц: таймеры короче в 1/scale раз, урон выше вместе со сложностью.
+    const speed = modeScale > 0 ? 1 / modeScale : 1;
+    dt *= speed;
     const cfg = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
     s.timer -= dt;
     if (s.state === 'wait' && s.timer <= 0) {
@@ -371,7 +421,7 @@ export class Game {
         const outside = dist(p.x, p.y, s.x, s.y) > s.r;
         p.inStorm = outside;
         if (outside && s.dmg > 0) {
-          const dmg = s.dmg * 0.5;
+          const dmg = s.dmg * 0.5 * (this.difficultyPreset?.storm ?? 1);
           this._applyDamage(p, dmg, null, 'storm');
         }
       }
@@ -1276,7 +1326,9 @@ export class Game {
     }
     if (target === this.player) {
       this.hitFlash = Math.min(1, this.hitFlash + (kind === 'storm' ? 0.18 : 0.5));
-      this.camera.shake = Math.min(16, this.camera.shake + (kind === 'storm' ? 1 : 4));
+      if (!this.settings || this.settings.get('screenShake')) {
+        this.camera.shake = Math.min(16, this.camera.shake + (kind === 'storm' ? 1 : 4));
+      }
       if (kind === 'bullet') sfx.hurt();
     }
     if (target.hp <= 0) this._eliminate(target, fromId);

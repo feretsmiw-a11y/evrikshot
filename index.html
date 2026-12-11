@@ -22,8 +22,10 @@
   <!-- ============================= MAIN MENU ============================= -->
   <div id="menu" class="overlay menu">
     <div class="menu-bg-glow"></div>
+    <div class="menu-veil"></div>
     <div class="menu-inner">
-      <div class="brand">
+      <div class="menu-top">
+      <header class="brand">
         <div class="logo-mark">
           <svg viewBox="0 0 64 64" aria-hidden="true">
             <path d="M32 4 58 17v30L32 60 6 47V17Z" fill="none" stroke="#ffd166" stroke-width="3" />
@@ -31,59 +33,152 @@
             <path d="M24 24h16M24 32h12M24 40h16" stroke="#ffd166" stroke-width="3.5" stroke-linecap="round" />
           </svg>
         </div>
-        <h1>ЭВРИК<span>ШОТ</span></h1>
-        <p class="tagline">30 бойцов · шторм · строительство стен, полов и рамп</p>
+        <div class="brand-text">
+          <h1>ЭВРИК<span>ШОТ</span></h1>
+          <p class="tagline"><i></i> 30 бойцов · шторм · стройка</p>
+        </div>
+        <button id="settings-open" class="icon-btn menu-gear" type="button" data-tab="settings" title="Настройки (Tab)" aria-label="Настройки"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.6l1.5 2.4 2.8-.5.3 2.8 2.4 1.5-1.4 2.5 1.4 2.5-2.4 1.5-.3 2.8-2.8-.5L12 21.4l-1.5-2.4-2.8.5-.3-2.8-2.4-1.5L6.4 12 5 9.5l2.4-1.5.3-2.8 2.8.5z"/></g></svg></button>
+      </header>
+
+      <nav class="tabs">
+        <button class="tab active" type="button" data-tab="play">Играть</button>
+        <button class="tab" type="button" data-tab="settings">Настройки</button>
+      </nav>
       </div>
 
-      <div class="menu-cards">
-        <div class="menu-card wide">
-          <div class="card-head">
-            <span class="badge">BETA</span>
-            <h2>Боевая королевская битва 2D</h2>
-            <p>Процедурный остров, 30 участников, сжимающийся шторм. Побеждает один.</p>
+      <section id="tab-play" class="tab-panel">
+        <div class="pick-columns">
+          <div class="pick-group">
+            <h3>Режим <span class="keys">1–4</span></h3>
+            <div id="mode-list" class="pick-list"></div>
           </div>
-          <button id="play-btn" class="btn btn-primary">
-            <span>ИГРАТЬ</span>
-            <small>Enter</small>
+          <div class="pick-group">
+            <h3>Сложность <span class="keys">F1–F3</span></h3>
+            <div id="difficulty-list" class="pick-list"></div>
+          </div>
+        </div>
+
+        <div class="play-row">
+          <button id="play-btn" class="btn btn-primary btn-play" type="button">
+            <span class="play-ico">▶</span>
+            <span class="play-text">
+              <b>ИГРАТЬ</b>
+              <small id="play-mode">КЛАССИКА · ОБЫЧНАЯ</small>
+            </span>
+            <small class="kbd-key">Enter</small>
           </button>
-          <div class="menu-actions">
-            <button id="install-btn" class="btn btn-small hidden">📲 Установить приложение</button>
-            <button id="touch-btn" class="btn btn-small hidden">🎮</button>
-          </div>
-          <div id="ios-hint" class="ios-hint hidden">На iPhone: «Поделиться» → «На экран „Домой“»</div>
-          <div id="best-score" class="best"></div>
-          <div class="quick-controls">
-            <div><kbd>WASD</kbd> движение</div>
-            <div><kbd>ЛКМ</kbd> стрелять</div>
-            <div><kbd>ПКМ</kbd> кирка / сломать</div>
-            <div><kbd>B</kbd> строительство</div>
-            <div><kbd>F</kbd> подобрать / сундук</div>
-            <div><kbd>R</kbd> перезарядка</div>
-            <div><kbd>Shift</kbd> бег</div>
-            <div><kbd>Esc</kbd> пауза</div>
+          <div class="side-actions">
+            <button id="install-btn" class="btn btn-small hidden" type="button">Установить</button>
+            <button id="touch-btn" class="btn btn-small hidden" type="button" title="Сенсорное управление">Сенсор</button>
+            <div id="best-score" class="best"></div>
           </div>
         </div>
+        <div id="ios-hint" class="ios-hint hidden">На iPhone: «Поделиться» → «На экран „Домой“»</div>
 
-        <div class="menu-card">
-          <h3>Строительство</h3>
-          <ul class="build-list">
-            <li><kbd>Q</kbd><span class="mat mat-wall"></span><div><b>Стена</b><small>мгновенное укрытие</small></div></li>
-            <li><kbd>E</kbd><span class="mat mat-floor"></span><div><b>Пол</b><small>смена этажа</small></div></li>
-            <li><kbd>C</kbd><span class="mat mat-ramp"></span><div><b>Рампа</b><small>разгон и высота</small></div></li>
-          </ul>
-          <p class="hint">Ломай деревья и камни киркой — материал капает в счётчик <b>▤</b>. Каждое строение = 10 материалов.</p>
+        <div class="info-row">
+          <details class="info-card" open id="controls-card">
+            <summary>Управление</summary>
+            <div class="quick-controls">
+              <div><kbd>WASD</kbd> движение</div>
+              <div><kbd>ЛКМ</kbd> стрелять</div>
+              <div><kbd>ПКМ</kbd> кирка / сломать</div>
+              <div><kbd>B</kbd> строительство</div>
+              <div><kbd>Q</kbd><kbd>E</kbd><kbd>C</kbd> стена / пол / рампа</div>
+              <div><kbd>F</kbd> подобрать / сундук</div>
+              <div><kbd>R</kbd> перезарядка</div>
+              <div><kbd>Shift</kbd> бег</div>
+              <div><kbd>Esc</kbd> пауза</div>
+              <div><kbd>Tab</kbd> настройки</div>
+            </div>
+          </details>
+          <details class="info-card">
+            <summary>Строительство</summary>
+            <ul class="build-list">
+              <li><span class="mat mat-wall"></span><div><b>Стена</b><small>мгновенное укрытие</small></div></li>
+              <li><span class="mat mat-floor"></span><div><b>Пол</b><small>смена этажа</small></div></li>
+              <li><span class="mat mat-ramp"></span><div><b>Рампа</b><small>разгон и высота</small></div></li>
+            </ul>
+            <p class="hint">Ломай деревья и камни киркой — материал капает в счётчик <b>▤</b>. Строение = 10 материалов.</p>
+          </details>
+          <details class="info-card">
+            <summary>Редкости оружия</summary>
+            <div id="rarity-list" class="rarity-list"></div>
+          </details>
         </div>
+      </section>
 
-        <div class="menu-card">
-          <h3>Редкости оружия</h3>
-          <div id="rarity-list" class="rarity-list"></div>
-          <p class="hint">Одно и то же оружие встречается в 5 редкостях: чем выше — тем больше урон. Легендарное светится золотом.</p>
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="settings-grid">
+          <div class="settings-card">
+            <h3>Звук</h3>
+            <label class="range-row">
+              <span>Громкость</span>
+              <output id="volume-out">60%</output>
+              <input id="volume-range" type="range" min="0" max="100" step="1" value="60" />
+            </label>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="muted" role="switch" aria-checked="false">
+                <span class="switch-knob">ВЫКЛ</span>
+              </button>
+              <span>Без звука</span>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3>Управление</h3>
+            <label class="range-row">
+              <span>Чувствительность</span>
+              <output id="sens-out">100%</output>
+              <input id="sens-range" type="range" min="30" max="250" step="5" value="100" />
+            </label>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="aimAssist" role="switch" aria-checked="true">
+                <span class="switch-knob">ВКЛ</span>
+              </button>
+              <span>Помощь прицела <small>на телефоне</small></span>
+            </div>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="invertSticks" role="switch" aria-checked="false">
+                <span class="switch-knob">ВЫКЛ</span>
+              </button>
+              <span>Поменять стики местами</span>
+            </div>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="screenShake" role="switch" aria-checked="true">
+                <span class="switch-knob">ВКЛ</span>
+              </button>
+              <span>Тряска камеры</span>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3>Графика</h3>
+            <div id="quality-list" class="seg-row"></div>
+            <p class="hint">Низкое — для слабых телефонов: меньше частиц и пикселей, выше fps.</p>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="showFps" role="switch" aria-checked="false">
+                <span class="switch-knob">ВЫКЛ</span>
+              </button>
+              <span>Показывать fps <small>F4</small></span>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3>Матч</h3>
+            <div class="summary-line">Сейчас: <span id="mode-summary">Классика · Обычная</span></div>
+            <div class="diff-step-row">
+              <button class="seg" type="button" data-diff-step="-1">◀ Сложность</button>
+              <button class="seg" type="button" data-diff-step="1">Сложность ▶</button>
+            </div>
+            <p class="hint">Режим и сложность меняются на вкладке «Играть» — или прямо здесь стрелками.</p>
+          </div>
         </div>
-      </div>
+        <button id="settings-done" class="btn btn-primary" type="button" data-tab="play">Назад к игре</button>
+      </section>
 
       <footer class="menu-foot">
         <span>ЭВРИКШОТ · прототип</span>
-        <span>Сделано на Canvas 2D · без внешних ассетов</span>
+        <span>Canvas 2D · без внешних ассетов</span>
       </footer>
     </div>
   </div>
@@ -98,8 +193,8 @@
     </div>
 
     <div class="top-right">
-      <button id="pause-btn" class="icon-btn" title="Пауза (Esc)">⏸</button>
-      <button id="sound-btn" class="icon-btn" title="Звук">🔊</button>
+      <button id="pause-btn" class="icon-btn" title="Пауза (Esc)" aria-label="Пауза"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></g></svg></button>
+      <button id="sound-btn" class="icon-btn" title="Звук" aria-label="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h3l5 4V5L7 9H4z" fill="currentColor" stroke="none"/><path d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
     </div>
 
     <div id="storm-warn" class="storm-warn hidden">ТЫ В ШТОРМЕ</div>
@@ -114,6 +209,7 @@
       <p class="muted">Битва ждёт тебя.</p>
       <p class="muted touch-hint">На телефоне: кнопка «Назад» тоже ставит паузу.</p>
       <button id="resume-btn" class="btn btn-primary">Продолжить</button>
+      <button id="pause-settings-btn" class="btn btn-ghost" type="button">Настройки</button>
       <button id="quit-btn" class="btn btn-ghost">В главное меню</button>
     </div>
   </div>
@@ -125,6 +221,42 @@
       <p id="result-sub" class="muted"></p>
       <div id="result-stats" class="stats"></div>
       <button id="result-btn" class="btn btn-primary">Ещё попытка</button>
+      <button id="result-menu-btn" class="btn btn-ghost" type="button">В меню</button>
+    </div>
+  </div>
+
+  <!-- ======================= SETTINGS (из паузы) ======================= -->
+  <div id="pause-settings" class="overlay hidden">
+    <div class="panel panel-wide">
+      <h2>Настройки</h2>
+      <h3 class="settings-sub">Звук и музыка</h3>
+      <label class="range-row">
+        <span>Громкость</span>
+        <output id="volume-out-2">60%</output>
+        <input id="volume-range-2" type="range" min="0" max="100" step="1" value="60" />
+      </label>
+      <div class="switch-row">
+        <button class="switch" type="button" data-toggle="muted" role="switch" aria-checked="false">
+          <span class="switch-knob">ВЫКЛ</span>
+        </button>
+        <span>Без звука</span>
+      </div>
+      <h3 class="settings-sub">Прочее</h3>
+      <div class="switch-row">
+        <button class="switch" type="button" data-toggle="screenShake" role="switch" aria-checked="true">
+          <span class="switch-knob">ВКЛ</span>
+        </button>
+        <span>Тряска камеры</span>
+      </div>
+      <div class="switch-row">
+        <button class="switch" type="button" data-toggle="showFps" role="switch" aria-checked="false">
+          <span class="switch-knob">ВЫКЛ</span>
+        </button>
+        <span>Показывать fps</span>
+      </div>
+      <h3 class="settings-sub">Графика</h3>
+      <div id="quality-list-2" class="seg-row"></div>
+      <button id="pause-settings-done" class="btn btn-primary" type="button">Готово</button>
     </div>
   </div>
 

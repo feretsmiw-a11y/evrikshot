@@ -53,9 +53,10 @@ export class UI {
   }
 
   buildBestLabel() {
-    const best = Number(localStorage.getItem('evrik-best') || 0);
+    const mode = this.game.mode || 'classic';
+    const best = Number(localStorage.getItem(`evrik-best-${mode}`) || localStorage.getItem('evrik-best') || 0);
     if (this.els.best) {
-      this.els.best.textContent = best > 0 ? `Лучший результат: ${best} убийств` : '';
+      this.els.best.textContent = best > 0 ? `Рекорд: ${best} убийств` : 'Пока без рекорда';
     }
   }
 
@@ -68,17 +69,22 @@ export class UI {
 
   showResult(game) {
     const r = game.result || { place: 1, kills: 0, time: 0 };
-    const best = Number(localStorage.getItem('evrik-best') || 0);
+    const modeKey = `evrik-best-${game.mode || 'classic'}`;
+    const best = Number(localStorage.getItem(modeKey) || 0);
     if (r.kills > best) {
-      localStorage.setItem('evrik-best', String(r.kills));
+      localStorage.setItem(modeKey, String(r.kills));
+      localStorage.setItem('evrik-best', String(Math.max(r.kills, Number(localStorage.getItem('evrik-best') || 0))));
       this.buildBestLabel();
     }
     const win = game.state === 'won';
     this.els.resultTitle.textContent = win ? 'ПОБЕДА!' : 'Ты устранён';
     this.els.resultTitle.className = win ? 'win' : 'lose';
+    const mode = this.game.modePreset;
+    const diff = this.game.difficultyPreset;
+    const tag = [mode?.label, diff?.label].filter(Boolean).join(' · ');
     this.els.resultSub.textContent = win
-      ? 'Ты последний выживший на острове.'
-      : `Место ${r.place} из 30.`;
+      ? `Ты последний выживший на острове.${tag ? ` ${tag}.` : ''}`
+      : `Место ${r.place} из ${this.game.players.length}${tag ? ` · ${tag}` : ''}.`;
     const m = Math.floor(r.time / 60);
     const s = Math.floor(r.time % 60).toString().padStart(2, '0');
     this.els.resultStats.innerHTML = `

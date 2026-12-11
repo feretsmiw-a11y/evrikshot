@@ -25,6 +25,8 @@ export class TouchControls {
     this.moveBase = { x: 130, y: 0 };
     this.aimBase = { x: 0, y: 0 };
     this.stickR = 62;
+    this.sensitivity = 1;
+    this.smoothAngle = 0;
     this.buttons = [];
     this.pressedButton = null;
     this.game = null;
@@ -141,6 +143,8 @@ export class TouchControls {
     } else {
       this.aim.active = true;
       this.aim.firing = true;
+      this.smoothAngle = this.game?.player?.angle ?? 0;
+      this.aim.angle = this.smoothAngle;
     }
     return true;
   }
@@ -162,7 +166,13 @@ export class TouchControls {
     } else {
       this.aim.x = nx;
       this.aim.y = ny;
-      if (len > max * 0.35) this.aim.angle = Math.atan2(ny, nx);
+      if (len > max * 0.3) {
+        // Чувствительность задаёт скорость доворота: 0.3 — вязко, 2.5 — резко.
+        const want = Math.atan2(ny, nx);
+        let d = ((want - this.smoothAngle + Math.PI * 3) % TAU) - Math.PI;
+        this.smoothAngle += d * Math.min(1, 0.35 * this.sensitivity);
+        this.aim.angle = this.smoothAngle;
+      }
     }
   }
 
@@ -272,7 +282,7 @@ export class TouchControls {
       ctx.font = '800 10px system-ui, sans-serif';
       ctx.textAlign = 'center';
       // подпись над стиком: под ним её срезал бы нижний край экрана
-      ctx.fillText(role === 'move' ? 'ДВИЖЕНИЕ' : 'ПРИЦЕЛ / ОГОНЬ', base.x, base.y - this.stickR - 10);
+      ctx.fillText(role === 'move' ? 'ДВИЖЕНИЕ' : 'ПРИЦЕЛ / ОГОНЬ', base.x, base.y - this.stickR - 8);
     }
     ctx.globalAlpha = 1;
 

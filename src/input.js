@@ -20,6 +20,7 @@ export class Input {
     this.virtual = new Set();   // held keys injected by touch controls
     this.virtualHit = new Set(); // one-shot taps injected by touch controls
     this.touchMode = false;
+    this.sensitivity = 1;
 
     window.addEventListener('keydown', (e) => {
       if (e.repeat) {
@@ -68,6 +69,10 @@ export class Input {
       e.preventDefault();
       this.wheel += Math.sign(e.deltaY);
     }, { passive: false });
+  }
+
+  setSensitivity(k) {
+    this.sensitivity = Math.max(0.3, Math.min(2.5, Number(k) || 1));
   }
 
   _first() {
