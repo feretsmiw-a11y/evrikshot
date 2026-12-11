@@ -161,7 +161,7 @@ export class Renderer {
     this.groundSeed = map.seed;
   }
 
-  draw(game, dt) {
+  draw(game, dt, touch) {
     this.time = game.time;
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -239,6 +239,10 @@ export class Renderer {
     this._drawStorm(ctx, game, view);
 
     ctx.restore();
+
+    if (touch?.enabled && (game.state === 'playing' || game.state === 'paused')) {
+      touch.draw(ctx, game, this.vw, this.vh);
+    }
 
     // HUD
     if (game.state === 'playing' || game.state === 'dead' || game.state === 'won') {
@@ -1193,6 +1197,7 @@ export class Renderer {
   _drawHotbar(ctx, game) {
     const p = game.player;
     if (!p) return;
+    if (game.touchMode) return this._drawTouchBar(ctx, game, p);
     const slot = 64;
     const gap = 10;
     const total = 3 * slot + 2 * gap;
@@ -1339,6 +1344,26 @@ export class Renderer {
     ctx.restore();
   }
 
+  _drawTouchBar(ctx, game, p) {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const w = p.weapon ? p.weapon.magSize : 0;
+    const label = p.weapon ? `${p.weapon.ammo} / ${w}` : '—';
+    ctx.fillStyle = 'rgba(12,18,28,0.62)';
+    roundRect(ctx, this.vw / 2 - 96, this.vh - 54, 192, 38, 12);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#ffd166';
+    ctx.font = '900 15px system-ui, sans-serif';
+    ctx.fillText(`▤ ${p.mats}`, this.vw / 2 - 48, this.vh - 35);
+    ctx.fillStyle = p.reloading ? '#9ad0ff' : '#eef4fb';
+    ctx.fillText(p.reloading ? 'ПЕРЕЗАРЯДКА' : label, this.vw / 2 + 48, this.vh - 35);
+    ctx.restore();
+  }
+
   _drawFeed(ctx, game) {
     ctx.save();
     ctx.textAlign = 'left';
@@ -1364,8 +1389,16 @@ export class Renderer {
   _drawCrosshair(ctx, game) {
     const p = game.player;
     if (!p || !p.alive) return;
-    const mx = game.input?.mouse.x ?? this.vw / 2;
-    const my = game.input?.mouse.y ?? this.vh / 2;
+    let mx = game.input?.mouse.x ?? this.vw / 2;
+    let my = game.input?.mouse.y ?? this.vh / 2;
+    if (game.touchAimAngle != null) {
+      const s = game.worldToScreen(
+        p.x + Math.cos(game.touchAimAngle) * 230,
+        p.y + Math.sin(game.touchAimAngle) * 230,
+      );
+      mx = s.x;
+      my = s.y;
+    }
     const w = p.weapon;
     const spreadPx = (w ? w.spread : 0.03) * 280 + (p.moving ? 7 : 0);
     ctx.save();
@@ -1442,7 +1475,7 @@ export class Renderer {
     ctx.textAlign = 'center';
     ctx.font = '800 13px system-ui, sans-serif';
     const w = ctx.measureText(hint.text).width + 28;
-    const y = this.vh - 170;
+    const y = this.vh - (game.touchMode ? 330 : 170);
     ctx.fillStyle = 'rgba(10,16,26,0.72)';
     roundRect(ctx, this.vw / 2 - w / 2, y - 16, w, 32, 8);
     ctx.fill();
@@ -1456,12 +1489,15 @@ export class Renderer {
 
   _drawBuildHint(ctx, game) {
     const p = game.player;
-    if (!p || !p.alive || !p.buildMode) return;
+    if (!p || !p.alive || !p.buildMode || game.touchMode) return;
     ctx.save();
     ctx.textAlign = 'center';
     ctx.font = '700 12px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.fillText('Q стена · E пол · C рампа · ЛКМ поставить · ПКМ сломать (на рампе — поворот)', this.vw / 2, this.vh - 148);
+    const hint = game.touchMode
+      ? 'СТЕНА / ПОЛ / РАМПА внизу · огонь правым стиком'
+      : 'Q стена · E пол · C рампа · ЛКМ поставить · ПКМ сломать (на рампе — поворот)';
+    ctx.fillText(hint, this.vw / 2, this.vh - (game.touchMode ? 300 : 148));
     ctx.restore();
   }
 

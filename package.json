@@ -1,11 +1,13 @@
 {
   "name": "evrikshot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "2D battle royale shooter with building — canvas, no assets",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "build:single": "npm run build && node tools/build-single.mjs",
+    "test": "node tools/smoke.mjs"
   },
   "repository": {
     "type": "git",

@@ -3,18 +3,41 @@ import { Renderer } from './render.js';
 import { Input } from './input.js';
 import { UI } from './ui.js';
 import { sfx } from './audio.js';
+import { TouchControls } from './touch.js';
+import { buildFavicons, iconPNG } from './icons.js';
+import { registerServiceWorker, injectManifest, setupInstallPrompt, isIOS, isStandalone } from './pwa.js';
 
 const canvas = document.getElementById('game');
 const renderer = new Renderer(canvas);
 const input = new Input(canvas);
 const game = new Game(sfx);
 const ui = new UI(game);
+const touch = new TouchControls(input, canvas);
+game.touchMode = false;
+
+// ------------------------------------------------------------------ PWA
+buildFavicons();
+injectManifest(iconPNG);
+registerServiceWorker('1.1.0');
+const install = setupInstallPrompt();
+document.addEventListener('app-installable', () => {
+  document.getElementById('install-btn')?.classList.remove('hidden');
+});
+if (isIOS() && !isStandalone()) {
+  document.getElementById('ios-hint')?.classList.remove('hidden');
+}
+
+document.getElementById('install-btn')?.addEventListener('click', async () => {
+  const ok = await install.prompt();
+  if (ok) document.getElementById('install-btn').classList.add('hidden');
+});
 
 game.attachInput(input);
 input.onFirstInput = () => sfx.init();
 
 function resize() {
   renderer.resize();
+  touch.layout();
 }
 window.addEventListener('resize', resize);
 resize();
@@ -28,8 +51,49 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ------------------------------------------------------------------ menu / flow
+// Touch controls: enable on coarse pointers, and allow forcing them.
+touch.enable(touch.isTouchDevice);
+game.touchMode = touch.enabled;
+document.body.classList.toggle('touch', touch.enabled);
+input.touchMode = touch.enabled;
+ui.setTouchUI(touch.enabled);
+
+const touchBtn = document.getElementById('touch-btn');
+if (touchBtn) {
+  touchBtn.classList.toggle('hidden', !touch.enabled);
+  touchBtn.addEventListener('click', () => {
+    const on = !touch.enabled;
+    touch.enable(on);
+    game.touchMode = on;
+    input.touchMode = on;
+    document.body.classList.toggle('touch', on);
+    ui.setTouchUI(on);
+    touchBtn.textContent = on ? '🎮' : '🖱';
+  });
+  touchBtn.textContent = '🎮';
+}
+
+// Pointer plumbing for the on-screen controls.
+const onDown = (e) => {
+  if (!touch.enabled) return;
+  if (touch.handleDown(e.pointerId, e.clientX, e.clientY)) {
+    e.preventDefault();
+  }
+};
+canvas.addEventListener('pointerdown', onDown);
+window.addEventListener('pointermove', (e) => {
+  if (!touch.enabled) return;
+  touch.handleMove(e.pointerId, e.clientX, e.clientY);
+});
+window.addEventListener('pointerup', (e) => touch.handleUp(e.pointerId));
+window.addEventListener('pointercancel', (e) => touch.handleUp(e.pointerId));
+document.addEventListener('touchmove', (e) => {
+  if (touch.enabled) e.preventDefault();
+}, { passive: false });
+
 function startGame() {
   sfx.init();
+  input.releaseAllVirtual();
   game.begin();
   ui.showState('playing');
   input.clear();
@@ -44,14 +108,19 @@ document.getElementById('result-btn').addEventListener('click', () => {
 
 // Pause
 function togglePause(force) {
-  if (game.state !== 'playing') return;
-  const pause = force ?? true;
-  if (pause) {
+  if (game.state !== 'playing' && game.state !== 'paused') return;
+  const pause = force ?? game.state === 'playing';
+  if (pause && game.state === 'playing') {
     game.state = 'paused';
+    touch.handleUp(-1);
+    touch.pointers.clear();
+    input.releaseAllVirtual();
     ui.showState('paused');
-  } else {
+  } else if (game.state === 'paused') {
     game.state = 'playing';
     ui.showState('playing');
+    input.releaseAllVirtual();
+    last = performance.now();
   }
 }
 document.getElementById('resume-btn').addEventListener('click', () => togglePause(false));
@@ -117,7 +186,8 @@ function frame(now) {
     game.events.length = 0;
   }
 
-  renderer.draw(game, dt);
+  touch.sync(game);
+  renderer.draw(game, dt, touch);
   if (game.state === 'playing') ui.update(game);
 
   if (game.state === 'won' || game.state === 'dead') {

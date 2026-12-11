@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>ЭВРИКШОТ — 2D боевая королевская битва со строительством</title>
+  <meta name="description" content="2D battle royale со строительством: 30 бойцов, шторм, стены, полы и рампы. Играется в браузере и устанавливается как приложение." />
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ЭВРИКШОТ" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
@@ -39,6 +45,11 @@
             <span>ИГРАТЬ</span>
             <small>Enter</small>
           </button>
+          <div class="menu-actions">
+            <button id="install-btn" class="btn btn-small hidden">📲 Установить приложение</button>
+            <button id="touch-btn" class="btn btn-small hidden">🎮</button>
+          </div>
+          <div id="ios-hint" class="ios-hint hidden">На iPhone: «Поделиться» → «На экран „Домой“»</div>
           <div id="best-score" class="best"></div>
           <div class="quick-controls">
             <div><kbd>WASD</kbd> движение</div>
