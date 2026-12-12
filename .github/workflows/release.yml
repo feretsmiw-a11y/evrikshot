@@ -21,6 +21,13 @@ jobs:
 
       - run: npm ci
 
+      # Паритет платформ: веб, настольная версия и телефон обязаны иметь одни данные.
+      # Если shared/gamedata.json и какой-то движок разошлись — релиз не соберётся.
+      - name: Platform parity
+        run: |
+          python3 -c "import json" # python нужен тесту паритета (десктопный движок)
+          node tools/parity-test.mjs
+
       - name: Headless smoke test
         run: node tools/smoke.mjs
 
@@ -50,6 +57,32 @@ jobs:
             process.exit(1);
           }
           console.log(`release/index.html: ${(html.length / 1024).toFixed(0)} kB, версия ${pkg.version}`);
+          EOF
+
+      # Все сборки делаются из одного коммита: если хоть одна версия отстала,
+      # релиз не публикуется — иначе у части игроков был бы старый клиент.
+      - name: Verify all artifacts share one version
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const pkg = require('./package.json');
+          const tag = process.env.GITHUB_REF_NAME.replace(/^v/, '');
+          const gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+          const desk = fs.readFileSync('desktop/build.py', 'utf8');
+          const main = fs.readFileSync('src/main.js', 'utf8');
+          const got = {
+            'package.json': pkg.version,
+            'android/app/build.gradle': (gradle.match(/versionName\s+"([^"]+)"/) || [])[1],
+            'desktop/build.py': (desk.match(/VERSION\s*=\s*"([^"]+)"/) || [])[1],
+            'src/main.js': (main.match(/registerServiceWorker\(['"]([\d.]+)['"]\)/) || [])[1],
+            tag,
+          };
+          const bad = Object.entries(got).filter(([, v]) => v !== tag);
+          if (bad.length) {
+            console.error('версии разошлись: ' + bad.map(([k, v]) => `${k}=${v}`).join(', ') + ` (тег ${tag})`);
+            process.exit(1);
+          }
+          console.log(`все артефакты из одного коммита, версия ${tag}`);
           EOF
 
       - name: Publish release assets

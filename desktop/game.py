@@ -53,29 +53,40 @@ RARITIES = [
     ("legendary", "Легендарное", (255, 179, 31), 1.46, 4),
 ]
 
-WEAPONS = {
-    "pistol": dict(name="Пистолет", short="ПИСТ", damage=23, rpm=300, mag=12, reload=1.15,
-                   spread=0.015, pellets=1, speed=2000, auto=False, kick=0.5, falloff=0.55,
-                   range=900, shake=2.2, length=20),
-    "smg": dict(name="ПП «Оса»", short="ПП", damage=13, rpm=620, mag=30, reload=1.5,
-                spread=0.06, pellets=1, speed=1850, auto=True, kick=0.35, falloff=0.7,
-                range=700, shake=1.4, length=16),
-    "rifle": dict(name="Автомат «Буря»", short="АВТ", damage=29, rpm=330, mag=25, reload=1.9,
-                  spread=0.028, pellets=1, speed=2400, auto=True, kick=0.7, falloff=0.8,
-                  range=1150, shake=2.6, length=30),
-    "shotgun": dict(name="Дробовик «Кабан»", short="ДРОБ", damage=11, rpm=75, mag=6, reload=2.1,
-                    spread=0.15, pellets=8, speed=1700, auto=False, kick=1.8, falloff=1.5,
-                    range=520, shake=6, length=26),
-    "sniper": dict(name="Снайперка «Гроза»", short="СНАЙП", damage=96, rpm=42, mag=1, reload=2.6,
-                   spread=0.004, pellets=1, speed=3400, auto=False, kick=2.6, falloff=0.1,
-                   range=2200, shake=8, length=46),
-    "lmg": dict(name="Пулемёт «Шквал»", short="ПУЛЕМ", damage=17, rpm=760, mag=60, reload=3.1,
-                spread=0.075, pellets=1, speed=2100, auto=True, kick=0.5, falloff=0.9,
-                range=1250, shake=2.0, length=34),
-    "deagle": dict(name="Револьвер «Кобра»", short="РЕВ", damage=52, rpm=150, mag=6, reload=1.9,
-                   spread=0.02, pellets=1, speed=2500, auto=False, kick=1.6, falloff=0.45,
-                   range=1100, shake=4.5, length=24),
-}
+# --- общий источник правды для всех платформ (веб + настольная версия) -------
+def _find_gamedata():
+    """Ищет shared/gamedata.json: рядом с исходником, в сборке PyInstaller и в cwd."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    bundle = getattr(sys, "_MEIPASS", None)
+    roots = [os.path.join(here, ".."), here, os.path.join(here, "shared"),
+             os.path.join(here, "_internal"), os.getcwd()]
+    if bundle:
+        roots += [os.path.join(bundle, "shared"), bundle]
+    for root in roots:
+        for name in ("gamedata.json", os.path.join("shared", "gamedata.json")):
+            path = os.path.normpath(os.path.join(root, name))
+            if os.path.isfile(path):
+                return path
+    raise FileNotFoundError("shared/gamedata.json не найден — общие данные платформ обязательны")
+
+
+_GAMEDATA_PATH = _find_gamedata()
+
+
+def _load_gamedata():
+    """Читает shared/gamedata.json — те же числа видят веб и телефон."""
+    with open(_GAMEDATA_PATH, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+GAMEDATA = _load_gamedata()
+RARITIES = []
+for _r in GAMEDATA["rarities"]:
+    _c = _r["color"].lstrip("#")
+    RARITIES.append((_r["id"], _r["label"], (int(_c[0:2], 16), int(_c[2:4], 16), int(_c[4:6], 16)),
+                     _r["mult"], _r["weight"]))
+
+WEAPONS = {wid: {**w, "length": w["len"]} for wid, w in GAMEDATA["weapons"].items()}
 
 # крупные достопримечательности — их видно на мини-карте, там жирный лут
 LANDMARKS = ["Радиовышка «Маяк»", "Завод «Гудрон»", "Сгоревший цирк", "Стадион «Вихрь»"]
@@ -7477,6 +7488,9 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                     draw_result(screen, view.fonts, game)
             elif game.state == "dead":
                 draw_result(screen, view.fonts, game)
+            # пост-обработка: одинаковая картинка на всех платформах
+            if game.state == "playing" and not game.paused:
+                _post_process(screen, game, 1.0 if view.quality != "low" else 0.0)
         if show_fps:
             t = view.fonts.small.render(f"{int(fps)} fps · builds {len(game.builds)}", True, GREEN)
             screen.blit(t, (10, HEIGHT - 24))
@@ -7514,3 +7528,98 @@ if __name__ == "__main__":
         print("demo frame saved to", shot)
     else:
         run()
+
+
+# --------------------------------------------------------------------------
+# Графика следующего уровня: пост-обработка кадра
+# Одинаково включается на всех платформах (настройка «качество» = низкое отключает),
+# поэтому картинка на ПК, сайте и телефоне выглядит одинаково.
+# --------------------------------------------------------------------------
+_EDGE_MASK: dict = {}
+
+
+def _edge_mask(size):
+    """Маска краёв экрана: мягкая виньетка. Кэшируется по размеру кадра."""
+    surf = _EDGE_MASK.get(size)
+    if surf is not None:
+        return surf
+    w, h = size
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    steps = 46
+    for i in range(steps):
+        q = i / steps
+        a = int(96 * (q ** 1.7))
+        inset = int(i * min(w, h) * 0.008)
+        pygame.draw.rect(surf, (4, 8, 14, a), (inset, inset, w - inset * 2, h - inset * 2),
+                         max(2, int(min(w, h) * 0.011)))
+    _EDGE_MASK[size] = surf
+    return surf
+
+
+def _grade_surface(size):
+    """Цветокоррекция: тёплые света и холодные тени. Кэш по размеру кадра."""
+    key = ("grade", size)
+    surf = _EDGE_MASK.get(key)
+    if surf is not None:
+        return surf
+    w, h = size
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    surf.fill((34, 16, 0, 10))          # тёплая подмешка по всему кадру
+    top = pygame.Surface((w, h // 3), pygame.SRCALPHA)
+    for i in range(h // 3):
+        a = int(16 * (1 - i / (h / 3)))
+        pygame.draw.line(top, (70, 120, 210, a), (0, i), (w, i))
+    surf.blit(top, (0, 0))
+    bottom = pygame.Surface((w, h // 4), pygame.SRCALPHA)
+    for i in range(h // 4):
+        a = int(26 * (i / (h / 4)))
+        pygame.draw.line(bottom, (10, 24, 16, a), (0, i), (w, i))
+    surf.blit(bottom, (0, h - h // 4))
+    _EDGE_MASK[key] = surf
+    return surf
+
+
+def _bloom(screen, src, strength=1.0):
+    """Мягкое свечение ярких мест (дульные вспышки, взрывы, вода).
+
+    Кадр уменьшается в 8 раз, поэтому яркие пиксели размываются и складываются
+    аддитивно — получается «блум» без тяжёлых шейдеров.
+    """
+    if strength <= 0.02:
+        return
+    w, h = screen.get_size()
+    small = pygame.transform.smoothscale(src, (max(1, w // 8), max(1, h // 8)))
+    # поднимаем только яркое: квадрат яркости работает как порог,
+    # тьма остаётся чёрной и в кадр ничего не «подмешивается»
+    try:
+        arr = pygame.surfarray.array3d(small).astype("int32")
+        arr = (arr * arr) // 255
+        np_ = pygame.surfarray.make_surface(arr.astype("uint8").swapaxes(0, 1))
+        small = np_
+    except Exception:
+        pass
+    glow = pygame.transform.smoothscale(small, (w, h))
+    glow.set_alpha(int(150 * strength))
+    screen.blit(glow, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+
+def _post_process(screen, game, strength=1.0):
+    """Финальный проход кадра: блум, тёплая цветокоррекция и виньетка.
+
+    Порядок важен: сначала свечение (оно аддитивное), затем цветокоррекция и
+    затемнение краёв — так картинка остаётся контрастной, а края не «горят».
+    """
+    if strength <= 0.02:
+        return
+    try:
+        _bloom(screen, screen, 0.42 * strength)
+        screen.blit(_grade_surface(screen.get_size()), (0, 0))
+        screen.blit(_edge_mask(screen.get_size()), (0, 0))
+        # тёплая дымка в шторме
+        s = getattr(game, "storm", None)
+        if s and s.get("state") == "shrink":
+            veil = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+            veil.fill((116, 84, 210, 26))
+            screen.blit(veil, (0, 0))
+    except Exception:
+        pass

@@ -1,13 +1,13 @@
 {
   "name": "evrikshot",
-  "version": "2.0.6",
+  "version": "2.1.0",
   "description": "2D battle royale shooter with building — web, desktop and Android",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "build:single": "npm run build && node tools/build-single.mjs",
-    "test": "node tools/smoke.mjs && node tools/touch-test.mjs",
+    "test": "node tools/smoke.mjs && node tools/touch-test.mjs && node tools/parity-test.mjs",
     "build:android": "node tools/build-android.mjs",
     "android:open": "npm run build:android && npx cap open android"
   },

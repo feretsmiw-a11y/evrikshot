@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import subprocess
@@ -1105,6 +1106,24 @@ def test_bots_navigation() -> None:
     check("боты не залипают (<4% времени)", ratio < 0.04, f"{ratio * 100:.1f}% из {samples}")
 
 
+
+
+def test_gamedata_parity():
+    """Общие данные платформ: настольная версия читает shared/gamedata.json,
+    значит числа на ПК, сайте и телефоне одинаковы по определению."""
+    base = Path(__file__).resolve().parent
+    data = json.load(open(base / ".." / "shared" / "gamedata.json", encoding="utf-8"))
+    check("в общих данных 7 стволов", len(data["weapons"]) == 7)
+    check("в общих данных 5 редкостей", len(data["rarities"]) == 5)
+    check("движок использует тот же список оружия", set(G.WEAPONS) == set(data["weapons"]))
+    for wid, w in data["weapons"].items():
+        got = G.WEAPONS[wid]
+        check(f"{wid}: урон, темп и магазин из общего файла",
+              got["damage"] == w["damage"] and got["rpm"] == w["rpm"] and got["mag"] == w["mag"])
+        check(f"{wid}: длина ствола из общего файла", got["length"] == w["len"])
+    check("GAMEDATA загружен целиком", set(G.GAMEDATA) >= {"weapons", "rarities", "movement"})
+
+
 TESTS = [
     ("мир", test_world),
     ("строительство", test_building),
@@ -1131,6 +1150,7 @@ TESTS = [
     ("кнопки результата", test_result_buttons),
     ("сетка навигации = физика", test_nav_matches_physics),
     ("текст в рамках", test_text_fit),
+    ("паритет данных платформ", test_gamedata_parity),
     ("баланс", test_balance),
     ("рендер", test_render),
 ]
