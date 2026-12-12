@@ -1123,6 +1123,8 @@ class Game:
             bot.weapon = Weapon(random.choice(("pistol", "smg", "rifle", "shotgun", "rifle", "deagle")),
                                 random.choice(("common", "uncommon", "rare")))
             bot.ammo = random.randint(40, 110)
+            bot.items["medkit"] = random.randint(0, 2)
+            bot.items["shield"] = random.randint(0, 2)
             if self.difficulty == "easy":
                 bot.accuracy *= 0.72
                 bot.aggression *= 0.75
@@ -2095,246 +2097,499 @@ class Game:
             return True
         return False
 
+    # ------------------------------------------------------------ «мозг» бота
+    def bot_ang_diff(self, a, b):
+        """Кратчайшая разница углов в диапазоне (-pi, pi]."""
+        return (b - a + math.pi) % math.tau - math.pi
+
+    def bot_weapon_ideal(self, w):
+        """Комфортная дистанция боя под текущее оружие: дробовик — в упор, снайперка — издалека."""
+        if not w:
+            return 220.0
+        return {"shotgun": 120.0, "smg": 175.0, "sniper": 620.0, "deagle": 300.0}.get(w.id, 330.0)
+
+    def bot_damage_score(self, w):
+        """Насколько оружие «злое» для бота: урон в секунду с поправкой на редкость."""
+        if not w:
+            return 0.0
+        tier = next((i for i, r in enumerate(RARITIES) if r[0] == w.rarity), 0)
+        dps = w.damage * w.pellets / max(0.08, w.fire_delay)
+        return dps * (1 + 0.18 * tier)
+
+    def bot_wants_heal(self, b):
+        """Пора лечиться: hp низкий или щит пробит — и есть чем."""
+        if b.items.get("medkit", 0) > 0 and b.hp < b.max_hp * 0.72:
+            return "medkit"
+        if b.items.get("shield", 0) > 0 and b.shield < b.max_shield * 0.6 and b.hp < b.max_hp * 0.95:
+            return "shield"
+        return None
+
+    def bot_start_heal(self, b, kind):
+        if b.use_t > 0 or b.items.get(kind, 0) <= 0:
+            return False
+        self.use_item(b, kind)
+        return True
+
+    def bot_pick_spot(self, b, radius=700, prefer=None):
+        """Куда бежать, когда бой невыгоден: подальше от врага, но внутри круга шторма."""
+        s = self.storm
+        spot = None
+        best = -1e18
+        for _ in range(14):
+            a = random.uniform(0, math.tau)
+            d = random.uniform(120, radius)
+            x = clamp(b.x + math.cos(a) * d, 140, MAP_W - 140)
+            y = clamp(b.y + math.sin(a) * d, 140, MAP_H - 140)
+            if dist(x, y, s["x"], s["y"]) > s["r"] * 0.82:
+                continue
+            if self.world.blocked(x, y, b.r + 6):
+                continue
+            score = 0.0
+            if prefer is not None:
+                score += dist(x, y, prefer[0], prefer[1]) / 100.0      # farther from enemy
+            for mate in self.players:
+                if mate is b or not mate.alive:
+                    continue
+                score += max(0.0, 520 - dist(x, y, mate.x, mate.y)) / 40.0
+            if score > best:
+                best, spot = score, (x, y)
+        return spot or self.pick_roam_target(b, radius)
+
+    def bot_cover_spot(self, b, enemy, radius=260):
+        """Точка, откуда враг не виден: за домом/деревом, но близко к бою."""
+        best, best_d = None, 1e18
+        for _ in range(18):
+            a = random.uniform(0, math.tau)
+            d = random.uniform(60, radius)
+            x = clamp(b.x + math.cos(a) * d, 140, MAP_W - 140)
+            y = clamp(b.y + math.sin(a) * d, 140, MAP_H - 140)
+            if self.world.blocked(x, y, b.r + 6):
+                continue
+            if self.can_see_point(enemy, x, y):
+                continue
+            dd = dist(b.x, b.y, x, y)
+            # предпочитаем укрытие, из которого можно быстро выйти в бой
+            dd += abs(dist(x, y, enemy.x, enemy.y) - 320) * 0.4
+            if dd < best_d:
+                best_d, best = dd, (x, y)
+        return best
+
+    def can_see_point(self, a, x, y):
+        """Видит ли боец из (a.x, a.y) точку (x, y)? Те же преграды, что в can_see."""
+        dx, dy = x - a.x, y - a.y
+        length = math.hypot(dx, dy)
+        if length < 1:
+            return True
+        nx, ny = dx / length, dy / length
+        for (wx, wy, ww, wh) in self.world.static_walls_near(a.x, a.y, length + 30):
+            if _ray_rect(a.x, a.y, nx, ny, wx, wy, ww, wh) < length:
+                return False
+        for (wx, wy, ww, wh, _p) in self.walls_near(a.x, a.y, length + 60):
+            if _ray_rect(a.x, a.y, nx, ny, wx, wy, ww, wh) < length:
+                return False
+        return True
+
+    def bot_loot_need(self, b):
+        """Что боту сейчас нужнее всего — ищем цель в пределах видимости."""
+        need_weapon = self.bot_damage_score(b.weapon) < 150
+        if b.ammo < 30 or (b.weapon and b.weapon.ammo <= 2):
+            pass
+        best, best_d = None, 1e18
+        for item in self.world.loot:
+            if item.taken:
+                continue
+            d = dist(b.x, b.y, item.x, item.y)
+            if d > 900:
+                continue
+            value = 0.0
+            if item.kind == "weapon" and need_weapon:
+                value = 380 + self.bot_damage_score(item.weapon) * 0.9
+            elif item.kind == "ammo":
+                value = 320 if b.ammo < 60 else 120
+            elif item.kind in ("medkit", "shield"):
+                value = 300 if (b.hp < 80 or b.shield < 60) else 90
+            if value <= 0:
+                continue
+            score = d - value
+            if score < best_d:
+                best_d, best = score, item
+        return best
+
+    def bot_open_chest(self, b):
+        """Иногда боты вскрывают сундуки — это делает их опаснее и живее."""
+        if getattr(b, "chest_cd", 0.0) > 0:
+            return False
+        for c in self.world.chests:
+            if c.opened:
+                continue
+            if dist(b.x, b.y, c.x, c.y) > 70:
+                continue
+            if not self.can_see_point(b, c.x, c.y):
+                continue
+            c.opened = True
+            self.add_particles(c.x, c.y, 16, GOLD, speed=170, life=0.7, size=3, grav=-40)
+            self.world.loot.append(GroundItem(c.x + 26, c.y + 12, "weapon",
+                                              Weapon(random.choice(list(WEAPONS)), roll_rarity(True))))
+            self.world.loot.append(GroundItem(c.x - 26, c.y + 12,
+                                              "shield" if random.random() < 0.6 else "medkit"))
+            b.chest_cd = 3.0
+            return True
+        return False
+
     def update_bots(self, dt):
+        """ИИ ботов: восприятие → решение → движение → огонь.
+
+        Отличия от «просто бегающих» ботов:
+        * оружие определяет дистанцию боя, а не одна общая;
+        * бот помнит цель, когда та ушла за стену, и обходит укрытие;
+        * лечится аптечкой/щитом из рюкзака, а не «регенерацией из воздуха»;
+        * отступает, когда бой невыгоден, и берёт укрытие, чтобы перезарядиться;
+        * ищет оружие/патроны/расходники по ценности, а не только «рядом лежит»;
+        * вскрывает сундуки и роняет лут как человек;
+        * понимает, что игрок стреляет по нему, и реагирует на выстрелы.
+        """
         s = self.storm
         for b in self.players:
             if not b.is_bot or not b.alive:
                 continue
-            enemy = None
-            best = 620 * 620
-            scan = getattr(b, "scan_t", 0.0) - dt
-            b.scan_t = scan
-            refresh = scan <= 0
-            if refresh:
-                b.scan_t = 0.18 + (b.id % 5) * 0.02  # разносим проверки по кадрам
-            for other in self.players:
-                if other is b or not other.alive:
-                    continue
-                d2 = (other.x - b.x) ** 2 + (other.y - b.y) ** 2
-                if d2 >= best:
-                    continue
-                if other is b.enemy and d2 < (620 * 1.7) ** 2:
-                    best, enemy = d2, other  # уже видели — не перепроверяем линию видимости
-                    continue
-                if not refresh:
-                    continue
-                alerted = other.alert_t > 0 and d2 < (620 * 1.5) ** 2
-                if not alerted and not self.can_see(b, other):
-                    continue
-                best, enemy = d2, other
-            if enemy:
-                if b.enemy is not enemy:
-                    b.acquire_t = random.uniform(0.5, 1.6)
-                b.acquire_t = max(0.0, b.acquire_t - dt)
-                b.enemy = enemy
-                b.seen_t = 0.0
+            b.think_t = getattr(b, "think_t", 0.0) - dt
+            if b.think_t <= 0:
+                # тяжёлые решения принимаем 5 раз в секунду, а не каждый кадр
+                b.think_t = 0.2 + (b.id % 4) * 0.01
+                self.bot_decide(b, dt)
+            self.bot_act(b, dt)
+
+    def bot_decide(self, b, dt):
+        """Переоценка обстановки: кого видим, что делаем, куда бежим."""
+        s = self.storm
+        enemy = self.bot_find_target(b)
+        if enemy:
+            if b.enemy is not enemy:
+                b.acquire_t = max(0.18, (1.25 - b.accuracy * 0.7) * random.uniform(0.7, 1.25))
+            b.enemy = enemy
+            b.seen_t = 0.0
+            b.last_seen = (enemy.x, enemy.y)
+            b.last_seen_t = 0.0
+            # схватку бот выбирает по силам: с половиной здоровья или пустым
+            # магазином сначала отходит, лечится и ищет патроны
+            dd = dist(b.x, b.y, enemy.x, enemy.y)
+            w = b.weapon
+            armed = bool(w) and w.ammo > 0
+            weak = (b.hp < b.max_hp * 0.45
+                    or (b.items.get("medkit", 0) > 0 and b.hp < b.max_hp * 0.7)
+                    or not armed)
+            provoked = enemy.alert_t > 0 or b.hurt_t > 0.2
+            if not weak and (dd < min((w.range if w else 480) * 1.15, 560) or provoked):
                 b.mode = "fight"
-            else:
-                b.seen_t += dt
-                if b.seen_t > 1.4:
-                    b.enemy = None
-                    if b.mode == "fight":
-                        b.mode = "roam"
-
-            if self.alive_count <= 9 and b.mode != "fight":
-                nearest, nd = None, 1e18
-                for other in self.players:
-                    if other is b or not other.alive:
-                        continue
-                    d2 = (other.x - b.x) ** 2 + (other.y - b.y) ** 2
-                    if d2 < nd:
-                        nd, nearest = d2, other
-                b.hunt_t = getattr(b, "hunt_t", 0.0) - dt
-                if nearest and b.hunt_t <= 0:
-                    b.mode = "hunt"
-                    b.target = (nearest.x, nearest.y)
-                    b.hunt_t = 2.5
-
-            d_to_storm = dist(b.x, b.y, s["x"], s["y"])
-            if d_to_storm > s["r"] * 0.8:
-                b.mode = "storm"
-                b.target = (s["x"] + random.uniform(-s["r"] * 0.25, s["r"] * 0.25),
-                            s["y"] + random.uniform(-s["r"] * 0.25, s["r"] * 0.25))
-            elif b.mode == "storm" and d_to_storm < s["r"] * 0.5:
+        else:
+            b.seen_t = getattr(b, "seen_t", 0.0) + 0.2
+            if b.mode == "fight" and b.seen_t > 2.6:
+                b.enemy = None
                 b.mode = "roam"
-            if s["r"] < 380:
-                b.mode = "roam"
-                b.target = (s["x"] + random.uniform(-s["r"] * 0.3, s["r"] * 0.3),
-                            s["y"] + random.uniform(-s["r"] * 0.3, s["r"] * 0.3))
 
-            mx = my = 0.0
-            speed = 200.0
-            if b.mode == "fight" and b.enemy and b.enemy.alive:
-                e = b.enemy
-                d = dist(b.x, b.y, e.x, e.y)
-                ang = math.atan2(e.y - b.y, e.x - b.x)
-                w = b.weapon
-                ideal = 110 if (w and w.id == "shotgun") else 620 if (w and w.id == "sniper") \
-                    else 150 if (w and w.id == "smg") else 330
-                toward = 1 if d > ideal + 30 else -1 if d < ideal - 50 else 0
-                b.strafe_t -= dt
-                if b.strafe_t <= 0:
-                    b.strafe_t = random.uniform(0.7, 1.9)
-                    b.strafe_dir *= -1
-                strafe = math.sin(self.time * 2 + b.id) * 0.9 * b.aggression
-                move_ang = math.atan2(math.sin(ang) * toward + math.sin(ang + math.pi / 2) * strafe,
-                                      math.cos(ang) * toward + math.cos(ang + math.pi / 2) * strafe)
-                if toward:
-                    look = (e.x, e.y)
-                    move_ang = self.navigate(b, look[0] + math.cos(move_ang) * 120,
-                                             look[1] + math.sin(move_ang) * 120, dt)
-                # даже при стрельбе на месте не идём в стену: страйф упирается — меняем сторону
-                if not self.dir_clear(b, move_ang, 52, step=10):
-                    turn = self.best_turn(b, move_ang, 60, options=(0.5, 1.0, 1.5, 2.1, 2.7))
+        # память о последней позиции врага: идём проверять, а не забываем сразу
+        if getattr(b, "last_seen", None) and b.mode != "fight":
+            b.last_seen_t = getattr(b, "last_seen_t", 0.0) + 0.2
+            if b.last_seen_t < 7.0 and b.mode not in ("storm", "heal"):
+                b.mode = "hunt"
+                b.target = b.last_seen
+            elif b.last_seen_t >= 7.0:
+                b.last_seen = None
+
+        # лечиться выгоднее, чем драться, если есть чем и бой не «в упор»
+        want = self.bot_wants_heal(b)
+        pressed = bool(b.enemy and b.enemy.alive
+                       and dist(b.x, b.y, b.enemy.x, b.enemy.y) < 260
+                       and self.can_see_point(b, b.enemy.x, b.enemy.y))
+        if want and (not pressed or b.hp < b.max_hp * 0.35):
+            if self.bot_start_heal(b, want):
+                b.mode = "heal"
+                if b.enemy:
+                    b.retreat_to = self.bot_cover_spot(b, b.enemy) or \
+                        self.bot_pick_spot(b, 320, prefer=(b.enemy.x, b.enemy.y))
+                else:
+                    b.retreat_to = None
+
+        # лут: идём к самому ценному в округе
+        if b.mode != "fight" or (b.enemy and dist(b.x, b.y, b.enemy.x, b.enemy.y) > 520):
+            if getattr(b, "loot_target", None) is None or b.loot_target.taken:
+                b.loot_target = self.bot_loot_need(b)
+
+        # конец игры: боты идут выдавливать последних, а не гуляют
+        alive_foes = [p for p in self.players if p.alive and p is not b]
+        if len(alive_foes) <= 6 and b.mode not in ("fight", "storm", "heal"):
+            nearest = min(alive_foes, key=lambda p: (p.x - b.x) ** 2 + (p.y - b.y) ** 2) if alive_foes else None
+            if nearest:
+                b.mode = "hunt"
+                b.target = (nearest.x, nearest.y)
+
+        # шторм важнее всего: снаружи не воюем
+        d_to_storm = dist(b.x, b.y, s["x"], s["y"])
+        if d_to_storm > s["r"] * 0.78:
+            b.mode = "storm"
+            a = random.uniform(0, math.tau)
+            b.target = (clamp(s["x"] + math.cos(a) * s["r"] * 0.45, 140, MAP_W - 140),
+                        clamp(s["y"] + math.sin(a) * s["r"] * 0.45, 140, MAP_H - 140))
+        elif b.mode == "storm" and d_to_storm < s["r"] * 0.55:
+            b.mode = "roam"
+            b.target = self.pick_roam_target(b)
+
+        if b.mode in ("roam", "hunt") and (not b.target or dist(b.x, b.y, *b.target) < 70):
+            b.target = self.pick_roam_target(b)
+
+    def bot_find_target(self, b):
+        """Кого бот считает угрозой: ближайший живой в радиусе обзора с линией видимости."""
+        best = None
+        best_score = 1e18
+        reach = 700.0
+        for other in self.players:
+            if other is b or not other.alive:
+                continue
+            d = dist(b.x, b.y, other.x, other.y)
+            if d > reach:
+                continue
+            # игрок, который только что стрелял, слышен даже за стеной
+            heard = other is self.player and (other.alert_t > 0 or getattr(b, "heard_player", 0) > 0)
+            visible = self.can_see(b, other)
+            if not visible and not heard and other is not b.enemy:
+                continue
+            # ближе — важнее; тот, кто уже стреляет по нам, — приоритетнее
+            score = d - (140 if other is b.enemy else 0) - (260 if heard else 0)
+            if score < best_score:
+                best_score, best = score, other
+        return best
+
+    def bot_act(self, b, dt):
+        """Движение и огонь по текущему режиму."""
+        s = self.storm
+        w = b.weapon
+        mx = my = 0.0
+        speed = 200.0
+        mode = b.mode
+
+        if b.use_t > 0:
+            b.use_t -= dt
+            if b.use_t <= 0:
+                self.finish_use(b)
+
+        if mode == "fight" and b.enemy and b.enemy.alive:
+            e = b.enemy
+            d = dist(b.x, b.y, e.x, e.y)
+            ang = math.atan2(e.y - b.y, e.x - b.x)
+            ideal = self.bot_weapon_ideal(w)
+            toward = 1 if d > ideal + 40 else -1 if d < ideal - 60 else 0
+
+            # перезарядка за укрытием: если патронов нет — прячемся, а не стоим на виду
+            empty = (w is None) or (w.ammo <= 0)
+            hurt = b.hp < b.max_hp * 0.32 and b.shield <= 0
+            if (empty or hurt) and getattr(b, "retreat_to", None) is None:
+                b.retreat_to = self.bot_cover_spot(b, e)
+
+            b.strafe_t -= dt
+            if b.strafe_t <= 0:
+                b.strafe_t = random.uniform(0.55, 1.5)
+                b.strafe_dir *= -1
+
+            if getattr(b, "retreat_to", None) or empty:
+                goal = b.retreat_to or self.bot_pick_spot(b, 300, prefer=(e.x, e.y))
+                if dist(b.x, b.y, goal[0], goal[1]) < 46:
+                    b.retreat_to = None
+                    goal = self.bot_pick_spot(b, 260, prefer=(e.x, e.y))
+                ang_move = self.navigate(b, goal[0], goal[1], dt, force=True)
+                mx, my = math.cos(ang_move), math.sin(ang_move)
+                speed = 300
+                if empty and not b.reloading:
+                    self.start_reload(b)
+            elif toward:
+                strafe = 0.55 * (1 if b.strafe_dir > 0 else -1) * (0.6 + b.aggression * 0.8)
+                dx = math.cos(ang) * toward + math.cos(ang + math.pi / 2) * strafe
+                dy = math.sin(ang) * toward + math.sin(ang + math.pi / 2) * strafe
+                move_ang = math.atan2(dy, dx)
+                if not self.dir_clear(b, move_ang, 60):
+                    turn = self.best_turn(b, move_ang, 60, options=(0.5, 1.0, 1.5, 2.1))
                     if turn is not None:
                         move_ang = turn
                         b.strafe_dir *= -1
-                    else:
-                        move_ang = math.atan2(e.y - b.y, e.x - b.x) + math.pi
-                        move_ang = self.navigate(b, b.x + math.cos(move_ang) * 130,
-                                                 b.y + math.sin(move_ang) * 130, dt, force=True)
                 mx, my = math.cos(move_ang), math.sin(move_ang)
-                b.aim_error = damp(b.aim_error, random.uniform(-0.09, 0.09) * (1.4 - b.accuracy), 5, dt)
-                tgt = self._predict(b)
-                aim_at = math.atan2(tgt[1] - b.y, tgt[0] - b.x) if tgt else ang
-                aim_off = (1 - b.accuracy) * 0.55 * math.sin(self.time * 2.3 + b.id * 1.7)
-                b.angle = angle_lerp(b.angle, aim_at + b.aim_error + aim_off, (3 + b.accuracy * 6) * dt)
-                sees = d < (w.range if w else 500) and self.can_see(b, e)
-                b.blind_t = getattr(b, "blind_t", 0.0) + dt if not sees else 0.0
-                if b.blind_t > 1.2:
-                    # цель за стеной: берём обход вокруг неё, а не идём в стену лбом
-                    ang_off = (b.id % 2 * 2 - 1) * 1.1
-                    move_ang = self.navigate(b, e.x + math.cos(ang + ang_off) * 150,
-                                             e.y + math.sin(ang + ang_off) * 150, dt, force=True)
-                    mx, my = math.cos(move_ang), math.sin(move_ang)
-                    if b.blind_t > 3.0:
-                        b.blind_t = 0.0
-                b.aim_time = b.aim_time + dt if sees else 0.0
-                if sees and b.aim_time > b.react_t and b.acquire_t <= 0:
-                    b.fire_cd -= dt
-                    if b.fire_cd <= 0 and not b.reloading:
-                        if w and w.ammo > 0:
-                            self.shoot(b)
-                        else:
-                            self.start_reload(b)
-                    b.build_t -= dt
-                    if b.hp < 62 and b.mats >= 10 and b.build_t <= 0 and random.random() < dt * 0.8 * b.aggression:
-                        cx, cy = self.cell_of(b.x + math.cos(ang) * 40, b.y + math.sin(ang) * 40)
-                        if not self.piece_at(cx, cy, "wall"):
-                            self.place(b, cx, cy, "wall")
-                            b.build_t = random.uniform(5, 9)
+                speed = 236 if d > ideal + 200 else 200
             else:
-                if b.hp < 42 and self.time - b.heal_t > 8:
-                    b.heal_t = self.time
-                    b.hp = min(b.max_hp, b.hp + 22)
-                    self.add_particles(b.x, b.y, 8, GREEN, speed=80, life=0.5, size=3)
-                if b.loot_target is None or b.loot_target.taken:
-                    b.loot_target = None
-                    if b.weapon is None or b.weapon.id == "pistol" or b.weapon.rarity == "common":
-                        best_item, bd = None, 520 ** 2
-                        for item in self.world.loot:
-                            if item.taken or item.kind != "weapon":
-                                continue
-                            d2 = (item.x - b.x) ** 2 + (item.y - b.y) ** 2
-                            if d2 < bd and item.weapon.score() > (b.weapon.score() if b.weapon else 0) * 1.02:
-                                bd, best_item = d2, item
-                        b.loot_target = best_item
-                    if b.ammo < 12 and not b.loot_target:
-                        for item in self.world.loot:
-                            if item.taken or item.kind != "ammo":
-                                continue
-                            d2 = (item.x - b.x) ** 2 + (item.y - b.y) ** 2
-                            if d2 < 560 ** 2:
-                                b.loot_target = item
-                                break
-                t = b.loot_target or b.target
-                d = dist(b.x, b.y, t.x if hasattr(t, "x") else t[0], t.y if hasattr(t, "y") else t[1])
-                if d < 60:
-                    # дошли: сразу берём новую точку, не стоим на месте
-                    if b.loot_target:
-                        b.loot_target = None
-                    b.timer = 0.0
-                    b.path = []
-                    b.target = self.pick_roam_target(b)
-                    tx, ty = b.target
-                    ang = self.navigate(b, tx, ty, dt, force=True)
-                    mx, my = math.cos(ang), math.sin(ang)
-                    b.angle = angle_lerp(b.angle, ang, 5 * dt)
+                # держим дистанцию: кружим вокруг цели, скорость выше у злых ботов
+                ox = math.cos(ang + math.pi / 2) * b.strafe_dir
+                oy = math.sin(ang + math.pi / 2) * b.strafe_dir
+                inward = 0.35 if d > ideal else -0.35
+                move_ang = math.atan2(oy + math.sin(ang) * inward, ox + math.cos(ang) * inward)
+                if not self.dir_clear(b, move_ang, 55):
+                    b.strafe_dir *= -1
+                    move_ang = math.atan2(-oy, -ox)
+                mx, my = math.cos(move_ang), math.sin(move_ang)
+                speed = 205
+
+            # прицеливание: предсказание скорости цели + человеческий «завихрь»
+            pred = self._predict_bot(b, e, w)
+            aim_at = math.atan2(pred[1] - b.y, pred[0] - b.x) if pred else ang
+            sway = (1 - b.accuracy) * 0.42 * math.sin(self.time * 2.1 + b.id * 1.7)
+            b.angle = angle_lerp(b.angle, aim_at + b.aim_error + sway, (3.4 + b.accuracy * 6.5) * dt)
+            sees = d < (w.range if w else 480) and self.can_see(b, e)
+            b.aim_time = b.aim_time + dt if sees else 0.0
+            if sees:
+                b.last_seen = (e.x, e.y)
+                b.last_seen_t = 0.0
+            b.acquire_t = max(0.0, b.acquire_t - dt)
+            b.blind_t = getattr(b, "blind_t", 0.0) + dt if not sees else 0.0
+            if b.blind_t > 1.0:
+                # враг спрятался: не ждём на месте, а обходим укрытие
+                if b.blind_t > 3.4:
+                    b.blind_t = 0.0
+                    b.mode = "hunt"
+                    b.target = b.last_seen or (e.x, e.y)
                 else:
-                    tx, ty = (t.x, t.y) if hasattr(t, "x") else t
-                    raw = math.atan2(ty - b.y, tx - b.x)
-                    ang = self.navigate(b, tx, ty, dt)
-                    mx, my = math.cos(ang), math.sin(ang)
-                    b.angle = angle_lerp(b.angle, raw, 5 * dt)
-                speed = 305 if b.mode == "storm" else 285 if b.mode == "hunt" else 190
-                if b.weapon and (b.weapon.ammo <= 0 or (b.weapon.ammo < b.weapon.mag * 0.25 and b.ammo > 0)):
-                    self.start_reload(b)
+                    off = 1.15 if b.id % 2 else -1.15
+                    ang_move = self.navigate(b, e.x + math.cos(ang + off) * 190,
+                                             e.y + math.sin(ang + off) * 190, dt, force=True)
+                    mx, my = math.cos(ang_move), math.sin(ang_move)
+                    speed = 250
+
+            if sees and b.aim_time > b.react_t and b.acquire_t <= 0 and b.use_t <= 0:
+                b.fire_cd -= dt
+                if b.fire_cd <= 0 and not b.reloading:
+                    if w and w.ammo > 0:
+                        if d < (w.range if w else 480) * 1.05:
+                            self.shoot(b)
+                    else:
+                        self.start_reload(b)
+                # в бою ставим стенку только когда совсем прижало — иначе это мешает
+                b.build_t = getattr(b, "build_t", 0.0) - dt
+                if (b.hp < 55 and b.mats >= 10 and b.build_t <= 0
+                        and random.random() < dt * 2.2 * b.aggression):
+                    wx_, wy_ = b.x + math.cos(ang) * 46, b.y + math.sin(ang) * 46
+                    cx, cy = self.cell_of(wx_, wy_)
+                    if not self.piece_at(cx, cy, "wall") and not self.world.blocked(wx_, wy_, 6):
+                        self.place(b, cx, cy, "wall")
+                        b.build_t = random.uniform(6, 11)
             if b.reloading:
                 b.reload_t -= dt
                 if b.reload_t <= 0:
                     self.finish_reload(b)
+        else:
+            # вне боя: лечение, лут, патруль
+            if mode == "heal":
+                goal = getattr(b, "retreat_to", None) or b.target
+                if b.use_t <= 0 and goal:
+                    if dist(b.x, b.y, goal[0], goal[1]) < 70:
+                        b.mode = "roam"
+                        b.retreat_to = None
+                        b.target = self.pick_roam_target(b)
+                if goal:
+                    ang = self.navigate(b, goal[0], goal[1], dt)
+                    mx, my = math.cos(ang), math.sin(ang)
+                    speed = 290
+            else:
+                target_item = getattr(b, "loot_target", None)
+                goal = (target_item.x, target_item.y) if target_item is not None and not target_item.taken \
+                    else b.target
+                if goal:
+                    ang = self.navigate(b, goal[0], goal[1], dt)
+                    mx, my = math.cos(ang), math.sin(ang)
+                    speed = 306 if mode == "storm" else 288 if mode == "hunt" else 196
+                    look = math.atan2(goal[1] - b.y, goal[0] - b.x)
+                    b.angle = angle_lerp(b.angle, look, 6 * dt)
+                # вскрыть сундук по пути
+                self.bot_open_chest(b)
+                if b.weapon and (b.weapon.ammo <= 0 or (b.weapon.ammo < b.weapon.mag * 0.3 and b.ammo > 0)):
+                    self.start_reload(b)
+                if b.reloading:
+                    b.reload_t -= dt
+                    if b.reload_t <= 0:
+                        self.finish_reload(b)
 
-            for other in self.players:
-                if other is b or not other.alive:
-                    continue
-                d = dist(b.x, b.y, other.x, other.y)
-                if d < 44 and d > 0.01:
-                    mx += (b.x - other.x) / d * 0.7
-                    my += (b.y - other.y) / d * 0.7
-            if getattr(b, "unstick_t", 0) > 0:
-                b.unstick_t -= dt
-                mx, my = math.cos(b.unstick_ang), math.sin(b.unstick_ang)
-            ml = math.hypot(mx, my)
-            if ml > 1:
-                mx, my = mx / ml, my / ml
-            b.vx = damp(b.vx, mx * speed, 10, dt)
-            b.vy = damp(b.vy, my * speed, 10, dt)
-            b.moving = ml > 0.1
-            self.move_actor(b, dt, self.world.walls)
-            b.stuck_timer = getattr(b, "stuck_timer", 0.0) + dt
-            # страховка: попал внутрь геометрии (дверь, достроенная стена) — выбираемся
-            if b.stuck_timer > 0.35 and self.world.blocked(b.x, b.y, b.r * 0.9):
-                spot = self.nearest_free(b.x, b.y, b.r + 3)
-                if spot:
-                    b.x, b.y = spot
-                    b.path = []
-                    b.path_t = 0.0
-                    b.unstick_t = 0.0
-                    b.stuck_timer = 0.0
-            if b.stuck_timer > 0.9:
-                moved = dist(b.x, b.y, b.last_pos[0], b.last_pos[1])
-                if ml > 0.15 and moved < 16:
-                    # в угол упёрлись: сначала пробуем вернуться назад по курсу (как выбрался бы человек)
-                    b.path = []
-                    b.path_t = 0.0
-                    side = 1 if b.id % 2 == 0 else -1
-                    back = math.atan2(-b.vy, -b.vx) if (abs(b.vx) + abs(b.vy)) > 40 else None
-                    if back is not None and not self.step_blocked(b, back):
-                        escape = back
-                    elif not self.step_blocked(b, b.angle + side * 1.6):
-                        escape = b.angle + side * 1.6
-                    else:
-                        escape = b.angle + side * random.uniform(1.2, 2.3)
-                    b.unstick_t = 0.55
-                    b.unstick_ang = escape
-                    # если и это не помогло (зажали в геометрии) — мягкий сдвиг в свободную клетку
-                    if getattr(b, "hard_stuck", 0) > 1:
-                        # застрял второй раз подряд — выходим в ближайшую свободную точку,
-                        # а не просто сдвигаемся наугад
-                        spot = self.nearest_free(b.x + math.cos(escape) * CELL,
-                                                 b.y + math.sin(escape) * CELL, b.r + 3, rings=7)
-                        if spot:
-                            b.x, b.y = spot
-                        b.hard_stuck = 0
-                    b.hard_stuck = getattr(b, "hard_stuck", 0) + 1
+        # расталкивание, антизалипание — общий для всех режимов
+        for other in self.players:
+            if other is b or not other.alive:
+                continue
+            d = dist(b.x, b.y, other.x, other.y)
+            if d < 44 and d > 0.01:
+                mx += (b.x - other.x) / d * 0.7
+                my += (b.y - other.y) / d * 0.7
+        if getattr(b, "unstick_t", 0) > 0:
+            b.unstick_t -= dt
+            mx, my = math.cos(b.unstick_ang), math.sin(b.unstick_ang)
+        ml = math.hypot(mx, my)
+        if ml > 1:
+            mx, my = mx / ml, my / ml
+        # последний фильтр «как человек»: не идём в преграду, выбираем ближайший
+        # свободный угол, а если его нет — стоим (лучше постоять, чем упереться лбом)
+        if math.hypot(mx, my) > 0.08:
+            ang_wish = math.atan2(my, mx)
+            if not self.dir_clear(b, ang_wish, 40, step=8):
+                turn = self.best_turn(b, ang_wish, 40,
+                                      options=(0.35, 0.7, 1.05, 1.4, 1.8, 2.3, 2.8))
+                if turn is None:
+                    mx = my = 0.0
                 else:
-                    b.hard_stuck = 0
-                    if b.mode not in ("fight", "hunt"):
-                        b.target = (clamp(s["x"] + random.uniform(-1, 1) * s["r"] * 0.5, 120, MAP_W - 120),
-                                    clamp(s["y"] + random.uniform(-1, 1) * s["r"] * 0.5, 120, MAP_H - 120))
-                        b.timer = random.uniform(1, 3)
-                b.last_pos = (b.x, b.y)
+                    mx, my = math.cos(turn), math.sin(turn)
+                    b.path = []
+                    b.path_t = 0.0
+        # не лезем за край карты
+        margin = 90
+        if b.x < margin and mx < 0:
+            mx = 0.0
+        elif b.x > MAP_W - margin and mx > 0:
+            mx = 0.0
+        if b.y < margin and my < 0:
+            my = 0.0
+        elif b.y > MAP_H - margin and my > 0:
+            my = 0.0
+        b.vx = damp(b.vx, mx * speed, 10, dt)
+        b.vy = damp(b.vy, my * speed, 10, dt)
+        b.moving = math.hypot(mx, my) > 0.1
+        self.move_actor(b, dt, self.world.walls)
+        b.stuck_timer = getattr(b, "stuck_timer", 0.0) + dt
+        if b.stuck_timer > 0.35 and self.world.blocked(b.x, b.y, b.r * 0.9):
+            spot = self.nearest_free(b.x, b.y, b.r + 3)
+            if spot:
+                b.x, b.y = spot
+                b.path = []
+                b.path_t = 0.0
+                b.unstick_t = 0.0
                 b.stuck_timer = 0.0
+        if b.stuck_timer > 0.9:
+            moved = dist(b.x, b.y, b.last_pos[0], b.last_pos[1])
+            if ml > 0.15 and moved < 16:
+                b.path = []
+                b.path_t = 0.0
+                side = 1 if b.id % 2 == 0 else -1
+                back = math.atan2(-b.vy, -b.vx) if (abs(b.vx) + abs(b.vy)) > 40 else None
+                if back is not None and not self.step_blocked(b, back):
+                    escape = back
+                elif not self.step_blocked(b, b.angle + side * 1.6):
+                    escape = b.angle + side * 1.6
+                else:
+                    escape = b.angle + side * random.uniform(1.2, 2.3)
+                b.unstick_t = 0.55
+                b.unstick_ang = escape
+                if getattr(b, "hard_stuck", 0) > 1:
+                    spot = self.nearest_free(b.x + math.cos(escape) * CELL,
+                                             b.y + math.sin(escape) * CELL, b.r + 3, rings=7)
+                    if spot:
+                        b.x, b.y = spot
+                    b.hard_stuck = 0
+                b.hard_stuck = getattr(b, "hard_stuck", 0) + 1
+            else:
+                b.hard_stuck = 0
+                if b.mode not in ("fight", "hunt"):
+                    b.target = (clamp(s["x"] + random.uniform(-1, 1) * s["r"] * 0.5, 120, MAP_W - 120),
+                                clamp(s["y"] + random.uniform(-1, 1) * s["r"] * 0.5, 120, MAP_H - 120))
+            b.last_pos = (b.x, b.y)
+            b.stuck_timer = 0.0
+
+    def _predict_bot(self, a, e, w):
+        """Упреждение с поправкой на меткость бота: слабые боты целятся «в лоб»."""
+        if e is None or not e.alive:
+            return None
+        d = dist(a.x, a.y, e.x, e.y)
+        flight = d / w.speed if w else 0.2
+        lead = flight * (0.25 + a.accuracy * 0.65)
+        return e.x + e.vx * lead, e.y + e.vy * lead
 
     # ---------------------------------------------------------------- навигация
     def body_blocked(self, x, y, r=None):
@@ -6194,139 +6449,299 @@ def _victory_progress(game):
     return max(0.0, game.result_t)
 
 
-def _explosion(screen, cx, cy, age, seed=3):
-    """Взрыв победы: ударные кольца, вспышка, лучи и уходящие искры."""
-    if age < 0:
+# Палитра победы: тёплое золото, белое ядро, оранжевая плазма.
+VIC_GOLD = (255, 208, 106)
+VIC_WHITE = (255, 250, 236)
+VIC_ORANGE = (255, 146, 64)
+VIC_ROSE = (255, 110, 120)
+VIC_VIOLET = (176, 138, 255)
+
+
+_GLOW_CACHE: dict = {}
+
+
+def _glow_sprite(color, power, sharpness, halo=0.0):
+    """Радиальный градиент: ярко в центре, ровно ноль на краю.
+
+    Круги рисуются от края к центру: каждый следующий меньше и ярче, поэтому
+    на границе диска яркость нулевая и никакого «обода» не видно.
+    """
+    key = (tuple(color), round(power, 3), round(sharpness, 2))
+    surf = _GLOW_CACHE.get(key)
+    if surf is not None:
+        return surf
+    base = 160
+    surf = pygame.Surface((base, base))
+    surf.fill((0, 0, 0))
+    c = base / 2
+    steps = 80
+    for i in range(steps):
+        frac = i / steps                    # 0 — самая внешняя окружность
+        r = int(c * (1 - frac))
+        if r <= 0:
+            break
+        # яркость растёт к центру; у края строго 0
+        k = power * (frac ** 2.2) * math.exp(-1.6 * sharpness * (1 - frac))
+        col = (min(255, int(color[0] * k)), min(255, int(color[1] * k)),
+               min(255, int(color[2] * k)))
+        pygame.draw.circle(surf, col, (base // 2, base // 2), r)
+    if len(_GLOW_CACHE) > 80:
+        _GLOW_CACHE.clear()
+    _GLOW_CACHE[key] = surf
+    return surf
+
+
+def _flare(screen, cx, cy, radius, color, power, sharpness=1.0):
+    """Добавить свечение. BLEND_RGB_ADD не учитывает альфу — цвет уже умножен."""
+    if radius < 2 or power <= 0.004:
         return
-    rnd = random.Random(seed)
-    # вспышка — короткая и умеренная. BLEND_RGB_ADD не учитывает альфу, поэтому
-    # цвет сразу умножаем на коэффициент: иначе кадр выжигается в белое.
-    if age < 0.42:
-        k = age / 0.42
-        rad = int(110 + 380 * k)
-        a = (1 - k) ** 2 * 0.55
-        if a > 0.01:
-            flash = pygame.Surface((rad * 2, rad * 2))
-            flash.fill((0, 0, 0))
-            steps = 14
-            for i in range(steps):
-                r = int(rad * (1 - i / steps))
-                if r < 2:
-                    continue
-                q = (i / steps)
-                col = (int(150 * a * (1 - q) ** 1.2), int(118 * a * (1 - q) ** 1.2),
-                       int(58 * a * (1 - q) ** 1.2))
-                pygame.draw.circle(flash, col, (rad, rad), r)
-            screen.blit(flash, (cx - rad, cy - rad), special_flags=pygame.BLEND_RGB_ADD)
-    # кольца
-    for i, delay in enumerate((0.0, 0.16, 0.34)):
-        k = (age - delay) / 1.5
-        if 0 <= k <= 1:
-            r = int(70 + 620 * (k ** 0.6))
-            alpha = int(140 * (1 - k) ** 1.5)
-            ring = pygame.Surface((r * 2 + 8, r * 2 + 8), pygame.SRCALPHA)
-            pygame.draw.circle(ring, (255, 210, 120, alpha), (r + 4, r + 4), r,
-                               max(2, int(16 * (1 - k))))
-            pygame.draw.circle(ring, (255, 255, 240, alpha // 2), (r + 4, r + 4), max(1, r - 10),
-                               max(1, int(5 * (1 - k))))
-            screen.blit(ring, (cx - r - 4, cy - r - 4))
-    # лучи
-    if age < 1.0:
-        k = age / 1.0
-        rays = pygame.Surface((WIDTH, HEIGHT))
-        rays.fill((0, 0, 0))
-        n = 18
-        strength = 0.5 * (1 - k) ** 1.3
-        for i in range(n):
-            a = i / n * math.tau + random.Random(seed + i).uniform(-0.1, 0.1)
-            length = (110 + 460 * (i % 5) / 4) * (1 + k * 0.5)
-            w = max(1, int(9 * (1 - k)))
-            x1, y1 = cx + math.cos(a) * 56, cy + math.sin(a) * 56
-            x2, y2 = cx + math.cos(a) * (56 + length), cy + math.sin(a) * (56 + length)
-            col = (int(150 * strength), int(120 * strength), int(60 * strength))
-            pygame.draw.line(rays, col, (x1, y1), (x2, y2), w)
-        screen.blit(rays, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
-    # искры и осколки
-    for i in range(46):
-        rr = random.Random(seed * 31 + i)
+    sprite = _glow_sprite(tuple(color), power, sharpness)
+    size = max(2, int(radius * 2))
+    scaled = pygame.transform.smoothscale(sprite, (size, size))
+    screen.blit(scaled, (cx - size / 2, cy - size / 2), special_flags=pygame.BLEND_RGB_ADD)
+
+
+def _ring(screen, cx, cy, radius, width, color, alpha):
+    """Кольцо с мягкой кромкой (две окружности) — читается без «зубцов»."""
+    if alpha <= 2 or radius < 3:
+        return
+    r = int(radius)
+    surf = pygame.Surface((r * 2 + 12, r * 2 + 12), pygame.SRCALPHA)
+    w = max(1, int(width))
+    pygame.draw.circle(surf, (*color, min(255, alpha)), (r + 6, r + 6), r, w)
+    pygame.draw.circle(surf, (*VIC_WHITE, min(255, alpha // 3)), (r + 6, r + 6),
+                       max(1, r - w), max(1, w // 3))
+    screen.blit(surf, (cx - r - 6, cy - r - 6))
+
+
+def _sparks(screen, cx, cy, age, seed, color, count=26, speed=(120, 380), life=1.5, gravity=180.0):
+    """Разлёт искр из точки: короткие штрихи, гаснут к концу жизни."""
+    for i in range(count):
+        rr = random.Random(seed * 53 + i)
         a = rr.uniform(0, math.tau)
-        speed = rr.uniform(180, 760)
-        life = rr.uniform(0.7, 1.9)
-        if age > life:
+        v = rr.uniform(*speed)
+        lt = rr.uniform(life * 0.6, life)
+        if age > lt:
             continue
         t = age
-        x = cx + math.cos(a) * speed * t
-        y = cy + math.sin(a) * speed * t + 0.5 * 520 * t * t
-        fade = 1 - age / life
-        col = (255, 236, 190) if i % 3 else (255, 176, 96)
-        pygame.draw.circle(screen, col, (int(x), int(y)), max(1, int(6 * fade) + 1))
-        pygame.draw.line(screen, (*col, int(120 * fade)), (x, y),
-                         (x - math.cos(a) * 14 * fade, y - math.sin(a) * 14 * fade), 2)
+        fade = (1 - t / lt) ** 1.4
+        x = cx + math.cos(a) * v * t
+        y = cy + math.sin(a) * v * t + 0.5 * gravity * t * t
+        if not (-40 < x < WIDTH + 40 and -40 < y < HEIGHT + 40):
+            continue
+        tail = 10 + 22 * fade
+        pygame.draw.line(screen, tuple(int(c * 0.5 * fade) for c in color),
+                         (x, y), (x - math.cos(a) * tail, y - math.sin(a) * tail), 2)
+        pygame.draw.circle(screen, color, (int(x), int(y)), max(1, int(3 * fade) + 1))
+
+
+def _confetti(screen, age, seed=77, count=54):
+    """Медленно падающие лепестки конфетти; начинаются после первого взрыва."""
+    rnd = random.Random(seed)
+    for i in range(count):
+        x0 = rnd.uniform(0, WIDTH)
+        delay = rnd.uniform(0.4, 3.2)
+        life = rnd.uniform(3.0, 5.5)
+        t = age - delay
+        if t <= 0 or t > life:
+            continue
+        fall = 70 + 120 * rnd.random()
+        y = -20 + fall * t
+        sway = math.sin(t * 1.7 + i) * 30
+        fade = clamp((life - t) / 1.4, 0, 1)
+        col = (VIC_GOLD, VIC_WHITE, VIC_ORANGE, VIC_ROSE, VIC_VIOLET)[i % 5]
+        w = max(2, int(5 * fade)) + 1
+        h = max(3, int(9 * fade)) + 1
+        tile = pygame.Surface((w, h), pygame.SRCALPHA)
+        tile.fill((*col, int(215 * fade)))
+        tile = pygame.transform.rotate(tile, (t * 110 + i * 47) % 360)
+        screen.blit(tile, (x0 + sway, y))
+
+
+def _victory_podium(screen, fonts, game, appear):
+    """Пьедестал: столб света, диск, медаль места и шкала «выжил из N»."""
+    cx, cy = WIDTH / 2, 352
+    medal_r = int(80 * (0.55 + 0.45 * appear))
+
+    # столб света сверху — мягкая колонна (рисуем по строкам, без резких краёв)
+    beam = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    for i in range(30):
+        q = i / 30
+        half = int(20 + 130 * q)
+        a = int(58 * (1 - q) ** 1.5 * appear)
+        if a <= 0:
+            continue
+        pygame.draw.rect(beam, (255, 212, 138, a), (cx - half, 0, half * 2, cy + 40))
+    screen.blit(beam, (0, 0))
+
+    # диск пьедестала
+    disk = pygame.Surface((420, 104), pygame.SRCALPHA)
+    rect = disk.get_rect().inflate(-80, -42)
+    for i in range(8):
+        pygame.draw.ellipse(disk, (255, 205, 130, int(16 * (1 - i / 8) * appear)),
+                            rect.inflate(-i * 10, -i * 5))
+    pygame.draw.ellipse(disk, (20, 16, 10, int(200 * appear)), rect)
+    pygame.draw.ellipse(disk, (*VIC_GOLD, int(150 * appear)), rect, 2)
+    screen.blit(disk, (cx - 210, cy + 70))
+
+    # медаль
+    badge = pygame.Surface((medal_r * 2 + 24, medal_r * 2 + 24), pygame.SRCALPHA)
+    c = medal_r + 12
+    pygame.draw.circle(badge, (10, 14, 22, int(242 * appear)), (c, c), medal_r)
+    pygame.draw.circle(badge, (*VIC_GOLD, int(235 * appear)), (c, c), medal_r, 3)
+    pygame.draw.circle(badge, (*VIC_GOLD, int(70 * appear)), (c, c), medal_r - 9, 1)
+    num = fonts.big.render("1", True, VIC_WHITE)
+    scale = medal_r / 56.0
+    num = pygame.transform.smoothscale(
+        num, (max(1, int(num.get_width() * scale)), max(1, int(num.get_height() * scale))))
+    badge.blit(num, (c - num.get_width() / 2, c - num.get_height() / 2 - 10))
+    lab = fonts.tiny.render("МЕСТО", True, (255, 226, 170))
+    badge.blit(lab, (c - lab.get_width() / 2, c + int(medal_r * 0.42)))
+    badge.set_alpha(int(255 * appear))
+    screen.blit(badge, (cx - c, cy - c))
+
+    # шкала «выжил из N»
+    total = max(1, len(game.players))
+    bar_w = 280
+    bx, by = cx - bar_w / 2, cy + 116
+    pygame.draw.rect(screen, (24, 20, 13), (bx, by, bar_w, 9), border_radius=4)
+    pygame.draw.rect(screen, VIC_GOLD, (bx, by, max(4.0, bar_w * appear), 9), border_radius=4)
+    cap = fonts.tiny.render(f"1 из {total} выживших", True, (206, 216, 232))
+    cap.set_alpha(int(255 * appear))
+    screen.blit(cap, (cx - cap.get_width() / 2, by + 14))
 
 
 def draw_victory_banner(screen, fonts, game):
-    """Первые 10 секунд после победы: взрыв, «ПОБЕДА!» и место для статистики."""
+    """Первые 10 секунд после победы: салют, пьедестал, «ПОБЕДА!» и счёт до статистики.
+
+    Всё считается от game.result_t, поэтому кадр детерминирован: одинаково в игре,
+    тестах и на скриншотах. Длинные фазы:
+      0.0–1.0  — вспышка и ударные кольца;
+      0.1–8.0  — заголовок, пьедестал, салют, конфетти;
+      2.0–10.0 — строки результата и таймер до итогов.
+    """
     age = _victory_progress(game)
-    # тёплое затемнение
-    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((6, 10, 18, 96))
-    for i in range(24):
-        a = int(120 * (i / 24) ** 1.5)
-        pygame.draw.rect(overlay, (6, 10, 18, a), (0, i * HEIGHT // 24, WIDTH, HEIGHT // 24 + 2))
-    screen.blit(overlay, (0, 0))
+    cx, cy = WIDTH / 2, HEIGHT * 0.44
+    deepen = clamp(age / 0.9, 0, 1)
 
-    cx, cy = WIDTH / 2, HEIGHT * 0.42
-    _explosion(screen, cx, cy, age)
+    # ---------------------------------------------------------------- фон
+    shade = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    shade.fill((5, 8, 15, int(120 + 100 * deepen)))
+    screen.blit(shade, (0, 0))
+    # мягкое тёплое свечение за пьедесталом — с плавным краем
+    _flare(screen, cx, 352, 460, (255, 168, 90), 0.55 * clamp(age / 1.6, 0, 1), sharpness=2.0)
+    _flare(screen, cx, 352, 190, (255, 226, 170), 0.5 * clamp(age / 1.2, 0, 1), sharpness=3.0)
 
-    # «ПОБЕДА!» вылетает из взрыва с пружиной
-    pop = 0.0 if age < 0.12 else clamp((age - 0.12) / 0.5, 0, 1)
-    ease = 1 - (1 - pop) ** 3
-    scale = 0.45 + 0.55 * ease + 0.06 * math.sin(pop * math.pi)
-    title = fonts.big.render("ПОБЕДА!", True, (255, 240, 205))
-    shadow = fonts.big.render("ПОБЕДА!", True, (255, 170, 60))
-    tw = int(title.get_width() * scale)
-    th = int(title.get_height() * scale)
-    title = pygame.transform.smoothscale(title, (max(1, tw), max(1, th)))
-    shadow = pygame.transform.smoothscale(shadow, (max(1, tw), max(1, th)))
-    # ореол
-    glow = pygame.Surface((tw + 160, th + 120), pygame.SRCALPHA)
+    # ---------------------------------------------------------------- взрыв
+    if age < 1.1:
+        k = min(1.0, age / 1.1)
+        _flare(screen, cx, 352, 90 + 460 * k, (255, 238, 198), (1 - k) ** 2 * 0.75, sharpness=0.7)
+    for delay, width, col, mult in ((0.00, 18, VIC_WHITE, 1.0), (0.10, 14, VIC_GOLD, 0.9),
+                                    (0.24, 10, VIC_ORANGE, 0.8), (0.42, 7, VIC_ROSE, 0.7)):
+        k = (age - delay) / 1.7
+        if 0 <= k <= 1:
+            _ring(screen, cx, 352, 52 + 420 * (k ** 0.55), width * (1 - k) + 1,
+                  col, int(170 * (1 - k) ** 1.5 * mult))
+    if age < 1.2:
+        k = age / 1.2
+        strength = 0.5 * (1 - k) ** 1.2
+        rays = pygame.Surface((WIDTH, HEIGHT))
+        rays.fill((0, 0, 0))
+        n = 24
+        for i in range(n):
+            a = i / n * math.tau + random.Random(101 + i).uniform(-0.06, 0.06)
+            inner = 40 + 40 * k
+            length = 150 + 480 * (((i * 5) % 9) / 8) * (0.5 + k)
+            w = max(1, int(9 * (1 - k) + 1))
+            col = (int(190 * strength), int(150 * strength), int(86 * strength))
+            pygame.draw.line(rays, col, (cx + math.cos(a) * inner, 352 + math.sin(a) * inner),
+                             (cx + math.cos(a) * (inner + length),
+                              352 + math.sin(a) * (inner + length)), w)
+        screen.blit(rays, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+    _sparks(screen, cx, 352, age, 11, VIC_WHITE, count=44, speed=(240, 820), life=2.2)
+
+    # ---------------------------------------------------------------- салют
     for i in range(10):
-        a = int(26 * (1 - i / 10) * ease)
-        pygame.draw.ellipse(glow, (255, 190, 90, a), glow.get_rect().inflate(-i * 10, -i * 8))
-    screen.blit(glow, (cx - glow.get_width() / 2, cy - glow.get_height() / 2))
-    screen.blit(shadow, (cx - tw / 2 + 4, cy - th / 2 + 4))
-    screen.blit(title, (cx - tw / 2, cy - th / 2))
+        rnd = random.Random(700 + i)
+        burst_t = 0.6 + i * 0.66
+        local = age - burst_t
+        if local < 0 or local > 1.8:
+            continue
+        bx = rnd.uniform(WIDTH * 0.08, WIDTH * 0.92)
+        by = rnd.uniform(HEIGHT * 0.08, HEIGHT * 0.50)
+        col = (VIC_GOLD, VIC_ORANGE, VIC_ROSE, VIC_VIOLET, VIC_WHITE)[i % 5]
+        _flare(screen, bx, by, 26 + 54 * min(1, local / 0.3), col,
+               (1 - local / 1.8) ** 2 * 0.42, sharpness=2.4)
+        _sparks(screen, bx, by, local, 300 + i, col, count=18, speed=(90, 250),
+                life=1.4, gravity=110.0)
+    _confetti(screen, age)
 
-    # подпись
-    if age > 0.7:
-        k = clamp((age - 0.7) / 0.6, 0, 1)
-        place, kills, secs = game.result or (1, 0, 0)
-        lines = [
-            (f"Ты последний выживший · {kills} убийств", fonts.mid, (235, 240, 250)),
-            (f"место 1 из {len(game.players)} · {int(secs // 60)}:{int(secs % 60):02d} в матче",
-             fonts.small, (170, 186, 206)),
-        ]
-        for i, (text, font, col) in enumerate(lines):
-            sur = font.render(text, True, col)
-            sur.set_alpha(int(255 * k))
-            screen.blit(sur, (WIDTH / 2 - sur.get_width() / 2, cy + 92 + i * 34))
+    # ---------------------------------------------------------------- заголовок
+    title_y = 54
+    pop = clamp((age - 0.10) / 0.62, 0, 1)
+    if pop > 0:
+        ease = 1 - (1 - pop) ** 3
+        scale = 0.34 + 0.66 * ease + 0.07 * math.sin(pop * math.pi)
+        title = fonts.big.render("ПОБЕДА!", True, VIC_WHITE)
+        warm = fonts.big.render("ПОБЕДА!", True, VIC_ORANGE)
+        tw = max(1, int(title.get_width() * scale))
+        th = max(1, int(title.get_height() * scale))
+        title = pygame.transform.smoothscale(title, (tw, th))
+        warm = pygame.transform.smoothscale(warm, (tw, th))
+        # ореол по контуру букв
+        halo = pygame.Surface((tw + 6, th + 6), pygame.SRCALPHA)
+        halo.blit(warm, (3, 3))
+        for _ in range(3):
+            halo = pygame.transform.smoothscale(
+                halo, (int(halo.get_width() * 1.07), int(halo.get_height() * 1.07)))
+        halo.set_alpha(int(60 * ease))
+        screen.blit(halo, (cx - halo.get_width() / 2, title_y + th / 2 - halo.get_height() / 2))
+        screen.blit(warm, (cx - tw / 2 + 3, title_y + 4))
+        screen.blit(title, (cx - tw / 2, title_y))
 
-    # таймер до статистики
+    # ---------------------------------------------------------------- пьедестал
+    _victory_podium(screen, fonts, game, clamp((age - 0.5) / 0.7, 0, 1))
+
+    # ---------------------------------------------------------------- строки результата
+    place, kills, secs = game.result or (1, 0, 0)
+    if age > 1.7:
+        k = clamp((age - 1.7) / 0.6, 0, 1)
+        line = f"{kills} убийств  ·  {int(secs // 60)}:{int(secs % 60):02d}  ·  1 из {len(game.players)}"
+        sur = fonts.mid.render(line, True, (238, 244, 252))
+        pad = 22
+        pill = pygame.Surface((sur.get_width() + pad * 2, 44), pygame.SRCALPHA)
+        pygame.draw.rect(pill, (10, 13, 22, int(190 * k)), (0, 0, pill.get_width(), 44),
+                         border_radius=22)
+        pygame.draw.rect(pill, (*VIC_GOLD, int(90 * k)), (0, 0, pill.get_width(), 44), 1,
+                         border_radius=22)
+        px_ = cx - pill.get_width() / 2
+        py_ = 500 + int((1 - k) * 12)
+        screen.blit(pill, (px_, py_))
+        sur.set_alpha(int(255 * k))
+        screen.blit(sur, (cx - sur.get_width() / 2, py_ + 10))
+
+    # ---------------------------------------------------------------- таймер до статистики
     if age < VICTORY_BOOM_T:
         left = max(0.0, VICTORY_BOOM_T - age)
-        label = fonts.small.render("СТАТИСТИКА ЧЕРЕЗ", True, (150, 166, 186))
-        screen.blit(label, (WIDTH / 2 - label.get_width() / 2, HEIGHT - 120))
-        num = fonts.title.render(f"{left:0.1f} c", True, GOLD)
-        screen.blit(num, (WIDTH / 2 - num.get_width() / 2, HEIGHT - 96))
-        bar = pygame.Rect(WIDTH / 2 - 140, HEIGHT - 48, 280, 8)
-        pygame.draw.rect(screen, (26, 34, 48), bar, border_radius=4)
-        done = bar.width * (1 - left / VICTORY_BOOM_T)
-        pygame.draw.rect(screen, GOLD, (bar.x, bar.y, done, bar.height), border_radius=4)
-        hint = fonts.tiny.render("Enter — статистика сразу · Esc — в меню", True, MUTED)
-        screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 32))
-    else:
-        hint = fonts.tiny.render("считаем статистику…", True, MUTED)
-        screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 40))
+        k = clamp((age - 1.5) / 0.7, 0, 1)
+        if k > 0:
+            pw, ph = 420, 96
+            panel = pygame.Surface((pw, ph), pygame.SRCALPHA)
+            pygame.draw.rect(panel, (10, 13, 22, 210), (0, 0, pw, ph), border_radius=18)
+            pygame.draw.rect(panel, (*VIC_GOLD, 90), (0, 0, pw, ph), 1, border_radius=18)
+            label = fonts.tiny.render("СТАТИСТИКА ЧЕРЕЗ", True, (172, 184, 202))
+            panel.blit(label, (pw / 2 - label.get_width() / 2, 12))
+            num = fonts.title.render(f"{left:0.1f} c", True, VIC_WHITE)
+            panel.blit(num, (pw / 2 - num.get_width() / 2, 28))
+            bar = pygame.Rect(24, ph - 26, pw - 48, 7)
+            pygame.draw.rect(panel, (26, 32, 44), bar, border_radius=4)
+            done = bar.width * (1 - left / VICTORY_BOOM_T)
+            pygame.draw.rect(panel, VIC_GOLD, (bar.x, bar.y, done, bar.height), border_radius=4)
+            panel.set_alpha(int(255 * k))
+            screen.blit(panel, (cx - pw / 2, HEIGHT - 156))
+            hint = fonts.tiny.render("Enter — статистика сразу  ·  Esc — в меню", True, MUTED)
+            hint.set_alpha(int(255 * k))
+            screen.blit(hint, (cx - hint.get_width() / 2, HEIGHT - 46))
 
 
 def draw_result(screen, fonts, game):
