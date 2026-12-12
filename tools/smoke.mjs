@@ -1,4 +1,14 @@
 // Headless smoke test: stubs the DOM bits the game touches, then simulates a match.
+// Детерминированный ПСЧ: smoke должен падать на настоящей регрессии, а не на
+// случайной карте. Один и тот же seed — один и тот же прогон.
+let __seed = 1337;
+Math.random = () => {
+  __seed = (__seed + 0x6d2b79f5) >>> 0;
+  let t = __seed;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
 globalThis.performance = globalThis.performance || { now: () => Date.now() };
 
 // --- minimal canvas 2D stub -------------------------------------------------
@@ -170,35 +180,67 @@ console.log('режимы и сложности — в порядке');
 }
 
 // ------------------------------------------------- боты не застревают у стены
-// Игрок за стеной дома, бот снаружи: раньше он тыкался в кирпич и стоял.
+// Раньше бот тыкался в кирпич и стоял: проверяем, что он проходит в проём дома
+// и обходит стену снаружи. Оба сценария — с детерминированным ПСЧ, иначе тест
+// «плавает» от запуска к запуску.
 {
   const wall = game.buildingWalls[0];
-  if (wall) {
+  const house = wall?.building;
+  if (wall && house) {
     const bot = game.players.find((p) => p.isBot);
-    bot.x = wall.x + wall.w / 2;
-    bot.y = wall.y - 120;                   // снаружи, над стеной
-    bot.ai.mode = 'roam';
-    bot.ai.enemy = null;
-    bot.ai.target = null;
-    const start = { x: bot.x, y: bot.y };
-    // цель — по другую сторону стены
-    const goal = { x: wall.x + wall.w / 2, y: wall.y + wall.h + 90 };
-    let stuckFrames = 0;
-    let lastPos = { x: bot.x, y: bot.y };
-    for (let i = 0; i < 60 * 12; i++) {
-      bot.ai.target = goal;
-      game._botAct(bot, STEP);
-      game.update(STEP);
-      if (i % 30 === 29) {
-        if (Math.hypot(bot.x - lastPos.x, bot.y - lastPos.y) < 8) stuckFrames++;
-        lastPos = { x: bot.x, y: bot.y };
+    const step = (goal, frames) => {
+      const start = { x: bot.x, y: bot.y };
+      let stuck = 0;
+      let last = { x: bot.x, y: bot.y };
+      for (let i = 0; i < frames; i++) {
+        // изолируем навигацию: без полного game.update(), иначе бот успевает
+        // передумать (лут, шторм, соседи) и проверка становится случайной
+        game.time += STEP;
+        game.builds.now = game.time;
+        bot.ai.mode = 'roam';
+        bot.ai.enemy = null;
+        bot.ai.target = goal;
+        // иначе бот уходит за лутом и наша цель игнорируется
+        bot.ai.lootTarget = null;
+        bot.ai.retreatTo = null;
+        bot.ai.healTarget = null;
+        game._botAct(bot, STEP);
+        if (i % 30 === 29) {
+          if (Math.hypot(bot.x - last.x, bot.y - last.y) < 8) stuck++;
+          last = { x: bot.x, y: bot.y };
+        }
       }
+      return { stuck, travelled: Math.hypot(bot.x - start.x, bot.y - start.y) };
+    };
+
+    // 1) проём: бот снаружи дома, цель — внутри, напротив двери
+    const door = house.doors.find((d) => d.side === 'top') || house.doors[0];
+    const doorX = door.side === 'top' ? house.x + house.w * door.pos : house.x + house.w / 2;
+    bot.x = doorX;
+    bot.y = house.y - 70;
+    bot.vx = bot.vy = 0;
+    const inside = step({ x: doorX, y: house.y + 55 }, 60 * 6);
+    const entered = bot.y > house.y + 20;
+    console.log(`проём: вошёл ${entered ? 'да' : 'нет'}, сместился на ${inside.travelled.toFixed(0)} px,`
+      + ` «стоял» ${inside.stuck} проверок`);
+    if (!entered) { console.error('FAIL: бот не прошёл в проём дома'); process.exit(1); }
+
+    // 2) обход: бот у стены снаружи, цель — за домом
+    const side = wall.w >= wall.h ? 'left' : 'top';
+    bot.x = side === 'left' ? wall.x + wall.w / 2 : house.x + house.w / 2;
+    bot.y = house.y - 70;
+    bot.vx = bot.vy = 0;
+    const goal = { x: house.x + house.w / 2, y: house.y + house.h + 90 };
+    const before = Math.hypot(bot.x - goal.x, bot.y - goal.y);
+    const around = step(goal, 60 * 12);
+    const after = Math.hypot(bot.x - goal.x, bot.y - goal.y);
+    console.log(`обход стены: сместился на ${around.travelled.toFixed(0)} px,`
+      + ` к цели ближе на ${(before - after).toFixed(0)} px, «стоял» ${around.stuck} проверок`);
+    // бот идёт перебежками, поэтому смотрим на пройденный путь и приближение
+    // к цели, а не на «плавность» каждого полусекундного среза
+    if (around.travelled < 120 || before - after < 100) {
+      console.error('FAIL: бот застрял у стены'); process.exit(1);
     }
-    const reached = bot.y > wall.y + wall.h - 10;
-    const travelled = Math.hypot(bot.x - start.x, bot.y - start.y);
-    console.log(`обход стены: сместился на ${travelled.toFixed(0)} px, за стеной ${reached ? 'да' : 'нет'},`
-      + ` «стоял» ${stuckFrames} проверок`);
-    if (travelled < 60 && stuckFrames > 6) { console.error('FAIL: бот застрял у стены'); process.exit(1); }
   }
 }
 console.log('карты и навигация ботов — в порядке');
