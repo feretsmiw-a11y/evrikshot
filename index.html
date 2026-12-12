@@ -17,21 +17,25 @@
   <canvas id="game"></canvas>
   <div id="safe-probe" aria-hidden="true"></div>
 
-  <!-- ======================= ИНТРО-ЗАСТАВКА (2.3.0) =======================
-       Камера наезжает на «EVRIK COMPANY», вспышка — и заставка растворяется
-       в меню. Живёт на отдельном оверлее, игру и её камеру не трогает. -->
+  <!-- ======================= ВХОД В ПРИЛОЖЕНИЕ (2.4.0) =====================
+       Камера плавно наезжает на «EVRIK COMPANY», затем влетает внутрь букв —
+       и через вспышку заставка растворяется в уже собранном меню. Живёт на
+       отдельном оверлее: игру и её камеру не трогает. -->
   <div id="intro" class="intro">
     <div class="intro-sky"></div>
     <div class="intro-grid"></div>
+    <div class="intro-beam"></div>
     <div class="intro-vanish">
       <div class="intro-stage">
         <div class="intro-mark" aria-hidden="true">
           <svg viewBox="0 0 64 64"><path d="M32 4 58 17v30L32 60 6 47V17Z" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M32 16 48 24v16l-16 8-16-8V24Z" fill="currentColor" opacity=".16"/><path d="M24 24h16M24 32h12M24 40h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
         </div>
-        <h1 class="intro-title"><span>EVRIK</span> COMPANY</h1>
+        <h1 class="intro-title"><span>EVRIK</span> <b>COMPANY</b></h1>
+        <div class="intro-rule" aria-hidden="true"></div>
         <p class="intro-sub">представляет</p>
       </div>
     </div>
+    <div class="intro-grain" aria-hidden="true"></div>
     <div class="intro-flash"></div>
     <button id="intro-skip" class="intro-skip" type="button">Пропустить</button>
   </div>

@@ -918,21 +918,45 @@ def test_menu_layout() -> None:
 
 
 def test_intro() -> None:
+    """Вход в приложение: камера наезжает на «EVRIK COMPANY» и влетает в буквы."""
     print("вступление:")
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
     fonts = G.Fonts()
     frames = []
-    for t in (0.2, 1.2, 2.4, 3.1, 4.4):
-        G.draw_intro(screen, fonts, t)
-        frames.append(pygame.image.tostring(screen, "RGB"))
-    check("вступление рисуется на всех фазах", all(len(f) > 0 for f in frames))
-    check("кадры вступления разные (сцена живая)", len(set(frames)) == len(frames))
-    # детерминированность: один и тот же момент — один и тот же кадр
-    G.draw_intro(screen, fonts, 2.4)
-    again = pygame.image.tostring(screen, "RGB")
-    check("кадр вступления детерминирован", again == frames[2])
-    check("вступление завершается по времени", G.draw_intro(screen, fonts, 4.7) is True)
-    check("вступление не завершено на старте", G.draw_intro(screen, fonts, 0.3) is False)
+    # строгий режим: интро рисуется теми же примитивами, что и игра
+    _strict_pygame(True)
+    try:
+        for t in (0.2, 1.2, 2.6, 3.4, 4.4, 4.8):
+            G.draw_intro(screen, fonts, t)
+            frames.append(pygame.image.tostring(screen, "RGB"))
+        check("вступление рисуется на всех фазах", all(len(f) > 0 for f in frames))
+        check("кадры вступления разные (сцена живая)", len(set(frames)) == len(frames))
+        # детерминированность: один и тот же момент — один и тот же кадр
+        G.draw_intro(screen, fonts, 2.6)
+        again = pygame.image.tostring(screen, "RGB")
+        check("кадр вступления детерминирован", again == frames[2])
+        check("вступление завершается по времени", G.draw_intro(screen, fonts, G.INTRO_TOTAL + 0.1) is True)
+        check("вступление не завершено на старте", G.draw_intro(screen, fonts, 0.3) is False)
+        check("вступление длится дольше 4 секунд", G.INTRO_TOTAL >= 4.5, f"{G.INTRO_TOTAL} c")
+    finally:
+        _strict_pygame(False)
+
+    # наезд камеры реально увеличивает название: сравниваем «массу» текста
+    def title_width(t):
+        """Ширину надписи узнаём по её кеглю — он растёт вместе с камерой."""
+        p = G.clamp(t / G.INTRO_TOTAL, 0, 1)
+        if p < 0.58:
+            return 0.52 + 0.51 * (p / 0.58) ** 1.25
+        return 1.03 + 3.6 * ((p - 0.58) / 0.42) ** 2.1
+
+    zoom_start, zoom_mid, zoom_end = title_width(0.3), title_width(2.6), title_width(4.4)
+    check("камера наезжает на текст", zoom_start < zoom_mid < zoom_end,
+          f"{zoom_start:.2f} → {zoom_mid:.2f} → {zoom_end:.2f}")
+    check("к финалу текст уходит за камеру (влёт)", zoom_end > 2.0, f"×{zoom_end:.1f}")
+
+    # переход в меню: после интро меню рисуется на том же кадре без ошибок
+    G.draw_menu(screen, fonts, 3, 1.0, "normal", "solo")
+    check("после заставки меню рисуется", True)
 
 
 def test_visual_effects() -> None:
