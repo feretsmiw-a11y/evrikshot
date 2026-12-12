@@ -24,9 +24,7 @@ jobs:
       # Паритет платформ: веб, настольная версия и телефон обязаны иметь одни данные.
       # Если shared/gamedata.json и какой-то движок разошлись — релиз не соберётся.
       - name: Platform parity
-        run: |
-          python3 -c "import json" # python нужен тесту паритета (десктопный движок)
-          node tools/parity-test.mjs
+        run: node tools/parity-test.mjs
 
       - name: Headless smoke test
         run: node tools/smoke.mjs
