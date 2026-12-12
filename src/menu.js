@@ -45,6 +45,9 @@ export class MenuUI {
     this.buildMapCards();
     this.buildQualityOptions();
     this.buildFpsOptions();
+    this.applyFpsLabels();
+    // поворот телефона меняет ширину кнопок — подпись пересчитываем
+    window.addEventListener('resize', () => this.applyFpsLabels());
     this.buildBindings();
     this.refresh();
     settings.on(() => this.refresh());
@@ -131,8 +134,28 @@ export class MenuUI {
       const b = el('button', 'seg', f.label);
       b.type = 'button';
       b.dataset.fps = f.id;
+      // на узком экране подпись короткая (∞), но с тем же смыслом
+      if (f.short) {
+        b.dataset.short = f.short;
+        b.dataset.full = f.label;
+        b.title = f.label;
+        b.setAttribute('aria-label', f.label);
+      }
       b.addEventListener('click', () => this.pick('fpsLimit', f.id));
       host.appendChild(b);
+    }
+  }
+
+  /**
+   * «Без лимита» длиннее цифр: на очень узком телефоне (≤359 px) слово не
+   * влезает в кнопку даже мелким кеглем. Там показываем «∞», смысл сохраняем
+   * в title/aria-label. Пересчитывается при повороте экрана.
+   */
+  applyFpsLabels() {
+    const narrow = window.innerWidth < 360;
+    for (const b of document.querySelectorAll('#fps-list .seg[data-short]')) {
+      const target = narrow ? b.dataset.short : b.dataset.full;
+      if (b.textContent !== target) b.textContent = target;
     }
   }
 

@@ -191,6 +191,10 @@ export class UI {
 
   announce(ev) {
     const el = this.els.announce;
+    // Объявление держим ПОД карточкой шторма: на телефоне оно ложилось
+    // на цифры и полосы HUD. Позицию считает рендерер (_hudTop).
+    const top = this.renderer?.hudAnnounceTop?.();
+    if (top) el.style.top = `${Math.round(top)}px`;
     el.innerHTML = `<div class="announce-title" style="color:${ev.color}">${ev.text}</div>${ev.sub ? `<div class="announce-sub">${ev.sub}</div>` : ''}`;
     el.classList.remove('show');
     // reflow for restart animation
