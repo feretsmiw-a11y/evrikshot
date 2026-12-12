@@ -24,6 +24,13 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
+# Боты и генерация карт используют глобальный random. Фиксируем его, чтобы
+# прогон был воспроизводимым: падение должно означать регрессию, а не удачный
+# бросок кубика (в CI «Full self-test» падал примерно раз в десять запусков).
+import random as _random  # noqa: E402
+
+_random.seed(20231207)
+
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -591,7 +598,8 @@ def test_victory_in_real_loop() -> None:
     """
     print("победа в реальном цикле:")
     script = r"""
-import importlib.util, sys, os
+import importlib.util, random, sys, os
+random.seed(20231207)          # воспроизводимость, как в основном процессе
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
 spec = importlib.util.spec_from_file_location("game", sys.argv[1])
@@ -615,7 +623,9 @@ def sr(screen, fonts, game):
     seen["result"] += 1
     return pr(screen, fonts, game)
 g.draw_victory_banner, g.draw_result = sb, sr
-game = g.run(max_frames=780, deterministic_mouse=(760, 330), demo=True)
+# 1020 кадров = 17 c симуляции: победа форсируется на 2-й секунде, значит
+# result_t успевает пройти порог 10 c с запасом и проверка не «плавает»
+game = g.run(max_frames=1020, deterministic_mouse=(760, 330), demo=True)
 print("RESULT", game.state, round(game.result_t or 0, 2), seen["banner"], seen["result"])
 """
     root = os.path.dirname(os.path.abspath(__file__))
