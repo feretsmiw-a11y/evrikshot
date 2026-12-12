@@ -98,6 +98,8 @@ export class TouchControls {
       { id: 'reload', ...BTN.reload, x: colA, y: row2, r: r * 0.85 },
       { id: 'gun', ...BTN.gun, x: colB, y: row0, r: r * 0.85 },
       { id: 'pick', ...BTN.pick, x: colB, y: row1, r: r * 0.85 },
+      // рывок — та же механика, что пробел на компьютере
+      { id: 'dash', label: 'РЫВОК', x: colB, y: row2, r: r * 0.85 },
     ];
     // In build mode these replace the weapon buttons.
     this.subButtons = [
@@ -208,6 +210,9 @@ export class TouchControls {
         break;
       case 'pickup':
         input.pressOnce('KeyF');
+        break;
+      case 'dash':
+        input.pressOnce('Space');
         break;
       case 'wall': input.pressOnce('KeyQ'); break;
       case 'floor': input.pressOnce('KeyE'); break;

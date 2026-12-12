@@ -260,6 +260,7 @@ export class Renderer {
       this._drawStormBar(ctx, game);
       this._drawMinimap(ctx, game);
       this._drawTopBar(ctx, game);
+      this._drawLevelDash(ctx, game);
       this._drawHotbar(ctx, game);
       this._drawFeed(ctx, game);
       this._drawCrosshair(ctx, game);
@@ -1098,6 +1099,75 @@ export class Renderer {
     ctx.restore();
   }
 
+  // -------------------------------------------------- уровень, рывок, цель (как на ПК)
+  _drawLevelDash(ctx, game) {
+    const p = game.player;
+    if (!p) return;
+    const cx = this.vw / 2;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // уровень и полоса опыта
+    const need = 120 * Math.max(1, p.level || 1);
+    const xp = p.xp || 0;
+    const bw = 208, bx = cx - bw / 2, by = 104;
+    this._pill(bx - 9, by, bw + 18, 24, 'rgba(10,14,24,0.62)');
+    ctx.fillStyle = 'rgba(26,34,48,1)';
+    roundRect(ctx, bx, by + 15, bw, 6, 3);
+    ctx.fill();
+    ctx.fillStyle = '#ffd166';
+    roundRect(ctx, bx, by + 15, bw * clamp(xp / need, 0, 1), 6, 3);
+    ctx.fill();
+    ctx.fillStyle = '#ffd166';
+    ctx.font = '900 10px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`УР ${p.level || 1}`, bx, by + 9);
+    ctx.fillStyle = 'rgba(150,168,190,1)';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${Math.round(xp)} / ${Math.round(need)}`, bx + bw, by + 9);
+
+    // рывок
+    const dashW = 74, dx = cx - dashW / 2, dy = 136;
+    this._pill(dx - 26, dy - 4, dashW + 52, 26, 'rgba(10,14,24,0.58)');
+    const cd = p.dashCd || 0;
+    const ready = 1 - clamp(cd / 1.6, 0, 1);
+    ctx.fillStyle = 'rgba(26,34,48,1)';
+    roundRect(ctx, dx + 2, dy + 2, dashW - 4, 4, 2);
+    ctx.fill();
+    ctx.fillStyle = ready >= 1 ? '#78d2ff' : '#5a82aa';
+    roundRect(ctx, dx + 2, dy + 2, (dashW - 4) * ready, 4, 2);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.font = '800 9px system-ui, sans-serif';
+    ctx.fillStyle = ready >= 1 ? '#96dcff' : '#96a6b6';
+    ctx.fillText(ready >= 1 ? 'РЫВОК ГОТОВ' : `РЫВОК ${cd.toFixed(1)}`,
+                 cx, dy + 12);
+
+    // подсказка-цель, та же логика, что в настольной версии
+    const st = game.stats || {};
+    let goal = null;
+    if (!p.buildMode && p.mats >= 10 && (st.built || 0) === 0 && game.time > 12) {
+      goal = 'B — режим стройки, поставь укрытие';
+    } else if (p.ammo <= 10 && p.weapon && p.weapon.ammo <= 3) {
+      goal = 'патроны на нуле — ищи жёлтые ящики или сундуки';
+    } else if (p.hp < 45 && !p.inStorm) {
+      goal = 'мало здоровья: F у аптечки или сундука';
+    } else if (p.inStorm && game.storm.state === 'shrink') {
+      goal = 'ты в шторме — беги к центру';
+    }
+    if (goal) {
+      ctx.font = '800 11px system-ui, sans-serif';
+      const w = ctx.measureText(goal).width + 26;
+      this._pill(cx - w / 2, 166, w, 24, 'rgba(12,16,26,0.66)');
+      ctx.fillStyle = '#ffd98a';
+      ctx.fillText(goal, cx, 178);
+    }
+
+    // материал и аптечки у тача — в нижней полосе, для мыши — в хотбаре
+    ctx.restore();
+  }
+
   _drawStormBar(ctx, game) {
     const s = game.storm;
     const w = 260, h = 6;
@@ -1228,23 +1298,26 @@ export class Renderer {
     if (game.touchMode) return this._drawTouchBar(ctx, game, p);
     const slot = 64;
     const gap = 10;
-    const total = 3 * slot + 2 * gap;
+    const total = 4 * slot + 3 * gap;
     const x0 = this.vw / 2 - total / 2;
-    const y0 = this.vh - slot - 22;
+    const y0 = this.vh - slot - 22 - 40;
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
     const slots = [
       { key: '1', type: 'pickaxe' },
-      { key: '2', type: 'weapon', weapon: p.weapon },
+      { key: '2', type: 'weapon', weapon: p.weapons?.[0] ?? (p.slot === 0 ? p.weapon : null), idx: 0 },
+      { key: '3', type: 'weapon', weapon: p.weapons?.[1] ?? (p.slot === 1 ? p.weapon : null), idx: 1 },
       { key: 'B', type: 'build' },
     ];
 
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < slots.length; i++) {
       const s = slots[i];
       const x = x0 + i * (slot + gap);
-      const active = s.type === 'build' ? p.buildMode : (!p.buildMode && p.picking === s.type);
+      const active = s.type === 'build' ? p.buildMode
+        : (s.type === 'weapon' ? (!p.buildMode && p.picking === 'weapon' && (p.slot ?? 0) === s.idx)
+          : (!p.buildMode && p.picking === s.type));
       ctx.fillStyle = active ? 'rgba(255,210,120,0.28)' : 'rgba(12,18,28,0.62)';
       roundRect(ctx, x, y0, slot, slot, 12);
       ctx.fill();
@@ -1333,40 +1406,57 @@ export class Renderer {
       ctx.fillText(s.key, x + slot - 12, y0 + 12);
     }
 
-    // materials counter
-    const mx = x0 - 118;
-    const my = y0 + 20;
+    // полоса материалов под слотами — как в настольной версии:
+    // одна подложка на весь ряд, три равных сегмента
+    const barH = 34;
+    const barY = y0 + slot + 6;
     ctx.fillStyle = 'rgba(12,18,28,0.62)';
-    roundRect(ctx, mx, my, 100, 46, 10);
+    roundRect(ctx, x0, barY, total, barH, 10);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,209,102,0.4)';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.fillStyle = '#ffd166';
-    ctx.font = '900 18px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText(`▤ ${p.mats}`, mx + 12, my + 20);
-    ctx.fillStyle = 'rgba(255,255,255,0.6)';
-    ctx.font = '800 9px system-ui, sans-serif';
-    ctx.fillText('МАТЕРИАЛЫ', mx + 12, my + 36);
+    const segW = total / 3;
+    ctx.textAlign = 'center';
+    const pills = [
+      [p.mats, 'МАТЕРИАЛЫ', '#ffd166'],
+      [p.items ? (p.items.medkit || 0) : 0, 'АПТЕЧКИ', '#7ef0a4'],
+      [p.items ? (p.items.shield || 0) : 0, 'ЩИТЫ', '#8ec6ff'],
+    ];
+    for (let i = 0; i < 3; i++) {
+      const sx = x0 + segW * i + segW / 2;
+      if (i > 0) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+        ctx.beginPath();
+        ctx.moveTo(x0 + segW * i, barY + 6);
+        ctx.lineTo(x0 + segW * i, barY + barH - 6);
+        ctx.stroke();
+      }
+      ctx.fillStyle = pills[i][2];
+      ctx.font = '900 15px system-ui, sans-serif';
+      ctx.fillText(String(pills[i][0]), sx, barY + 13);
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.font = '800 8px system-ui, sans-serif';
+      ctx.fillText(pills[i][1], sx, barY + 26);
+    }
 
     // weapon name under hotbar
     ctx.textAlign = 'center';
     if (p.weapon && !p.buildMode && p.picking === 'weapon') {
       ctx.fillStyle = p.weapon.color;
       ctx.font = '800 12px system-ui, sans-serif';
-      ctx.fillText(`${p.weapon.name} · ${p.weapon.rarityLabel}`, this.vw / 2, y0 + slot + 8);
+      ctx.fillText(`${p.weapon.name} · ${p.weapon.rarityLabel}`, this.vw / 2, y0 - 12);
     }
     if (p.reloading) {
       ctx.fillStyle = 'rgba(255,255,255,0.85)';
       ctx.font = '800 11px system-ui, sans-serif';
       const k = 1 - p.reloadT / Math.max(0.001, p.weapon.reloadTime);
-      ctx.fillText('ПЕРЕЗАРЯДКА', this.vw / 2, y0 - 10);
+      ctx.fillText('ПЕРЕЗАРЯДКА', this.vw / 2, y0 - 34);
       ctx.fillStyle = 'rgba(255,255,255,0.2)';
-      roundRect(ctx, this.vw / 2 - 60, y0 - 2, 120, 4, 2);
+      roundRect(ctx, this.vw / 2 - 60, y0 - 26, 120, 4, 2);
       ctx.fill();
       ctx.fillStyle = '#9ad0ff';
-      roundRect(ctx, this.vw / 2 - 60, y0 - 2, 120 * clamp(k, 0, 1), 4, 2);
+      roundRect(ctx, this.vw / 2 - 60, y0 - 26, 120 * clamp(k, 0, 1), 4, 2);
       ctx.fill();
     }
     ctx.restore();
@@ -1500,6 +1590,9 @@ export class Renderer {
       }
     }
     if (!hint) return;
+    // На телефоне действие делает кнопка «ЛУТ» — текстовую подсказку с «F» не дублируем,
+    // иначе она наезжает на верхнюю плашку и полосу шторма.
+    if (game.touchMode) return;
     ctx.save();
     ctx.textAlign = 'center';
     ctx.font = '800 13px system-ui, sans-serif';

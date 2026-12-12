@@ -46,7 +46,13 @@ console.log('build pressed', okBuild);
 if (!okBuild) { console.error('FAIL: кнопка стройки не сработала'); process.exit(1); }
 if (Math.abs(movePeak) < 0.9) { console.error('FAIL: левый стик не двигает'); process.exit(1); }
 if (!pressed.includes('KeyD')) { console.error('FAIL: нет виртуальных клавиш движения'); process.exit(1); }
-console.log('тач-управление в порядке');
+// Кнопка рывка — та же механика, что пробел на компьютере.
+const dashBtn = t.buttons.find((x) => x.id === 'dash');
+if (!dashBtn) { console.error('FAIL: нет кнопки рывка на телефоне'); process.exit(1); }
+t.handleDown(4, dashBtn.x, dashBtn.y);
+if (!pressed.includes('once:Space')) { console.error('FAIL: кнопка рывка не нажимает Space'); process.exit(1); }
+t.handleUp(4);
+console.log('тач-управление в порядке (рывок на месте)');
 
 // ---- Раскладка на реальных телефонах: кнопки не наезжают на стики и в экран ----
 const sizes = [

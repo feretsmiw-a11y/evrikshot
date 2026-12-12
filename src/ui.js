@@ -25,6 +25,7 @@ export class UI {
       resultStats: $('result-stats'),
       resultBody: $('result-body'),
       resultCount: $('result-count'),
+      hpName: $('hp-name'),
       resultPanel: document.querySelector('#result .result-panel'),
       resultBtn: $('result-btn'),
       best: $('best-score'),
@@ -172,6 +173,9 @@ export class UI {
     this.els.shield.style.width = `${(sh / p.maxShield) * 100}%`;
     this.els.healthNum.textContent = hp;
     this.els.shieldNum.textContent = sh;
+    if (this.els.hpName && this.els.hpName.textContent !== (p.name || 'Ты')) {
+      this.els.hpName.textContent = p.name || 'Ты';
+    }
     this.els.hud.classList.toggle('low', hp < 30);
 
     // storm warning
