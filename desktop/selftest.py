@@ -460,49 +460,96 @@ def test_render() -> None:
     check("HUD с инвентарём и виджетами рисуется", True)
 
 
-def test_all_maps_render() -> None:
-    """Каждая карта рисуется целиком — на всех сидах.
+def _strict_pygame(active: bool):
+    """Включает/выключает строгие требования pygame и random.
 
-    Регресс 2.3.1: на зимних картах игра падала при входе в матч с
+    Python 3.12 (сборка для игроков) не прощает float там, где нужен int:
+    `Surface((155.6, 38))`, `randint(-lr // 3, lr // 3)`, толщина линии.
+    На 3.11 такие вызовы молча усекаются, поэтому CI оставался зелёным, а у
+    игрока игра падала на входе в матч. Здесь мы ведём себя как 3.12.
+    """
+    if not active:
+        if getattr(_strict_pygame, "_saved", None):
+            saved = _strict_pygame._saved
+            random.Random.randint = saved["randint"]
+            random.Random.randrange = saved["randrange"]
+            for name, fn in saved["draw"].items():
+                setattr(pygame.draw, name, fn)
+            pygame.Surface = saved["Surface"]
+            for name, fn in saved["transform"].items():
+                setattr(pygame.transform, name, fn)
+            _strict_pygame._saved = None
+        return
+
+    def no_float(values, where):
+        for value in values:
+            if isinstance(value, float):
+                raise TypeError(f"{where}: 'float' object cannot be interpreted as an integer")
+            if isinstance(value, (list, tuple)):
+                no_float(value, where)
+
+    saved = {"randint": random.Random.randint, "randrange": random.Random.randrange,
+             "draw": {}, "transform": {}, "Surface": pygame.Surface}
+
+    def strict_rand(fn, name):
+        def wrapper(*args):
+            no_float(args, f"rand.{name}")
+            return fn(*args)
+        return wrapper
+
+    random.Random.randint = strict_rand(saved["randint"], "randint")
+    random.Random.randrange = strict_rand(saved["randrange"], "randrange")
+
+    width_at = {"circle": 4, "ellipse": 3, "rect": 3, "polygon": 3, "line": 4, "lines": 4}
+    for name in ("circle", "line", "lines", "rect", "ellipse", "polygon"):
+        fn = getattr(pygame.draw, name)
+        saved["draw"][name] = fn
+
+        def wrapper(*args, _fn=fn, _name=name, **_kw):
+            idx = width_at[_name]
+            if len(args) > idx:
+                no_float([args[idx]], f"draw.{_name}")
+            if _name == "circle" and len(args) > 3:
+                no_float([args[3]], "draw.circle (радиус)")
+            if "width" in _kw:
+                no_float([_kw["width"]], f"draw.{_name}")
+            return _fn(*args, **_kw)
+
+        setattr(pygame.draw, name, wrapper)
+
+    real_surface = saved["Surface"]
+
+    def surface(size, *args, **kwargs):
+        no_float([size], "pygame.Surface")
+        return real_surface(size, *args, **kwargs)
+
+    pygame.Surface = surface
+    for name in ("scale", "smoothscale", "rotate", "rotozoom"):
+        fn = getattr(pygame.transform, name)
+        saved["transform"][name] = fn
+
+        def wrapper(*args, _fn=fn, _name=name, **_kw):
+            if len(args) > 1 and hasattr(args[1], "__len__"):
+                no_float([args[1]], f"transform.{_name}")
+            return _fn(*args, **_kw)
+
+        setattr(pygame.transform, name, wrapper)
+    _strict_pygame._saved = saved
+
+
+def test_all_maps_render() -> None:
+    """Каждая карта рисуется целиком — на нескольких сидах и в бою.
+
+    Регресс 2.3.1-2.3.2: на зимних картах игра падала при входе в матч с
     `TypeError: 'float' object cannot be interpreted as an integer`
-    (в `_render_ground` радиус озера — float, а `randint` требует int).
-    На Python 3.11 это прощалось, на 3.12 (сборка для игроков) — нет.
-    Поэтому проверку гоняем со «строгими» randint/randrange: они, как 3.12,
-    не принимают нецелые аргументы, и такое больше не проскочит.
+    (радиус озера — float, а randint/Surface требуют int). На Python 3.11
+    это прощалось, на 3.12 (сборка для игроков) — нет.
     """
     print("все карты рисуются:")
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
-    real_randint, real_randrange = random.Random.randint, random.Random.randrange
-
-    def strict(fn, name):
-        def wrapper(a, *rest):
-            for value in (a, *rest):
-                if isinstance(value, float):
-                    raise TypeError(f"rand.{name}: 'float' object cannot be interpreted as an integer")
-            return fn(a, *rest)
-        return wrapper
-
-    random.Random.randint = strict(real_randint, "randint")
-    random.Random.randrange = strict(real_randrange, "randrange")
-    # ширина обводки и радиус в pygame — целые: float падает на новых сборках
-    draw_mod = pygame.draw
-    names = ("circle", "line", "lines", "rect", "ellipse", "polygon")
-    real_draw = {n: getattr(draw_mod, n) for n in names}
-    width_at = {"line": 4, "lines": 4, "circle": 4, "rect": 3, "ellipse": 3, "polygon": 3}
-
-    def strict_draw(fn, name):
-        def wrapper(*args, **kwargs):
-            idx = width_at[name]
-            width = kwargs.get("width", args[idx] if len(args) > idx else 0)
-            if isinstance(width, float):
-                raise TypeError(f"draw.{name}: ширина/радиус должны быть int, получено {width!r}")
-            if name == "circle" and len(args) > 3 and isinstance(args[3], float):
-                raise TypeError(f"draw.circle: радиус должен быть int, получено {args[3]!r}")
-            return fn(*args, **kwargs)
-        return wrapper
-
-    for name, fn in real_draw.items():
-        setattr(draw_mod, name, strict_draw(fn, name))
+    inp = neutral_input()
+    inp.update(move=[0.4, 0.1], fire=True, pickup=True)
+    _strict_pygame(True)
     try:
         for map_id in G.MAP_SEASONS:
             failed = None
@@ -516,13 +563,19 @@ def test_all_maps_render() -> None:
                     cam = G.Camera()
                     cam.x, cam.y = g.player.x, g.player.y
                     view.draw(g, cam, (700, 300))
+                    # строгий режим нужен и в бою: частицы, кровь, гильзы, шторм
+                    for i in range(180):
+                        g.update(1 / 60, inp)
+                        cam.follow(g.player, 1 / 60, g.shake)
+                        if i % 6 == 0:
+                            view.draw(g, cam, (700, 300))
+                    view.draw_hud(g, (700, 300))
                 except Exception as exc:   # noqa: BLE001 — нужен текст причины
                     failed = f"{type(exc).__name__}: {exc}"
                     break
             check(f"карта «{map_id}» рисуется", failed is None, failed or "")
 
-        # тот же строгий режим для спрайтов: кэши строятся один раз и падают
-        # так же молча, если ширина обводки — float
+        # спрайты и HUD строятся один раз на кэш — падают так же молча
         sprites = None
         try:
             g = G.Game(seed=7)
@@ -536,22 +589,20 @@ def test_all_maps_render() -> None:
                     view.draw_tree(g, prop, 400, 300)
                 elif prop.kind == "rock":
                     view.draw_rock(prop, 400, 300)
-                elif prop.kind in ("bush", "crate"):
-                    (view.draw_bush if prop.kind == "bush" else view.draw_crate)(prop, 400, 300)
+                elif prop.kind == "bush":
+                    view.draw_bush(prop, 400, 300)
+                elif prop.kind == "crate":
+                    view.draw_crate(prop, 400, 300)
             for chest in g.world.chests[:4]:
                 view.draw_chest(chest, 400, 300)
-            for loot in g.world.loot[:6]:
-                view.draw_loot(g, G.Camera())
+            view.draw_loot(g, G.Camera())
             view._build_cloud_tile()
             view.draw_hud(g, (700, 300))
         except Exception as exc:   # noqa: BLE001
             sprites = f"{type(exc).__name__}: {exc}"
         check("спрайты и HUD строятся без float-аргументов", sprites is None, sprites or "")
     finally:
-        random.Random.randint = real_randint
-        random.Random.randrange = real_randrange
-        for name, fn in real_draw.items():
-            setattr(draw_mod, name, fn)
+        _strict_pygame(False)
 
 
 def test_bots_never_push_walls() -> None:
