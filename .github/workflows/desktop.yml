@@ -30,32 +30,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Настольная сборка обязана читать те же данные, что сайт и APK.
-      - name: Platform parity (shared/gamedata.json)
-        shell: bash
-        run: python -c "
-import json, sys
-d = json.load(open('shared/gamedata.json', encoding='utf-8'))
-print('gamedata:', len(d['weapons']), 'оружей,', len(d['rarities']), 'редкостей')
-sys.path.insert(0, 'desktop')
-import importlib.util
-spec = importlib.util.spec_from_file_location('g', 'desktop/game.py')
-m = importlib.util.module_from_spec(spec)
-sys.modules['g'] = m
-spec.loader.exec_module(m)
-assert set(m.WEAPONS) == set(d['weapons']), 'разный список оружия'
-for wid, w in d['weapons'].items():
-    got = m.WEAPONS[wid]
-    for k in ('damage', 'rpm', 'mag', 'range', 'pellets', 'length'):
-        src = 'len' if k == 'length' else k
-        assert got[k] == w[src], f'{wid}.{k}: {got[k]} != {w[src]}'
-print('паритет настольной версии с общими данными — в порядке')
-"
-
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r desktop/requirements.txt pytest
+
+      # Настольная сборка обязана читать те же данные, что сайт и APK:
+      # тест паритета сверяет pygame-движок с shared/gamedata.json и веб-модулем.
+      - name: Platform parity (shared/gamedata.json)
+        if: matrix.os == 'ubuntu-latest'
+        run: node tools/parity-test.mjs
 
       - name: Headless self-test (симуляция, стройка, лут, рендер)
         env:
