@@ -27,7 +27,16 @@ const css = readFileSync(join(assetsDir, cssName), 'utf8');
 // Drop the modulepreload polyfill: it is the only code that calls fetch().
 js = js.replace(/^\(function\(\)\{const e=document\.createElement\("link"\)\.relList.*?\}\)\(\);/, '');
 
-html = html.replace(/<script type="module"[^>]*><\/script>/, () => `<script>\n${js}\n</script>`);
+// Скрипт обязан стоять В КОНЦЕ <body>: в Vite он в <head>, и тогда
+// document.getElementById('game') возвращает null — игра не запускалась
+// вовсе (в 2.2.0 однофайловая сборка показывала только заставку).
+html = html.replace(/<script type="module"[^>]*><\/script>/, '');
+const inlineScript = `<script>\n${js}\n</script>`;
+if (html.includes('</body>')) {
+  html = html.replace('</body>', `${inlineScript}\n</body>`);
+} else {
+  html += inlineScript;
+}
 html = html.replace(/<link rel="stylesheet"[^>]*>/, () => `<style>\n${css}\n</style>`);
 html = html.replace(/\s*<link rel="modulepreload"[^>]*>/g, '');
 // Fully offline: drop the remote webfont, system fonts take over.
@@ -59,6 +68,11 @@ for (const out of targets) {
 const kb = (html.length / 1024).toFixed(1);
 
 const missing = [];
+// Игра ищет <canvas id="game"> при старте: скрипт должен стоять ниже него.
+const canvasAt = html.indexOf('id="game"');
+const scriptAt = html.lastIndexOf('<script>');
+if (canvasAt < 0 || scriptAt < canvasAt) missing.push('скрипт после <canvas id="game">');
+if (!html.includes('data-map')) missing.push('выбор карты');
 if (!html.includes('data-mode')) missing.push('меню 2.0 (карточки режимов)');
 if (!html.includes('evrik-settings')) missing.push('настройки');
 if (!html.includes('data:font/woff2')) missing.push('вшитые шрифты');
