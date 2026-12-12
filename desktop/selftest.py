@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -27,9 +28,7 @@ for _stream in (sys.stdout, sys.stderr):
 # Боты и генерация карт используют глобальный random. Фиксируем его, чтобы
 # прогон был воспроизводимым: падение должно означать регрессию, а не удачный
 # бросок кубика (в CI «Full self-test» падал примерно раз в десять запусков).
-import random as _random  # noqa: E402
-
-_random.seed(20231207)
+random.seed(20231207)
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -459,6 +458,100 @@ def test_render() -> None:
     for _ in range(3):
         view.draw(g, cam, (700, 300))
     check("HUD с инвентарём и виджетами рисуется", True)
+
+
+def test_all_maps_render() -> None:
+    """Каждая карта рисуется целиком — на всех сидах.
+
+    Регресс 2.3.1: на зимних картах игра падала при входе в матч с
+    `TypeError: 'float' object cannot be interpreted as an integer`
+    (в `_render_ground` радиус озера — float, а `randint` требует int).
+    На Python 3.11 это прощалось, на 3.12 (сборка для игроков) — нет.
+    Поэтому проверку гоняем со «строгими» randint/randrange: они, как 3.12,
+    не принимают нецелые аргументы, и такое больше не проскочит.
+    """
+    print("все карты рисуются:")
+    screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+    real_randint, real_randrange = random.Random.randint, random.Random.randrange
+
+    def strict(fn, name):
+        def wrapper(a, *rest):
+            for value in (a, *rest):
+                if isinstance(value, float):
+                    raise TypeError(f"rand.{name}: 'float' object cannot be interpreted as an integer")
+            return fn(a, *rest)
+        return wrapper
+
+    random.Random.randint = strict(real_randint, "randint")
+    random.Random.randrange = strict(real_randrange, "randrange")
+    # ширина обводки и радиус в pygame — целые: float падает на новых сборках
+    draw_mod = pygame.draw
+    names = ("circle", "line", "lines", "rect", "ellipse", "polygon")
+    real_draw = {n: getattr(draw_mod, n) for n in names}
+    width_at = {"line": 4, "lines": 4, "circle": 4, "rect": 3, "ellipse": 3, "polygon": 3}
+
+    def strict_draw(fn, name):
+        def wrapper(*args, **kwargs):
+            idx = width_at[name]
+            width = kwargs.get("width", args[idx] if len(args) > idx else 0)
+            if isinstance(width, float):
+                raise TypeError(f"draw.{name}: ширина/радиус должны быть int, получено {width!r}")
+            if name == "circle" and len(args) > 3 and isinstance(args[3], float):
+                raise TypeError(f"draw.circle: радиус должен быть int, получено {args[3]!r}")
+            return fn(*args, **kwargs)
+        return wrapper
+
+    for name, fn in real_draw.items():
+        setattr(draw_mod, name, strict_draw(fn, name))
+    try:
+        for map_id in G.MAP_SEASONS:
+            failed = None
+            for seed in (3, 11, 29):
+                try:
+                    g = G.Game(seed=seed)
+                    g.set_map(map_id)
+                    g.start()
+                    view = G.View(screen)
+                    view.bind(g)
+                    cam = G.Camera()
+                    cam.x, cam.y = g.player.x, g.player.y
+                    view.draw(g, cam, (700, 300))
+                except Exception as exc:   # noqa: BLE001 — нужен текст причины
+                    failed = f"{type(exc).__name__}: {exc}"
+                    break
+            check(f"карта «{map_id}» рисуется", failed is None, failed or "")
+
+        # тот же строгий режим для спрайтов: кэши строятся один раз и падают
+        # так же молча, если ширина обводки — float
+        sprites = None
+        try:
+            g = G.Game(seed=7)
+            g.set_map("winter")
+            g.start()
+            view = G.View(screen)
+            view.bind(g)
+            view._tree_cache.clear()
+            for prop in g.world.props[:40]:
+                if prop.kind == "tree":
+                    view.draw_tree(g, prop, 400, 300)
+                elif prop.kind == "rock":
+                    view.draw_rock(prop, 400, 300)
+                elif prop.kind in ("bush", "crate"):
+                    (view.draw_bush if prop.kind == "bush" else view.draw_crate)(prop, 400, 300)
+            for chest in g.world.chests[:4]:
+                view.draw_chest(chest, 400, 300)
+            for loot in g.world.loot[:6]:
+                view.draw_loot(g, G.Camera())
+            view._build_cloud_tile()
+            view.draw_hud(g, (700, 300))
+        except Exception as exc:   # noqa: BLE001
+            sprites = f"{type(exc).__name__}: {exc}"
+        check("спрайты и HUD строятся без float-аргументов", sprites is None, sprites or "")
+    finally:
+        random.Random.randint = real_randint
+        random.Random.randrange = real_randrange
+        for name, fn in real_draw.items():
+            setattr(draw_mod, name, fn)
 
 
 def test_bots_never_push_walls() -> None:
@@ -1214,6 +1307,7 @@ TESTS = [
     ("настройки на всех платформах", test_settings_parity),
     ("баланс", test_balance),
     ("рендер", test_render),
+    ("все карты рисуются", test_all_maps_render),
 ]
 
 

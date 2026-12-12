@@ -3944,7 +3944,11 @@ class View:
                 pygame.draw.circle(glow, gy, (zr, zr), int(zr * (1 - k * 0.18)))
             surf.blit(glow, (zx - zr, zy - zr))
         # --- озёра: песчаный берег, градиент воды, блики
-        for lx, ly, lr in world.lakes:
+        # Радиус озера — float (rnd.uniform в генераторе мира), а pygame и
+        # random.randint требуют целых. В Python 3.12+ randint с float — это
+        # TypeError, поэтому всё округляем здесь, один раз на озеро.
+        for lx, ly, lr_f in world.lakes:
+            lr = int(round(lr_f))
             if winter:
                 # замёрзшее озеро: снежный берег и матовый лёд
                 pygame.draw.circle(surf, (238, 246, 255) if not night else (176, 192, 218),
@@ -3956,13 +3960,14 @@ class View:
                 pygame.draw.circle(surf, (196, 224, 242) if not night else (146, 172, 206),
                                    (lx, ly), int(lr * 0.74))
                 # трещины на льду
+                crack = max(1, lr // 3)
                 for _ in range(9):
                     a = rnd.uniform(0, math.tau)
                     d = rnd.uniform(0.2, 0.8) * lr
                     wx, wy = lx + math.cos(a) * d, ly + math.sin(a) * d
                     pygame.draw.line(surf, (150, 184, 212) if not night else (108, 138, 176),
-                                     (wx, wy), (wx + rnd.randint(-lr // 3, lr // 3),
-                                                wy + rnd.randint(-lr // 3, lr // 3)), 2)
+                                     (int(wx), int(wy)), (int(wx) + rnd.randint(-crack, crack),
+                                                          int(wy) + rnd.randint(-crack, crack)), 2)
                 continue
             pygame.draw.circle(surf, (214, 199, 156), (lx, ly), lr + int(lr * 0.16) + 6)
             pygame.draw.circle(surf, (196, 178, 134), (lx, ly), lr + int(lr * 0.16), 5)
@@ -3972,9 +3977,10 @@ class View:
             for _ in range(14):
                 a = rnd.uniform(0, math.tau)
                 d = rnd.uniform(0.15, 0.88) * lr
-                ln = rnd.randint(10, int(lr * 0.4))
+                ln = rnd.randint(10, max(11, int(lr * 0.4)))
                 wx, wy = lx + math.cos(a) * d, ly + math.sin(a) * d
-                pygame.draw.line(surf, (168, 224, 244), (wx, wy), (wx + ln, wy + rnd.randint(-2, 2)), 2)
+                pygame.draw.line(surf, (168, 224, 244), (int(wx), int(wy)),
+                                 (int(wx) + ln, int(wy) + rnd.randint(-2, 2)), 2)
         # --- дороги: широкая подложка + утоптанная середина + камешки по краям
         roads = getattr(world, "roads", [])
         if roads:
@@ -7861,17 +7867,68 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     return game
 
 
+def _report_crash(exc: BaseException) -> None:
+    """Показывает человеку текст ошибки вместо молчаливого закрытия игры.
+
+    Регресс 2.3.1: на зимних картах падал рендер земли, игра просто исчезала,
+    а текст ошибки был виден только в консоли у тех, кто её запускал.
+    """
+    import traceback
+    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    try:
+        print(text, file=sys.stderr)
+    except Exception:
+        pass
+    # журнал рядом с сохранением: игрок сможет прислать этот файл
+    try:
+        os.makedirs(os.path.dirname(Game.save_path()), exist_ok=True)
+        with open(os.path.join(os.path.dirname(Game.save_path()), "crash.txt"), "w", encoding="utf-8") as f:
+            f.write(text)
+    except Exception:
+        pass
+    try:
+        screen = pygame.display.get_surface() or pygame.display.set_mode((WIDTH, HEIGHT))
+        fonts = Fonts()
+        screen.fill((12, 18, 28))
+        title = "ЧТО-ТО СЛОМАЛОСЬ — ИГРА ОСТАНОВЛЕНА"
+        msg = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+        lines = ["Игра остановилась из-за ошибки. Текст ниже можно прислать разработчику.",
+                 "", *msg[-6:], "", "Журнал сохранён рядом с сохранением игры: crash.txt",
+                 "", "Нажмите любую клавишу или Esc, чтобы выйти."]
+        y = 70
+        screen.blit(fonts.title.render(title, True, (255, 176, 176)), (60, y))
+        y += 62
+        for ln in lines:
+            for chunk in [ln[i:i + 74] for i in range(0, max(1, len(ln)), 74)] or [""]:
+                screen.blit(fonts.mid.render(chunk, True, (214, 226, 240)), (60, y))
+                y += 30
+        pygame.display.flip()
+        pygame.event.clear()
+        waited = 0
+        while waited < 30000:
+            waited += pygame.time.wait(120)
+            for event in pygame.event.get():
+                if event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.QUIT):
+                    waited = 30000
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    if "--demo" in sys.argv:
-        # headless-ish capture used by CI: no window, fixed aim, N frames, save a PNG
-        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-        os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
-        pygame.init()
-        pygame.display.set_mode((WIDTH, HEIGHT))
-        shot = next((a for a in sys.argv[sys.argv.index("--demo") + 1:] if a.endswith(".png")), "demo.png")
-        run(max_frames=900, deterministic_mouse=(760, 330), screenshot=shot, demo=True)
-        print("demo frame saved to", shot)
-    else:
-        run()
+    try:
+        if "--demo" in sys.argv:
+            # headless-ish capture used by CI: no window, fixed aim, N frames, save a PNG
+            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+            os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+            pygame.init()
+            pygame.display.set_mode((WIDTH, HEIGHT))
+            shot = next((a for a in sys.argv[sys.argv.index("--demo") + 1:] if a.endswith(".png")), "demo.png")
+            run(max_frames=900, deterministic_mouse=(760, 330), screenshot=shot, demo=True)
+            print("demo frame saved to", shot)
+        else:
+            run()
+    except Exception as exc:      # noqa: BLE001 — любая ошибка должна быть видна игроку
+        _report_crash(exc)
+        raise
 
 
