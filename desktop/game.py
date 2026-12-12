@@ -736,6 +736,11 @@ class World:
         self.walls = []
         t, gap = 14, 54
         for b in self.buildings:
+            # геометрия здания приходит из построителя как float, а дальше она
+            # уходит в pygame (Surface / ширина линий) — там нужны целые,
+            # иначе на Python 3.12+ игра падает при входе в матч
+            b.x, b.y = int(b.x), int(b.y)
+            b.w, b.h = max(60, int(b.w)), max(60, int(b.h))
             sides = {}
             for side, pos in b.doors:
                 sides.setdefault(side, []).append(pos)
@@ -762,6 +767,10 @@ class World:
                         self.walls.append((b.x, s0, t, s1 - s0))
                     else:
                         self.walls.append((b.x + b.w - t, s0, t, s1 - s0))
+        # проёмы считаются от float-длины, поэтому края стен тоже float —
+        # приводим к целым: дальше эти числа идут прямо в pygame
+        self.walls = [(int(wx), int(wy), max(1, int(ww)), max(1, int(wh)))
+                      for (wx, wy, ww, wh) in self.walls]
 
         # ---------- 9. зачистка: ничего не торчит из стен и воды ---------------
         def inside_wall(x, y, pad=2):
@@ -3947,8 +3956,9 @@ class View:
         # Радиус озера — float (rnd.uniform в генераторе мира), а pygame и
         # random.randint требуют целых. В Python 3.12+ randint с float — это
         # TypeError, поэтому всё округляем здесь, один раз на озеро.
-        for lx, ly, lr_f in world.lakes:
+        for lx_f, ly_f, lr_f in world.lakes:
             lr = int(round(lr_f))
+            lx, ly = int(lx_f), int(ly_f)
             if winter:
                 # замёрзшее озеро: снежный берег и матовый лёд
                 pygame.draw.circle(surf, (238, 246, 255) if not night else (176, 192, 218),
@@ -4132,7 +4142,8 @@ class View:
             col = sp["color"]
             pygame.draw.ellipse(surf, (*col, int(90 * fade)), (sx - r, sy - r * 0.6, r * 2, r * 1.2))
             pygame.draw.ellipse(surf, (*col, int(60 * fade)), (sx - r * 1.6, sy - r * 0.3, r, r * 0.7))
-            pygame.draw.circle(surf, (*col, int(70 * fade)), (int(sx + r * 0.9), int(sy)), max(1, r // 3))
+            pygame.draw.circle(surf, (*col, int(70 * fade)), (int(sx + r * 0.9), int(sy)),
+                               max(1, int(r) // 3))
             any_ = True
         if any_:
             self.screen.blit(surf, (0, 0))
@@ -4386,11 +4397,12 @@ class View:
         for i in range(rings):
             k = i / rings
             alpha = int(6 + 74 * k ** 2.4)
-            wdt = int(WIDTH * (0.5 - k * 0.5) / 1.6)
-            hgt = int(HEIGHT * (0.5 - k * 0.5) / 1.6)
+            # pygame требует целые координаты и толщину линии (Python 3.12+ —
+            # без поблажек), поэтому собираем прямоугольник через int
             pygame.draw.ellipse(surf, (6, 12, 22, alpha),
-                                (WIDTH / 2 - WIDTH * 0.5 + i * 6, HEIGHT / 2 - HEIGHT * 0.5 + i * 4,
-                                 WIDTH - i * 12, HEIGHT - i * 8), 14)
+                                (int(WIDTH / 2 - WIDTH * 0.5 + i * 6),
+                                 int(HEIGHT / 2 - HEIGHT * 0.5 + i * 4),
+                                 int(WIDTH - i * 12), int(HEIGHT - i * 8)), 14)
         return surf
 
     def _build_vignette(self):
@@ -4910,7 +4922,8 @@ class View:
             if not (b.x - 8 <= wx <= b.x + b.w and b.y - 8 <= wy <= b.y + b.h):
                 continue
             sx, sy = int(wx - b.x + pad), int(wy - b.y + pad)
-            shadow = pygame.Surface((ww + 18, wh + 24), pygame.SRCALPHA)
+            ww, wh = int(ww), int(wh)
+            shadow = pygame.Surface((int(ww + 18), int(wh + 24)), pygame.SRCALPHA)
             pygame.draw.rect(shadow, (12, 16, 12, 96), (4, 12, ww + 8, wh + 8), border_radius=6)
             surf.blit(shadow, (sx - 6, sy - 8))
             pygame.draw.rect(surf, (198, 176, 142), (sx, sy, ww, wh), border_radius=3)
