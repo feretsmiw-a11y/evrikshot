@@ -70,7 +70,14 @@ print(json.dumps({
 }, ensure_ascii=False))
 `], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 } catch (err) {
-  bad('десктопный движок читает shared/gamedata.json', String(err.stderr || err).slice(0, 400));
+  const msg = String(err.stderr || err);
+  // На раннерах без pygame (Release, Android, Pages) сравнение с десктопным
+  // движком пропускается — его отдельно проверяет workflow Desktop build.
+  if (/pygame|ModuleNotFoundError|No module named/i.test(msg)) {
+    console.log('  – десктопный движок не проверяется здесь (нет pygame) — это делает workflow Desktop build');
+  } else {
+    bad('десктопный движок читает shared/gamedata.json', msg.slice(0, 400));
+  }
 }
 if (pyOut) {
   const py = JSON.parse(pyOut);
