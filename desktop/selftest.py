@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -579,6 +580,59 @@ def test_pause_and_victory() -> None:
     check("таймер победы тикает", g.result_t > 2.0, str(g.result_t))
 
 
+def test_victory_in_real_loop() -> None:
+    """Победа в настоящем игровом цикле: таймер идёт, баннер сменяется статистикой.
+
+    Регресс на баг 2.0.3: в run() для состояния «won» dt обнулялся, поэтому
+    result_t не рос и экран победы застывал на «статистика через 10.0 c» навсегда.
+    Прогон идёт отдельным процессом: run() в конце вызывает pygame.quit(),
+    и повторная инициализация в том же процессе роняет SDL.
+    """
+    print("победа в реальном цикле:")
+    script = r"""
+import importlib.util, sys, os
+os.environ["SDL_VIDEODRIVER"] = "dummy"
+os.environ["SDL_AUDIODRIVER"] = "dummy"
+spec = importlib.util.spec_from_file_location("game", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["game"] = g
+spec.loader.exec_module(g)
+prev = g.Game.update
+def force_win(self, dt, inputs):
+    prev(self, dt, inputs)
+    if self.time > 2.0 and self.state == "playing":
+        for a in self.players[1:]:
+            a.alive = False
+        self.alive_count = 1
+g.Game.update = force_win
+seen = {"banner": 0, "result": 0}
+pb, pr = g.draw_victory_banner, g.draw_result
+def sb(screen, fonts, game):
+    seen["banner"] += 1
+    return pb(screen, fonts, game)
+def sr(screen, fonts, game):
+    seen["result"] += 1
+    return pr(screen, fonts, game)
+g.draw_victory_banner, g.draw_result = sb, sr
+game = g.run(max_frames=780, deterministic_mouse=(760, 330), demo=True)
+print("RESULT", game.state, round(game.result_t or 0, 2), seen["banner"], seen["result"])
+"""
+    root = os.path.dirname(os.path.abspath(__file__))
+    proc = subprocess.run([sys.executable, "-c", script, os.path.join(root, "game.py")],
+                          capture_output=True, text=True, timeout=300)
+    line = next((l for l in proc.stdout.splitlines() if l.startswith("RESULT ")), "")
+    parts = line.split()
+    ok = len(parts) == 5
+    state = parts[1] if ok else "?"
+    t = float(parts[2]) if ok else 0.0
+    banner = int(parts[3]) if ok else 0
+    result = int(parts[4]) if ok else 0
+    check("матч в цикле завершился победой", state == "won", state)
+    check("таймер победы идёт в реальном цикле", t > G.VICTORY_BOOM_T, f"{t:.1f} c")
+    check("баннер победы показывался", banner > 0, str(banner))
+    check("после 10 секунд показана статистика", result > 0, str(result))
+
+
 def test_menu_layout() -> None:
     print("меню и выбор режима:")
     layout = G.menu_layout()
@@ -992,6 +1046,7 @@ TESTS = [
     ("качество карты", test_world_quality),
     ("звук", test_audio_gain),
     ("пауза и победа", test_pause_and_victory),
+    ("победа в реальном цикле", test_victory_in_real_loop),
     ("навигация ботов", test_bots_navigation),
     ("визуальные эффекты", test_visual_effects),
     ("нижняя панель", test_bottom_bar),
