@@ -27,7 +27,7 @@ game.particles.scale = renderer.particleScale ?? 1;
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.5.0');
+registerServiceWorker('2.5.1');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');

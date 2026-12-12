@@ -200,11 +200,18 @@ export function generateMap(seed, preset) {
   // Отбрасываем новые точки, если рядом уже есть сундук: минимум 130 px.
   // Исключение — склад во дворе (там пара контейнеров смотрится как единый POI),
   // но и он не ближе 90 px к соседнему сундуку.
+  // Сундук не должен стоять внутри дома с стенами. Так на десктопе
+  // (inside_wall), и это не косметика: ящик в комнате или прямо за дверью —
+  // для бота «невидимый блок», он видел лут, упирался в сундук и стоял.
+  const insideWalled = (c) => map.buildings.some((b) => b.hasWalls
+    && c.x > b.x - 10 && c.x < b.x + b.w + 10
+    && c.y > b.y - 10 && c.y < b.y + b.h + 10);
   const kept = [];
   for (const c of map.chests) {
     const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
     if (kept.some((k) => d(k, c) < 130)) continue;
     if (inLake(c.x, c.y, 20)) continue;
+    if (insideWalled(c)) continue;
     if (map.props.some((p) => p.kind !== 'rock' && d(p, c) < p.r + 24)) continue;
     kept.push(c);
   }

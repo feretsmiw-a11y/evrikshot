@@ -2577,7 +2577,15 @@ class Game:
                 turn = self.best_turn(b, ang_wish, 40,
                                       options=(0.35, 0.7, 1.05, 1.4, 1.8, 2.3, 2.8))
                 if turn is None:
-                    mx = my = 0.0
+                    # Все углы перекрыты: раньше бот просто стоял (это и было
+                    # «застревание на невидимом блоке»). Теперь шагаем к
+                    # ближайшей свободной точке — это всегда даёт выход.
+                    spot = self.nearest_free(b.x, b.y, b.r + 2, rings=3)
+                    if spot and dist(b.x, b.y, spot[0], spot[1]) > 4:
+                        ang_spot = math.atan2(spot[1] - b.y, spot[0] - b.x)
+                        mx, my = math.cos(ang_spot), math.sin(ang_spot)
+                    else:
+                        mx, my = math.cos(ang_wish), math.sin(ang_wish)
                 else:
                     mx, my = math.cos(turn), math.sin(turn)
                     b.path = []
@@ -2607,7 +2615,10 @@ class Game:
                 b.stuck_timer = 0.0
         if b.stuck_timer > 0.9:
             moved = dist(b.x, b.y, b.last_pos[0], b.last_pos[1])
-            if ml > 0.15 and moved < 16:
+            # ml < 0.15 значит, что бот не нашёл свободного направления:
+            # его зажало на кромке преграды. Раньше в этом случае он просто
+            # стоял — это и было «застревание на невидимом блоке».
+            if moved < 16:
                 b.path = []
                 b.path_t = 0.0
                 side = 1 if b.id % 2 == 0 else -1
@@ -2950,10 +2961,17 @@ class Game:
     def steer(self, raw, a, length):
         if self.free_ahead(a, raw, length):
             return raw
-        for off in (0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, 2.8, -2.8):
+        for off in (0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.8, -1.8, 2.3, -2.3):
             if self.free_ahead(a, raw + off, length):
                 return raw + off
-        return raw + math.pi
+        # Совсем зажало. Разворот на 180° пробовать нельзя: сзади обычно
+        # открыто, и бот честно уходил от цели, а потом возвращался — это
+        # выглядело как топтание на месте. Идём к ближайшей точке, где боец
+        # помещается целиком: она почти всегда сбоку, то есть даёт обход.
+        spot = self.nearest_free(a.x, a.y, a.r + 2, rings=3)
+        if spot and dist(a.x, a.y, spot[0], spot[1]) > 2:
+            return math.atan2(spot[1] - a.y, spot[0] - a.x)
+        return raw
 
     @staticmethod
     def _seg_circle(ax, ay, bx, by, cx, cy, r):
