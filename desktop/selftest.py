@@ -1151,6 +1151,11 @@ def test_settings_parity() -> None:
     for ident in ("show_fps", "post_fx", "detail", "fps:24", "fps:60", "fps:120", "fps:0",
                   "quality:low", "quality:medium", "quality:high"):
         check(f"элемент настроек «{ident}» кликабелен", ident in rows)
+    # «без лимита» не должно превращаться в 60 при чтении настройки
+    saved = G.Game()
+    saved.set_setting("fps_limit", 0)
+    check("без лимита сохраняется как 0, а не как 60",
+          int(saved.setting("fps_limit", 60) or 0) == 0, str(saved.setting("fps_limit")))
 
 
 def test_gamedata_parity():

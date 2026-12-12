@@ -117,7 +117,14 @@ console.log('паритет: набор настроек');
     .filter((k) => !pyKeys.has(k) && !PLATFORM_ONLY.includes(k));
   check(strayed.length === 0, 'нет забытых настроек вне списка платформенных', strayed.join(', '));
   check(FPS_LIMITS.length === 4, 'четыре варианта ограничителя кадра');
-  check(FPS_LIMITS.some((f) => f.fps === null), 'есть режим «без ограничения»');
+  const offLimit = FPS_LIMITS.find((f) => f.fps === null);
+  check(!!offLimit, 'есть режим «без ограничения»');
+  check(offLimit?.label === 'Без лимита', 'в вебе режим подписан «Без лимита»', offLimit?.label);
+  const gText = readText('desktop/game.py');
+  check(/БЕЗ ЛИМИТА/.test(gText), 'на десктопе та же подпись «БЕЗ ЛИМИТА»');
+  // «без лимита» = 0 кадров ограничения; раньше 0 молча превращался в 60
+  check(/or 0\)/.test(gText) && !/fps_limit", 60\) or 60/.test(gText),
+    'десктоп читает fps_limit=0 как «без лимита», а не как 60');
   for (const q of Object.values(QUALITY)) {
     check(typeof q.postFX === 'number' && typeof q.dpr === 'number', `пресет «${q.label}» полный`);
   }

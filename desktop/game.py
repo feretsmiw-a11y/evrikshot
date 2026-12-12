@@ -6652,7 +6652,7 @@ def _draw_menu_settings(screen, fonts, rects, settings):
 
     # ограничитель кадра — те же варианты, что в веб-версии
     label("Кадров в секунду", x0, y0 + 258)
-    cur_cap = int(settings.get("fps_limit", 60) or 60)
+    cur_cap = int(settings.get("fps_limit", 60) or 0)
     for i, (cap, lbl) in enumerate(((24, "24"), (60, "60"), (120, "120"), (0, "БЕЗ ЛИМИТА"))):
         r = pygame.Rect(x0 + 110 + i * 84, y0 + 250, 78 if cap else 88, 30)
         active = cur_cap == cap
@@ -7499,8 +7499,11 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     intro_active = not demo
     running = True
     while running:
-        fps_cap = int(game.setting("fps_limit", 60) or 60)
-        dt = min(clock.tick(max(24, min(240, fps_cap))) / 1000.0, 0.25)
+        # 0 = «без лимита». Раньше 0 превращался в 60 (или, из-за max(24, ...),
+        # молча упирался в нижнюю границу), и вариант «БЕЗ ЛИМИТА» не работал.
+        fps_cap = int(game.setting("fps_limit", 60) or 0)
+        tick = 0 if fps_cap <= 0 else max(24, min(240, fps_cap))
+        dt = min(clock.tick(tick) / 1000.0, 0.25)
         raw_dt = dt
         if game.state == "playing" and not game.paused:
             if max_frames is not None:

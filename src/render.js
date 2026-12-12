@@ -1482,45 +1482,52 @@ export class Renderer {
     ctx.textBaseline = 'middle';
 
     // alive + kills pill
-    const pillW = 210, pillH = 46;
-    this._pill(cx - pillW / 2, 14, pillW, pillH, 'rgba(12,16,26,0.74)');
+    const hud = this._hudTop();
+    if (hud.portrait) { ctx.restore(); return; }   // в портрете числа живут в карточке
+    const pillW = hud.touch ? Math.min(210, this.vw - 130) : 210;
+    const pillH = hud.pillH;
+    const pillY = hud.pillTop;
+    this._pill(cx - pillW / 2, pillY, pillW, pillH, 'rgba(12,16,26,0.74)');
+    const midY = pillY + pillH / 2;
     ctx.strokeStyle = 'rgba(255,255,255,0.10)';
     ctx.beginPath();
-    ctx.moveTo(cx, 26);
-    ctx.lineTo(cx, 48);
+    ctx.moveTo(cx, pillY + 12);
+    ctx.lineTo(cx, pillY + pillH - 12);
     ctx.stroke();
+    const numY = midY - 6;
+    const labY = midY + 10;
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 21px system-ui, sans-serif';
-    ctx.fillText(`${game.aliveCount}`, cx - 52, 30);
+    ctx.fillText(`${game.aliveCount}`, cx - 52, numY);
     ctx.fillStyle = '#9aa7b8';
     ctx.font = '800 9px system-ui, sans-serif';
-    ctx.fillText('ЖИВЫХ', cx - 52, 46);
+    ctx.fillText('ЖИВЫХ', cx - 52, labY);
     ctx.fillStyle = '#ffd166';
     ctx.font = '900 21px system-ui, sans-serif';
-    ctx.fillText(`${game.kills}`, cx + 52, 30);
+    ctx.fillText(`${game.kills}`, cx + 52, numY);
     ctx.fillStyle = '#9aa7b8';
     ctx.font = '800 9px system-ui, sans-serif';
-    ctx.fillText('УБИЙСТВ', cx + 52, 46);
+    ctx.fillText('УБИЙСТВ', cx + 52, labY);
     // small people icon (alive) and crosshair icon (kills)
     ctx.fillStyle = 'rgba(255,255,255,0.45)';
     ctx.beginPath();
-    ctx.arc(cx - 92, 29, 4.6, 0, TAU);
+    ctx.arc(cx - 92, numY, 4.6, 0, TAU);
     ctx.fill();
     ctx.beginPath();
-    ctx.moveTo(cx - 99, 46);
-    ctx.quadraticCurveTo(cx - 92, 34, cx - 85, 46);
+    ctx.moveTo(cx - 99, labY);
+    ctx.quadraticCurveTo(cx - 92, numY + 4, cx - 85, labY);
     ctx.closePath();
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,209,102,0.65)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(cx + 12, 36, 6, 0, TAU);
+    ctx.arc(cx + 12, midY, 6, 0, TAU);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(cx + 12, 28); ctx.lineTo(cx + 12, 31);
-    ctx.moveTo(cx + 12, 41); ctx.lineTo(cx + 12, 44);
-    ctx.moveTo(cx + 4, 36); ctx.lineTo(cx + 7, 36);
-    ctx.moveTo(cx + 17, 36); ctx.lineTo(cx + 20, 36);
+    ctx.moveTo(cx + 12, midY - 8); ctx.lineTo(cx + 12, midY - 4);
+    ctx.moveTo(cx + 12, midY + 5); ctx.lineTo(cx + 12, midY + 9);
+    ctx.moveTo(cx + 4, midY); ctx.lineTo(cx + 8, midY);
+    ctx.moveTo(cx + 16, midY); ctx.lineTo(cx + 20, midY);
     ctx.stroke();
 
     // Таймер и полоса шторма живут в центральной карточке (_drawStormBar):
@@ -1548,27 +1555,90 @@ export class Renderer {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '800 11px system-ui, sans-serif';
-    const w = ctx.measureText(goal).width + 26;
-    const y = 188;
+    // подсказка живёт ПОД карточкой шторма, а не на фиксированной высоте —
+    // иначе на телефоне она ложилась прямо на полосу опыта
+    const hud = this._hudTop();
+    const y = hud.cardTop + hud.cardH + 18;
+    // длинный текст не должен вылезать за экран: переносим по словам
+    const maxW = this.vw - 24;
+    ctx.font = `${hud.portrait ? 10.5 : 11}px system-ui, sans-serif`;
+    const lines = [];
+    let line = '';
+    for (const word of goal.split(' ')) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width > maxW - 26 && line) { lines.push(line); line = word; }
+      else line = test;
+    }
+    if (line) lines.push(line);
+    const lineH = 14;
+    const boxH = lines.length * lineH + 10;
+    const w = Math.min(maxW, Math.max(...lines.map((l) => ctx.measureText(l).width)) + 26);
     ctx.fillStyle = 'rgba(10,14,24,0.62)';
-    roundRect(ctx, cx - w / 2, y - 12, w, 24, 12);
+    roundRect(ctx, cx - w / 2, y - boxH / 2, w, boxH, 12);
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,209,102,0.22)';
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.fillStyle = '#ffd98a';
-    ctx.fillText(goal, cx, y);
+    lines.forEach((l, i) => {
+      ctx.fillText(l, cx, y - ((lines.length - 1) * lineH) / 2 + i * lineH);
+    });
     ctx.restore();
+  }
+
+  /**
+   * Верхняя зона HUD. На телефоне она компактнее и центрирована иначе, чем на ПК:
+   * маленький экран — единственное место, где плашки реально налезали друг на
+   * друга (мини-карта, «живых/убийств», карточка шторма и лента боя).
+   */
+  _hudTop() {
+    const touch = this.vw < 700;
+    const pad = touch ? 10 : 14;
+    // Портретный телефон — самый тесный случай: миникарта, «живых/убийств» и
+    // карточка шторма физически не влезают в одну строку. Там статистика
+    // переезжает ВНУТРЬ карточки, а карточка встаёт под миникартой.
+    const portrait = touch && this.vh > this.vw;
+    const mini = touch
+      ? (portrait ? clamp(this.vw * 0.26, 84, 110) : Math.min(132, this.vw * 0.30))
+      : Math.min(190, this.vw * 0.2);
+    const topH = touch ? 44 : 46;
+    const cardH = portrait ? 126 : 104;
+    const cardTop = portrait ? pad + mini + 8 : pad + topH + (touch ? 8 : 20);
+    const cardW = portrait ? Math.min(248, this.vw - 20) : (touch ? Math.min(226, this.vw - 24) : 236);
+    return {
+      touch,
+      portrait,
+      pillTop: pad,
+      pillH: topH,
+      cardTop,
+      cardH,
+      cardW,
+      // где показывать DOM-объявления (победа, урон, события матча)
+      announceTop: cardTop + cardH + 14,
+      miniSize: mini,
+      // лента боя никогда не лезет под карточку или миникарту
+      // лента боя уходит ниже объявлений: они не должны накладываться друг на друга
+      feedTop: cardTop + cardH + 54,
+    };
+  }
+
+  /** Y, ниже которого DOM-объявления не залезают на HUD (см. UI.announce). */
+  hudAnnounceTop() {
+    const hud = this._hudTop();
+    return hud.announceTop;
   }
 
   _drawStormBar(ctx, game) {
     const s = game.storm;
     const p = game.player;
     const cx = this.vw / 2;
-    const cardW = 236;
+    const hud = this._hudTop();
+    const cardW = hud.cardW;
     const x0 = cx - cardW / 2;
-    const y0 = 66;
+    const y0 = hud.cardTop;
+    const cardH = hud.cardH;
+    // в портрете статистика «живых / убийств» живёт в первой строке карточки
+    const statRow = hud.portrait ? 26 : 0;
     const inStorm = s.state === 'shrink';
     const phase = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
     const k = inStorm
@@ -1581,37 +1651,64 @@ export class Renderer {
 
     // сама карточка: мягкая тень, полупрозрачный фон и тонкая рамка
     ctx.fillStyle = 'rgba(6,10,18,0.22)';
-    roundRect(ctx, x0 + 2, y0 + 4, cardW, 104, 16);
+    roundRect(ctx, x0 + 2, y0 + 4, cardW, cardH, 16);
     ctx.fill();
-    const bg = ctx.createLinearGradient(0, y0, 0, y0 + 104);
+    const bg = ctx.createLinearGradient(0, y0, 0, y0 + cardH);
     bg.addColorStop(0, 'rgba(13,18,30,0.74)');
     bg.addColorStop(1, 'rgba(9,13,22,0.62)');
     ctx.fillStyle = bg;
-    roundRect(ctx, x0, y0, cardW, 104, 16);
+    roundRect(ctx, x0, y0, cardW, cardH, 16);
     ctx.fill();
     ctx.strokeStyle = inStorm ? 'rgba(255,124,224,0.34)' : 'rgba(255,255,255,0.10)';
     ctx.lineWidth = 1;
     ctx.stroke();
+
+    if (statRow) {
+      // «30 живых · 0 убийств» одной строкой — тот же смысл, что в верхней плашке
+      ctx.textAlign = 'center';
+      const rowY = y0 + 15;
+      ctx.font = '900 14px system-ui, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`${game.aliveCount}`, x0 + 44, rowY);
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText(`${game.kills}`, x0 + cardW - 44, rowY);
+      ctx.font = '800 8px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(154,167,184,0.95)';
+      ctx.fillText('ЖИВЫХ', x0 + 44, rowY + 12);
+      ctx.fillText('УБИЙСТВ', x0 + cardW - 44, rowY + 12);
+      // разделитель между числами
+      ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, y0 + 6);
+      ctx.lineTo(cx, y0 + 24);
+      ctx.stroke();
+      // тонкая линия под строкой статистики
+      ctx.beginPath();
+      ctx.moveTo(x0 + 14, y0 + 30);
+      ctx.lineTo(x0 + cardW - 14, y0 + 30);
+      ctx.stroke();
+    }
 
     // шторм
     const timerText = formatTime(Math.ceil(s.timer));
     const label = inStorm ? `СЖИМАЕТСЯ ${timerText}` : `ШТОРМ ЧЕРЕЗ ${timerText}`;
     ctx.font = '900 11px system-ui, sans-serif';
     ctx.fillStyle = inStorm ? '#ffb3f0' : '#d3c4ff';
-    ctx.fillText(label, cx, y0 + 17);
+    ctx.fillText(label, cx, y0 + 17 + statRow);
     const sbw = cardW - 44;
     ctx.fillStyle = 'rgba(30,26,48,0.85)';
-    roundRect(ctx, cx - sbw / 2, y0 + 29, sbw, 4, 2);
+    roundRect(ctx, cx - sbw / 2, y0 + 29 + statRow, sbw, 4, 2);
     ctx.fill();
     ctx.fillStyle = inStorm ? '#ff7ce0' : '#9f7cff';
-    roundRect(ctx, cx - sbw / 2, y0 + 29, sbw * clamp(k, 0, 1), 4, 2);
+    roundRect(ctx, cx - sbw / 2, y0 + 29 + statRow, sbw * clamp(k, 0, 1), 4, 2);
     ctx.fill();
 
     // разделитель
     ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.beginPath();
-    ctx.moveTo(x0 + 14, y0 + 43);
-    ctx.lineTo(x0 + cardW - 14, y0 + 43);
+    ctx.moveTo(x0 + 14, y0 + 43 + statRow);
+    ctx.lineTo(x0 + cardW - 14, y0 + 43 + statRow);
     ctx.stroke();
 
     // уровень и опыт
@@ -1621,31 +1718,31 @@ export class Renderer {
       ctx.font = '900 10px system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.fillStyle = '#ffd166';
-      ctx.fillText(`УР ${p.level || 1}`, x0 + 16, y0 + 55);
+      ctx.fillText(`УР ${p.level || 1}`, x0 + 16, y0 + 55 + statRow);
       ctx.textAlign = 'right';
       ctx.fillStyle = 'rgba(150,168,190,0.95)';
-      ctx.fillText(`${Math.round(xp)} / ${Math.round(need)}`, x0 + cardW - 16, y0 + 55);
+      ctx.fillText(`${Math.round(xp)} / ${Math.round(need)}`, x0 + cardW - 16, y0 + 55 + statRow);
       ctx.fillStyle = 'rgba(26,34,48,0.95)';
-      roundRect(ctx, x0 + 16, y0 + 64, cardW - 32, 4, 2);
+      roundRect(ctx, x0 + 16, y0 + 64 + statRow, cardW - 32, 4, 2);
       ctx.fill();
       ctx.fillStyle = '#ffd166';
-      roundRect(ctx, x0 + 16, y0 + 64, (cardW - 32) * clamp(xp / need, 0, 1), 4, 2);
+      roundRect(ctx, x0 + 16, y0 + 64 + statRow, (cardW - 32) * clamp(xp / need, 0, 1), 4, 2);
       ctx.fill();
 
       // рывок
       const ready = 1 - clamp((p.dashCd || 0) / 1.6, 0, 1);
       const dbw = 118;
       ctx.fillStyle = 'rgba(26,34,48,0.95)';
-      roundRect(ctx, cx - dbw / 2, y0 + 80, dbw, 3, 1.5);
+      roundRect(ctx, cx - dbw / 2, y0 + 80 + statRow, dbw, 3, 1.5);
       ctx.fill();
       ctx.fillStyle = ready >= 1 ? '#78d2ff' : '#5a82aa';
-      roundRect(ctx, cx - dbw / 2, y0 + 80, dbw * ready, 3, 1.5);
+      roundRect(ctx, cx - dbw / 2, y0 + 80 + statRow, dbw * ready, 3, 1.5);
       ctx.fill();
       ctx.textAlign = 'center';
       ctx.font = '800 9px system-ui, sans-serif';
       ctx.fillStyle = ready >= 1 ? '#96dcff' : '#8ea0b2';
       ctx.fillText(ready >= 1 ? 'РЫВОК ГОТОВ' : `РЫВОК ${(p.dashCd || 0).toFixed(1)}`,
-        cx, y0 + 93);
+        cx, y0 + 93 + statRow);
     }
     ctx.restore();
   }
@@ -1654,7 +1751,7 @@ export class Renderer {
     // На тач-экране карта уезжает в левый верх: правый верх занят кнопками
     // паузы и звука, и раньше они ложились ровно на карту.
     const touch = !!game.touchMode;
-    const size = Math.min(touch ? 132 : 190, this.vw * (touch ? 0.17 : 0.2));
+    const size = this._hudTop().miniSize;
     const pad = touch ? 12 : 18;
     const x = touch ? pad : this.vw - size - pad;
     const y = touch ? pad : pad;
@@ -1953,8 +2050,9 @@ export class Renderer {
     ctx.save();
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    // На телефоне карта стоит в левом верхнем углу — ленту сдвигаем под неё.
-    let y = game.touchMode ? Math.min(190, this.vw * 0.17) + 30 : 100;
+    // На телефоне карта стоит в левом верхнем углу — ленту сдвигаем под неё,
+    // иначе первые строки уходят под мини-карту и читаются внахлёст.
+    let y = game.touchMode ? this._hudTop().feedTop : 100;
     for (const f of game.feed) {
       const age = game.time - f.t;
       if (age > 7) continue;

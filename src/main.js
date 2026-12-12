@@ -15,6 +15,7 @@ const renderer = new Renderer(canvas);
 const input = new Input(canvas);
 const game = new Game(sfx);
 const ui = new UI(game);
+ui.renderer = renderer;   // HUD-геометрия (например, куда ставить объявления)
 const touch = new TouchControls(input, canvas);
 game.touchMode = false;
 
@@ -26,7 +27,7 @@ game.particles.scale = renderer.particleScale ?? 1;
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.3.0');
+registerServiceWorker('2.3.1');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -113,15 +114,81 @@ function enterImmersive() {
   }).catch(() => {});
 }
 
-function startGame() {
-  sfx.init();
-  if (touch.enabled) enterImmersive();
-  input.releaseAllVirtual();
-  game.applyConfig(settings.gameConfig());
-  game.begin();
-  ui.showState('playing');
-  input.clear();
+/**
+ * Ошибка при старте матча не должна выглядеть как «выкинуло из игры»:
+ * показываем внятное сообщение с кнопкой возврата и пишем детали в консоль.
+ * Самая частая причина — старый кэш или несовместимая карта в настройках.
+ */
+function showCrashPanel(err) {
+  try { console.error('ЭВРИКШОТ: сбой при запуске матча', err); } catch (e) { /* ignore */ }
+  let panel = document.getElementById('crash');
+  if (!panel) {
+    panel = document.createElement('div');
+    panel.id = 'crash';
+    panel.className = 'crash';
+    panel.innerHTML = `
+      <div class="crash-card">
+        <h2>Не удалось начать матч</h2>
+        <p class="crash-msg"></p>
+        <p class="crash-hint">Попробуй другую карту или перезапусти игру. Если не помогает — обнови приложение.</p>
+        <div class="crash-actions">
+          <button type="button" class="btn btn-primary" data-crash="retry">Попробовать снова</button>
+          <button type="button" class="btn" data-crash="menu">В меню</button>
+        </div>
+      </div>`;
+    document.body.appendChild(panel);
+    panel.addEventListener('click', (e) => {
+      const action = e.target?.dataset?.crash;
+      if (!action) return;
+      panel.classList.add('hidden');
+      if (action === 'menu') {
+        game.reset();
+        ui.showState('menu');
+      } else {
+        startGame();
+      }
+    });
+  }
+  const msg = panel.querySelector('.crash-msg');
+  if (msg) msg.textContent = err?.message ? String(err.message).slice(0, 240) : 'неизвестная ошибка';
+  panel.classList.remove('hidden');
+  ui.showState('menu');
 }
+
+function startGame() {
+  try {
+    sfx.init();
+    if (touch.enabled) enterImmersive();
+    input.releaseAllVirtual();
+    game.applyConfig(settings.gameConfig());
+    game.begin();
+    document.getElementById('crash')?.classList.add('hidden');
+    ui.showState('playing');
+    input.clear();
+  } catch (err) {
+    // карта могла оказаться битой в localStorage — тогда откатываемся на дефолт
+    const cfg = settings.gameConfig();
+    if (cfg.map !== 'green') {
+      settings.set('map', 'green');
+      try { game.applyConfig(settings.gameConfig()); game.begin(); ui.showState('playing'); return; } catch (e2) { showCrashPanel(e2); return; }
+    }
+    showCrashPanel(err);
+  }
+}
+
+// Любая необработанная ошибка тоже показывается человеку: молчаливый вылет
+// («выкинуло из игры») невозможно ни понять, ни сообщить о нём.
+window.addEventListener('error', (e) => {
+  const msg = String(e?.message || '');
+  // аудио/сеть/расширения браузера не ломают игру — их только пишем в консоль
+  if (!msg || /AudioContext|play\(\)|net::|Failed to fetch|Script error/i.test(msg)) return;
+  showCrashPanel(e?.error || new Error(msg));
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const msg = String(e?.reason?.message || e?.reason || '');
+  if (!msg || /AudioContext|play\(\)|net::|Failed to fetch/i.test(msg)) return;
+  showCrashPanel(e.reason instanceof Error ? e.reason : new Error(msg));
+});
 
 // Заставка идёт ПЕРЕД меню: меню уже собрано и стоит под оверлеем, поэтому
 // переход получается бесшовным — заставка гаснет, меню на месте.
