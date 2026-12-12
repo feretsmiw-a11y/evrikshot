@@ -6109,169 +6109,162 @@ def _intro_cache():
     return _MENU_CACHE["intro"]
 
 
-def draw_intro(screen, fonts, t):
-    """Вступление: камера летит сквозь лес к сундуку, он раскрывается вспышкой.
+def _draw_intro_title(screen, fonts, cx, cy, width, alpha):
+    """«EVRIK COMPANY»: золотое EVRIK + серебряное COMPANY с мягким свечением.
 
-    t — секунды с начала. Кадр детерминирован: одинаково в игре, тестах и на скриншотах.
+    Рисуем напрямую в кадр (а не готовым спрайтом): под наезд камеры спрайт
+    пришлось бы тянуть smoothscale-ом до 5×, и буквы превращались бы в кашу.
     """
-    far = _intro_cache()["far"]
-    p = clamp(t / 4.4, 0, 1)
-    ease = p * p * (3 - 2 * p)
-    open_t = clamp((t - 2.05) / 0.5, 0, 1)
-    flash = max(0.0, 1 - abs(t - 2.62) / 0.26)
-    text_t = clamp((t - 2.9) / 0.7, 0, 1)
-    shake = (math.sin(t * 54) * 7 + math.sin(t * 27) * 3) * flash
+    if width < 8 or alpha <= 0:
+        return
+    size = int(clamp(width * 0.125, 22, 150))
+    font = _bar_font(size)
+    gold = font.render("EVRIK", True, (255, 236, 178))
+    silver = font.render("COMPANY", True, (226, 236, 250))
+    gap = int(size * 0.34)
+    total = gold.get_width() + gap + silver.get_width()
+    x0 = int(cx - total / 2)
+    y0 = int(cy - max(gold.get_height(), silver.get_height()) / 2)
+    # лёгкое свечение по буквам (четыре смещённые копии, без «блина» под текстом)
+    if alpha > 40:
+        ghost_alpha = int(alpha * 0.16)
+        for word, dx in ((gold, 0), (silver, gold.get_width() + gap)):
+            for ox, oy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
+                ghost = word.copy()
+                ghost.set_alpha(ghost_alpha)
+                screen.blit(ghost, (x0 + dx + ox, y0 + oy))
+    gold.set_alpha(alpha)
+    silver.set_alpha(alpha)
+    screen.blit(gold, (x0, y0))
+    screen.blit(silver, (x0 + gold.get_width() + gap, y0))
 
-    # фон: наезд камеры (зум 1 → 2.4)
-    zoom = 1.0 + 0.72 * ease
-    fw, fh = far.get_size()
-    src_w, src_h = int(WIDTH / zoom), int(HEIGHT / zoom)
-    src = pygame.Rect(0, 0, src_w, src_h)
-    src.center = (int(fw / 2 + math.sin(t * 0.5) * 18 - 60 * ease), int(fh / 2 + 60 * ease))
-    src.clamp_ip(pygame.Rect(0, 0, fw, fh))
-    screen.blit(pygame.transform.smoothscale(far.subsurface(src), (WIDTH, HEIGHT)), (0, 0))
 
-    sx = WIDTH / 2 + shake
-    sy = HEIGHT * 0.66 + 6 * ease
-    scale = 0.9 + 0.35 * ease ** 1.3
-    body_w, body_h = 168 * scale, 96 * scale
-    # тень под сундуком и подсветка земли
-    shadow = pygame.Surface((int(body_w * 1.25), int(body_h * 0.4)), pygame.SRCALPHA)
-    pygame.draw.ellipse(shadow, (6, 12, 10, 96), shadow.get_rect())
-    screen.blit(shadow, (sx - shadow.get_width() / 2, sy + body_h * 0.5))
-    glow = pygame.Surface((int(body_w * 1.8), int(body_h * 1.0)), pygame.SRCALPHA)
-    for i in range(8):
-        a = int(20 * (0.55 + 0.45 * math.sin(t * 2)) * (1 - i / 8))
-        pygame.draw.ellipse(glow, (255, 208, 130, a), glow.get_rect().inflate(-i * 8, -i * 5))
-    screen.blit(glow, (sx - glow.get_width() / 2, sy - glow.get_height() / 2 + body_h * 0.3))
+def draw_intro(screen, fonts, t):
+    """Вход в приложение: камера наезжает на «EVRIK COMPANY» и влетает в буквы.
 
-    wood = (150, 104, 58)
-    body = pygame.Rect(0, 0, body_w, body_h)
-    body.center = (sx, sy)
-    # корпус
-    pygame.draw.rect(screen, (50, 34, 20), body.inflate(body_w * 0.07, body_h * 0.09), border_radius=int(8 * scale))
-    pygame.draw.rect(screen, wood, body, border_radius=int(6 * scale))
-    for i in range(3):
-        yy = body.top + body.height * (0.24 + i * 0.26)
-        pygame.draw.line(screen, shade(wood, -0.26), (body.left + body_w * 0.05, yy),
-                         (body.right - body_w * 0.05, yy), max(1, int(3 * scale)))
-    pygame.draw.rect(screen, shade(wood, 0.2), (body.left + body_w * 0.05, body.top + body_h * 0.08,
-                                                body_w * 0.9, body_h * 0.1), border_radius=int(3 * scale))
-    # крышка: стоит на петлях у задней кромки, открывается «в глубину» (трапеция)
-    lid_h = body_h * (0.44 + 0.56 * open_t)          # видимая высота крышки
-    inset = body_w * (0.02 + 0.12 * open_t)          # перспективное сужение вверх
-    back_y = body.top + 2
-    top_y = back_y - lid_h
-    lid_pts = [(body.left, back_y), (body.right, back_y),
-               (body.right - inset, top_y), (body.left + inset, top_y)]
-    pygame.draw.polygon(screen, (50, 34, 20), lid_pts)
-    # закрытая крышка — со скруглённым верхом, чтобы сундук не выглядел «двумя ящиками»
-    if open_t < 0.2:
-        cap = pygame.Surface((int(body_w + 8), int(lid_h * 0.5 + 8)), pygame.SRCALPHA)
-        pygame.draw.ellipse(cap, (50, 34, 20), cap.get_rect())
-        pygame.draw.ellipse(cap, shade(wood, 0.14),
-                            cap.get_rect().inflate(-6 * scale, -6 * scale))
-        cap.set_alpha(int(255 * (1 - open_t / 0.2)))
-        screen.blit(cap, (body.left - 4, top_y - lid_h * 0.28))
-    inner = [(body.left + 3 * scale, back_y - 1), (body.right - 3 * scale, back_y - 1),
-             (body.right - inset - 2 * scale, top_y + 2 * scale), (body.left + inset + 2 * scale, top_y + 2 * scale)]
-    pygame.draw.polygon(screen, shade(wood, 0.16 if open_t > 0.3 else 0.1), inner)
-    # внутренняя светлая сторона открытой крышки
-    if open_t > 0.15:
-        face = [(body.left + 6 * scale, top_y + 4 * scale), (body.right - 6 * scale, top_y + 4 * scale),
-                (body.right - inset * 0.6, top_y + lid_h * 0.5), (body.left + inset * 0.6, top_y + lid_h * 0.5)]
-        pygame.draw.polygon(screen, shade(wood, 0.34), face)
-    # поперечные доски
-    for k in (0.3, 0.62):
-        yy = back_y - lid_h * k
-        sp = inset * k
-        pygame.draw.line(screen, shade(wood, -0.22), (body.left + sp, yy), (body.right - sp, yy),
-                         max(1, int(2 * scale)))
-    # верхняя кромка и петли
-    pygame.draw.line(screen, (238, 206, 150), (body.left + inset, top_y), (body.right - inset, top_y),
-                     max(1, int(3 * scale)))
-    for hx in (body.left + body_w * 0.16, body.right - body_w * 0.16):
-        pygame.draw.circle(screen, (226, 192, 128), (int(hx), int(back_y)), max(2, int(3 * scale)))
-    # свет из открытой крышки — поверх корпуса, чтобы читался объём
-    if open_t > 0.05:
-        slit = pygame.Surface((int(body_w * 0.94), int(body_h * 0.34)), pygame.SRCALPHA)
-        pygame.draw.ellipse(slit, (255, 246, 196, int(235 * open_t)), slit.get_rect())
-        screen.blit(slit, (sx - slit.get_width() / 2, body.top - slit.get_height() * 0.55))
-        shaft = pygame.Surface((int(body_w * 0.7), int(250 * open_t)), pygame.SRCALPHA)
-        hgt = shaft.get_height()
+    Сцена та же, что в веб-версии: студийный свет, сетка перспективы, эмблема,
+    название и «представляет» по буквам. К финалу — вспышка и меню на месте.
+    Кадр детерминирован: одинаково в игре, тестах и на скриншотах.
+    """
+    p = clamp(t / INTRO_TOTAL, 0, 1)
+    # камера: медленный наезд до 58 %, затем разгон «сквозь» текст
+    if p < 0.58:
+        ease = (p / 0.58) ** 1.25
+        zoom = 0.52 + 0.51 * ease
+    else:
+        k = (p - 0.58) / 0.42
+        zoom = 1.03 + 3.6 * (k ** 2.1)
+    flash = clamp((p - 0.845) / 0.075, 0, 1) * (1 - clamp((p - 0.93) / 0.07, 0, 1))
+    fade = 1.0 - clamp((p - 0.9) / 0.1, 0, 1)
+
+    # ---------- фон: студийный свет и сетка перспективы ---------------------
+    screen.fill((5, 8, 15))
+    # наезд камеры на свет: пятно растёт и уходит за кадр вместе с текстом
+    for i in range(14):
+        k = i / 13
+        rad = int(min(WIDTH, HEIGHT) * (0.16 + k * 0.34) * (0.85 + zoom * 0.35))
+        a = int(7 * (1 - k) ** 1.3 * (1 - clamp((p - 0.55) / 0.45, 0, 1)))
+        if a > 0 and rad > 2:
+            ring = pygame.Surface((rad * 2, rad * 2), pygame.SRCALPHA)
+            pygame.draw.circle(ring, (96, 136, 200, a), (rad, rad), rad)
+            pygame.draw.circle(ring, (255, 200, 110, a // 2), (rad, rad), int(rad * 0.5))
+            screen.blit(ring, (int(WIDTH / 2 - rad), int(HEIGHT * 0.46 - rad)))
+
+    # сетка: масштаб = ощущение движения камеры
+    step = max(20, int(88 * (1.65 - 1.1 * clamp(p / 0.7, 0, 1))))
+    ga = int(20 * (1 - clamp((p - 0.62) / 0.32, 0, 1)))
+    if ga > 0:
+        grid = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        xx = WIDTH / 2 % step
+        while xx < WIDTH:
+            pygame.draw.line(grid, (255, 255, 255, ga), (int(xx), 0), (int(xx), HEIGHT))
+            xx += step
+        yy = HEIGHT / 2 % step
+        while yy < HEIGHT:
+            pygame.draw.line(grid, (255, 255, 255, ga), (0, int(yy)), (WIDTH, int(yy)))
+            yy += step
+        # мягкая маска: сетка тает к краям, центр остаётся чистым
+        mask = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        mask.fill((255, 255, 255, 255))
         for i in range(22):
-            a = int(30 * open_t * (1 - i / 22) ** 1.15)
-            wob = math.sin(t * 3 + i * 0.4) * 6
-            pygame.draw.polygon(shaft, (255, 238, 178, a),
-                                [(0, hgt), (shaft.get_width(), hgt),
-                                 (shaft.get_width() * (0.36 - i * 0.006) + wob, 0),
-                                 (shaft.get_width() * (0.6 + i * 0.004) + wob, 0)])
-        screen.blit(shaft, (sx - shaft.get_width() / 2, body.top - hgt))
-    # металлические полосы корпуса — сундук читается как «лут», а не картон
-    for bx_ in (body.left + body_w * 0.14, body.right - body_w * 0.14):
-        pygame.draw.rect(screen, (92, 74, 44), (bx_, body.top + 3 * scale, max(3, 7 * scale), body_h - 6 * scale),
-                         border_radius=2)
-        pygame.draw.line(screen, (168, 138, 84), (bx_ + 1, body.top + 5 * scale),
-                         (bx_ + 1, body.bottom - 5 * scale), 1)
-    pygame.draw.rect(screen, (168, 138, 84), body, max(1, int(2 * scale)), border_radius=int(6 * scale))
-    # рой искр из сундука
-    rnd = random.Random(99)
-    if open_t > 0:
-        for i in range(80):
-            ang = rnd.uniform(0, math.tau)
-            spd = rnd.uniform(0.35, 1.0)
-            life = clamp((t - 2.05) * spd * 1.25, 0, 1)
-            if life <= 0:
-                continue
-            px = sx + math.cos(ang) * (20 * scale + 520 * life * spd)
-            py = sy + math.sin(ang) * (14 * scale + 360 * life * spd) - 80 * life
-            if 0 < px < WIDTH and 0 < py < HEIGHT:
-                pygame.draw.circle(screen, (255, 232, 168), (int(px), int(py)), max(1, int(3 * (1 - life) + 1)))
-    # «скорость»: короткие штрихи из центра на подлёте
-    if t < 2.1:
-        speed_k = clamp(t / 1.8, 0, 1) * (1 - clamp((t - 1.7) / 0.4, 0, 1))
-        for i in range(24):
-            ang = i * math.tau / 24 + 0.3
-            d0 = 300 + (i * 57 % 320)
-            d1 = d0 + 30 + 120 * speed_k
-            a = int(48 * speed_k)
-            if a > 0:
-                pygame.draw.line(screen, (226, 236, 214),
-                                 (sx + math.cos(ang) * d0, sy + math.sin(ang) * d0 * 0.7),
-                                 (sx + math.cos(ang) * d1, sy + math.sin(ang) * d1 * 0.7), 2)
-    # вспышка
+            a = int(255 * (i / 22) ** 0.75)
+            pygame.draw.ellipse(mask, (255, 255, 255, 255 - a),
+                                pygame.Rect(-i * 46, -i * 30, WIDTH + i * 92, HEIGHT + i * 60))
+        grid.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        screen.blit(grid, (0, 0))
+
+    # ---------- сцена: эмблема, название, линия, «представляет» -------------
+    scene = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    cx, cy = WIDTH / 2, HEIGHT / 2
+    # эмблема (тот же шестиугольник, что в меню)
+    mark_a = clamp(p / 0.18, 0, 1) * (1 - clamp((p - 0.72) / 0.14, 0, 1))
+    if mark_a > 0.01:
+        ms = int(46 * (0.9 + 0.1 * clamp(p / 0.3, 0, 1)))
+        mx, my = int(cx), int(cy - 78 - (1 - clamp(p / 0.22, 0, 1)) * 16)
+        col = (255, 209, 102)
+        pts = [(mx, my - ms), (mx + ms * 0.87, my - ms * 0.5), (mx + ms * 0.87, my + ms * 0.5),
+               (mx, my + ms), (mx - ms * 0.87, my + ms * 0.5), (mx - ms * 0.87, my - ms * 0.5)]
+        pygame.draw.polygon(scene, (*col, int(235 * mark_a)), pts, 3)
+        for i, yy in enumerate((-0.34, 0, 0.34)):
+            ln = ms * (0.9 - i * 0.18)
+            pygame.draw.line(scene, (*col, int(215 * mark_a)),
+                             (int(mx - ln / 2), int(my + ms * yy)), (int(mx + ln / 2), int(my + ms * yy)), 3)
+
+    # название: ширина = наезд камеры, кегль пересчитывается, а не тянется
+    base_w = min(WIDTH * 0.78, 900)
+    _draw_intro_title(screen, fonts, cx, cy, base_w * zoom,
+                      int(255 * clamp(p / 0.12, 0, 1) * fade) if p < 0.99 else 0)
+
+    # линия под названием: разъезжается в стороны
+    rule_a = clamp((p - 0.16) / 0.12, 0, 1) * (1 - clamp((p - 0.74) / 0.16, 0, 1))
+    if rule_a > 0.02:
+        rw = int(min(WIDTH * 0.52, 420) * (0.15 + 0.85 * clamp((p - 0.16) / 0.16, 0, 1)) * (1 + 0.9 * clamp((p - 0.7) / 0.2, 0, 1)))
+        ry = int(cy + 58)
+        for i in range(3):
+            a = int(90 * rule_a / (i + 1))
+            pygame.draw.line(scene, (255, 209, 102, a), (int(cx - rw / 2), ry + i), (int(cx + rw / 2), ry + i), 1)
+
+    # «представляет» печатается по буквам
+    word = "ПРЕДСТАВЛЯЕТ"
+    letter_font = fonts.mid
+    widths = [letter_font.size(ch)[0] for ch in word]
+    spacing = 10
+    total_w = sum(widths) + spacing * (len(word) - 1)
+    start_x = cx - total_w / 2
+    for i, ch in enumerate(word):
+        appear = clamp((t - 0.9 - i * 0.032) / 0.34, 0, 1)
+        if appear <= 0:
+            start_x += widths[i] + spacing
+            continue
+        srf = letter_font.render(ch, True, (226, 234, 246))
+        srf.set_alpha(int(200 * appear * (1 - clamp((p - 0.78) / 0.16, 0, 1))))
+        scene.blit(srf, (int(start_x), int(cy + 78 + (1 - appear) * 8)))
+        start_x += widths[i] + spacing
+
+    screen.blit(scene, (0, 0))
+
+    # сцена гаснет ДО вспышки: буквы уходят «за камеру», кадр не рвётся
+    scene_fade = 1.0 - clamp((p - 0.84) / 0.08, 0, 1)
+    if scene_fade < 1.0:
+        veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        veil.fill((5, 8, 15, int(235 * (1 - scene_fade))))
+        screen.blit(veil, (0, 0))
+
+    # ---------- финал: вспышка и растворение в меню -------------------------
     if flash > 0:
         fl = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        fl.fill((255, 244, 212, int(120 * flash)))
+        fl.fill((255, 244, 214, int(232 * flash)))
         screen.blit(fl, (0, 0))
-
-    # заголовок на тёмной подложке
-    if text_t > 0:
-        k = text_t
-        title = fonts.big.render("ЭВРИКШОТ", True, (255, 244, 214))
-        ty = HEIGHT * 0.12 - (1 - k) * 22
-        plate = pygame.Surface((title.get_width() + 80, 112), pygame.SRCALPHA)
-        pygame.draw.rect(plate, (8, 14, 20, int(160 * k)), plate.get_rect(), border_radius=16)
-        pygame.draw.rect(plate, (255, 196, 96, int(70 * k)), plate.get_rect(), 2, border_radius=16)
-        screen.blit(plate, (WIDTH / 2 - plate.get_width() / 2, ty - 14))
-        for off in ((4, 4), (-4, 4), (4, -4), (-4, -4)):
-            sh = fonts.big.render("ЭВРИКШОТ", True, (255, 186, 88))
-            sh.set_alpha(int(90 * k))
-            screen.blit(sh, (WIDTH / 2 - title.get_width() / 2 + off[0], ty + off[1]))
-        title.set_alpha(int(255 * k))
-        screen.blit(title, (WIDTH / 2 - title.get_width() / 2, ty))
-        sub = fonts.mid.render("30 бойцов · один выживший", True, (232, 220, 190))
-        sub.set_alpha(int(240 * k))
-        screen.blit(sub, (WIDTH / 2 - sub.get_width() / 2, ty + 74))
-    if t > 3.1:
-        a = int(180 + 60 * math.sin(t * 4))
-        hint = fonts.mid.render("нажми любую клавишу", True, (252, 246, 226))
+    if p > 0.9:
+        veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        veil.fill((4, 7, 13, int(255 * clamp((p - 0.9) / 0.1, 0, 1))))
+        screen.blit(veil, (0, 0))
+    if t > INTRO_TOTAL * 0.72:
+        a = int(150 + 70 * math.sin(t * 5))
+        hint = fonts.mid.render("нажми любую клавишу", True, (250, 246, 232))
         hint.set_alpha(a)
-        plate_h = pygame.Surface((hint.get_width() + 34, 32), pygame.SRCALPHA)
-        pygame.draw.rect(plate_h, (8, 14, 20, 175), plate_h.get_rect(), border_radius=16)
-        screen.blit(plate_h, (WIDTH / 2 - plate_h.get_width() / 2, HEIGHT - 76))
-        screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 71))
-    return t >= 4.6
+        screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 42))
+    return t >= INTRO_TOTAL
 
 
 def _menu_backdrop():
@@ -6719,6 +6712,8 @@ def _draw_menu_settings(screen, fonts, rects, settings):
 
 
 VICTORY_BOOM_T = 10.0      # через сколько секунд после победы проявляется статистика
+INTRO_TOTAL = 5.2          # вход в приложение: наезд камеры на «EVRIK COMPANY»
+MENU_FADE_S = 0.85         # сколько секунд меню проявляется после заставки
 
 
 def _victory_progress(game):
@@ -7516,6 +7511,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     # вступление при запуске приложения: камера летит к сундуку
     intro_t = 0.0
     intro_active = not demo
+    menu_fade = 1.0            # плавный переход заставки в меню
     running = True
     while running:
         # 0 = «без лимита». Раньше 0 превращался в 60 (или, из-за max(24, ...),
@@ -7537,7 +7533,8 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             if event.type == pygame.QUIT:
                 running = False
             elif intro_active and event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
-                # любая клавиша пропускает вступление; Enter сразу запускает матч
+                # любая клавиша/клик листает заставку вперёд: это то же самое,
+                # что «Пропустить» в веб-версии (в меню в итоге придём так же)
                 start_now = event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)
                 intro_active = False
                 if start_now and game.state == "menu":
@@ -7832,12 +7829,21 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
         if intro_active:
             intro_t += raw_dt
             if draw_intro(screen, view.fonts, intro_t):
+                # после вспышки картинка уже тёмная — меню проявляется из темноты,
+                # поэтому финальный кадр заставки плавно «протравливается» в меню
+                menu_fade = 1.0
                 intro_active = False
         elif game.state == "menu":
             draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode,
                       settings={**game.profile.get("settings", {}), "map": game.map_id, "game": game,
                                 "flash": menu_flash if menu_flash_t > 0 else ""}, tab=menu_tab)
             menu_flash_t = max(0.0, menu_flash_t - raw_dt)
+            if menu_fade > 0:
+                menu_fade = max(0.0, menu_fade - raw_dt / MENU_FADE_S)
+                if menu_fade > 0:
+                    veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+                    veil.fill((5, 8, 15, int(255 * menu_fade)))
+                    screen.blit(veil, (0, 0))
         else:
             view.quality = game.setting("quality", "high")
             view.hide_hud = game.state in ("won", "dead")

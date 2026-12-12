@@ -6,13 +6,14 @@
 //
 // Правила:
 //   • показывается один раз за сессию (в меню возвращает только «Пропустить»);
+//   • длительность задаётся здесь, а сама анимация — в style.css;
 //   • уважает prefers-reduced-motion — тогда просто мягкое появление;
 //   • запускается и на телефоне, и на компьютере: длительность зависит от
 //     размера экрана, чтобы заставка не «съедала» время на медленной загрузке.
 
 const KEY = 'evrik-intro-seen-2.3';
 
-const FULL_MS = 4200;      // полный пролёт камеры
+const FULL_MS = 5200;      // полный пролёт камеры (наезд → влёт в текст)
 const TAP_MS = 1500;       // после тапа/клика — быстрое завершение
 
 function prefersReduced() {
@@ -33,9 +34,27 @@ export function playIntro() {
   sessionStorage.setItem(KEY, '1');
 
   const reduced = prefersReduced();
-  const total = reduced ? 1400 : FULL_MS;
+  // на телефоне тот же сценарий, но короче: в дороге не хочется ждать 5 секунд
+  const compact = typeof matchMedia === 'function' && matchMedia('(max-width: 560px)').matches;
+  const total = reduced ? 1400 : compact ? 4200 : FULL_MS;
   root.classList.remove('done');
   root.style.setProperty('--intro-ms', `${total}ms`);
+
+  // Поле «представляет» печатается по буквам, как в трейлере: буквы
+  // раскрываются волной, но текст остаётся доступным для скринридера.
+  const sub = root.querySelector('.intro-sub');
+  if (sub && !reduced) {
+    const text = (sub.textContent || '').trim();
+    sub.setAttribute('aria-label', text);
+    sub.textContent = '';
+    for (const [i, ch] of [...text].entries()) {
+      const span = document.createElement('span');
+      span.textContent = ch === ' ' ? '\u00a0' : ch;
+      span.setAttribute('aria-hidden', 'true');
+      span.style.setProperty('--i', String(i));
+      sub.appendChild(span);
+    }
+  }
 
   return new Promise((resolve) => {
     let done = false;
@@ -45,7 +64,7 @@ export function playIntro() {
       root.classList.add('done');
       // Даём CSS-анимации затухания доехать и убираем слой из DOM:
       // он больше не должен ловить тапы по меню.
-      setTimeout(() => root.remove(), 620);
+      setTimeout(() => root.remove(), 760);
       resolve();
     };
 
