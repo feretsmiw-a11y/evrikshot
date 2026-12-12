@@ -1326,7 +1326,7 @@ def test_settings_parity() -> None:
     check("ограничитель кадра по умолчанию 60", int(defaults["fps_limit"]) == 60)
     check("свет и эффекты включены по умолчанию", bool(defaults["post_fx"]) is True)
     rows = {ident for ident, _r, _k in G.settings_rows()}
-    for ident in ("show_fps", "post_fx", "detail", "fps:24", "fps:60", "fps:120", "fps:0",
+    for ident in ("show_fps", "post_fx", "detail", "fps:30", "fps:60", "fps:120", "fps:0",
                   "quality:low", "quality:medium", "quality:high"):
         check(f"элемент настроек «{ident}» кликабелен", ident in rows)
     # «без лимита» не должно превращаться в 60 при чтении настройки
@@ -1334,6 +1334,36 @@ def test_settings_parity() -> None:
     saved.set_setting("fps_limit", 0)
     check("без лимита сохраняется как 0, а не как 60",
           int(saved.setting("fps_limit", 60) or 0) == 0, str(saved.setting("fps_limit")))
+
+
+def test_hud_layout() -> None:
+    """Верх HUD не наезжает сам на себя: одна плашка, миникарта, лента боя.
+
+    Регресс 2.5.0: по центру кадра стояла крупная карточка шторма, а шторм,
+    опыт и рывок шли столбиком и перекрывали обзор. Теперь верх — одна
+    компактная плашка, и все прямоугольники берутся из hud_top_geometry().
+    """
+    top = G.hud_top_geometry()
+    pill, mini, feed = top["pill"], top["minimap"], top["feed"]
+
+    check("плашка HUD в экране",
+          0 <= pill.x and pill.right <= G.WIDTH and 0 <= pill.y and pill.bottom <= G.HEIGHT,
+          str(pill))
+    check("плашка HUD компактная, а не во весь экран", pill.width <= G.WIDTH * 0.5,
+          f"{pill.width} px из {G.WIDTH}")
+    check("миникарта не пересекается с плашкой", not mini.colliderect(pill))
+    check("миникарта в экране", mini.right <= G.WIDTH and mini.bottom <= G.HEIGHT)
+    check("лента боя не накрывает плашку", feed.top >= pill.bottom)
+    check("лента боя не пересекается с миникартой", not feed.colliderect(mini))
+    check("лента боя в левой половине экрана", feed.right <= G.WIDTH * 0.5)
+    # карточки шторма по центру больше нет: между плашкой и центром кадра пусто
+    check("под плашкой по центру нет панелей", top["below"] < G.HEIGHT * 0.3,
+          f"низ плашки {pill.bottom}")
+
+    # выбор ограничителя кадра: те же 4 варианта, что в веб-версии, и порядок тот же
+    fps_ids = [ident for ident, _r, kind in G.settings_rows() if kind == "seg" and ident.startswith("fps:")]
+    check("ограничитель кадра: без лимита, 30, 60, 120",
+          fps_ids == ["fps:0", "fps:30", "fps:60", "fps:120"], str(fps_ids))
 
 
 def test_gamedata_parity():
@@ -1356,6 +1386,7 @@ TESTS = [
     ("мир", test_world),
     ("строительство", test_building),
     ("бой и шторм", test_combat_and_storm),
+    ("HUD", test_hud_layout),
     ("финал матча", test_win_condition),
     ("лут", test_loot),
     ("новые механики", test_new_systems),

@@ -372,6 +372,9 @@ export class Renderer {
 
   draw(game, dt, touch) {
     this.time = game.time;
+    // Раскладку HUD выбираем по режиму управления, а не только по ширине окна:
+    // телефон в ландшафте (844×390) — всё ещё тач, но vw > 700.
+    this.touchMode = !!game.touchMode;
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.vw, this.vh);
@@ -483,9 +486,8 @@ export class Renderer {
 
     // HUD
     if (game.state === 'playing' || game.state === 'dead' || game.state === 'won') {
-      this._drawStormBar(ctx, game);
-      this._drawMinimap(ctx, game);
       this._drawTopBar(ctx, game);
+      this._drawMinimap(ctx, game);
       this._drawLevelDash(ctx, game);
       this._drawHotbar(ctx, game);
       this._drawFeed(ctx, game);
@@ -1475,63 +1477,147 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------------ HUD
+  /** Верх HUD: ОДНА компактная плашка — живые, убийства, шторм и опыт. */
   _drawTopBar(ctx, game) {
-    const cx = this.vw / 2;
+    const hud = this._hudTop();
+    const p = game.player;
+    const s = game.storm;
+    const inStorm = s.state === 'shrink';
+    const phase = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
+    const k = inStorm
+      ? 1 - s.timer / Math.max(0.001, s.shrinkDur)
+      : 1 - s.timer / Math.max(0.001, phase.wait);
+    const pillW = hud.pillW;
+    const pillH = hud.pillH;
+    const x0 = hud.pillCX - pillW / 2;
+    const y0 = hud.pillTop;
+    const portrait = hud.portrait;
+
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // alive + kills pill
-    const hud = this._hudTop();
-    if (hud.portrait) { ctx.restore(); return; }   // в портрете числа живут в карточке
-    const pillW = hud.touch ? Math.min(210, this.vw - 130) : 210;
-    const pillH = hud.pillH;
-    const pillY = hud.pillTop;
-    this._pill(cx - pillW / 2, pillY, pillW, pillH, 'rgba(12,16,26,0.74)');
-    const midY = pillY + pillH / 2;
-    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
-    ctx.beginPath();
-    ctx.moveTo(cx, pillY + 12);
-    ctx.lineTo(cx, pillY + pillH - 12);
-    ctx.stroke();
-    const numY = midY - 6;
-    const labY = midY + 10;
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '900 21px system-ui, sans-serif';
-    ctx.fillText(`${game.aliveCount}`, cx - 52, numY);
-    ctx.fillStyle = '#9aa7b8';
-    ctx.font = '800 9px system-ui, sans-serif';
-    ctx.fillText('ЖИВЫХ', cx - 52, labY);
-    ctx.fillStyle = '#ffd166';
-    ctx.font = '900 21px system-ui, sans-serif';
-    ctx.fillText(`${game.kills}`, cx + 52, numY);
-    ctx.fillStyle = '#9aa7b8';
-    ctx.font = '800 9px system-ui, sans-serif';
-    ctx.fillText('УБИЙСТВ', cx + 52, labY);
-    // small people icon (alive) and crosshair icon (kills)
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.beginPath();
-    ctx.arc(cx - 92, numY, 4.6, 0, TAU);
+    // стеклянная плашка с мягкой тенью
+    this._pill(x0, y0, pillW, pillH, 'rgba(10,15,25,0.72)');
+    const bg = ctx.createLinearGradient(0, y0, 0, y0 + pillH);
+    bg.addColorStop(0, 'rgba(24,32,48,0.55)');
+    bg.addColorStop(1, 'rgba(12,18,30,0.35)');
+    ctx.fillStyle = bg;
+    roundRect(ctx, x0 + 1, y0 + 1, pillW - 2, pillH - 2, pillH / 2 - 1);
     ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(cx - 99, labY);
-    ctx.quadraticCurveTo(cx - 92, numY + 4, cx - 85, labY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,209,102,0.65)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(cx + 12, midY, 6, 0, TAU);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx + 12, midY - 8); ctx.lineTo(cx + 12, midY - 4);
-    ctx.moveTo(cx + 12, midY + 5); ctx.lineTo(cx + 12, midY + 9);
-    ctx.moveTo(cx + 4, midY); ctx.lineTo(cx + 8, midY);
-    ctx.moveTo(cx + 16, midY); ctx.lineTo(cx + 20, midY);
+    ctx.strokeStyle = inStorm ? 'rgba(255,124,224,0.38)' : 'rgba(255,255,255,0.11)';
+    ctx.lineWidth = 1;
+    roundRect(ctx, x0 + 0.5, y0 + 0.5, pillW - 1, pillH - 1, pillH / 2);
     ctx.stroke();
 
-    // Таймер и полоса шторма живут в центральной карточке (_drawStormBar):
-    // здесь только плашка «живых / убийств», чтобы HUD не дублировался.
+    // ---- левая часть: живые / убийства --------------------------------
+    const colW = portrait ? 58 : Math.min(84, pillW * 0.26);
+    const numY = y0 + (portrait ? 17 : 20);
+    const labY = numY + 14;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 ${portrait ? 17 : 19}px system-ui, sans-serif`;
+    ctx.fillText(`${game.aliveCount}`, x0 + colW * 0.5, numY);
+    ctx.fillStyle = '#9aa7b8';
+    ctx.font = '800 8px system-ui, sans-serif';
+    ctx.fillText('ЖИВЫХ', x0 + colW * 0.5, labY);
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath();
+    ctx.moveTo(x0 + colW, y0 + 9);
+    ctx.lineTo(x0 + colW, y0 + pillH - 9);
+    ctx.stroke();
+    ctx.fillStyle = '#ffd166';
+    ctx.font = `900 ${portrait ? 17 : 19}px system-ui, sans-serif`;
+    ctx.fillText(`${game.kills}`, x0 + colW * 1.5, numY);
+    ctx.fillStyle = '#9aa7b8';
+    ctx.font = '800 8px system-ui, sans-serif';
+    ctx.fillText('УБИЙСТВ', x0 + colW * 1.5, labY);
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath();
+    ctx.moveTo(x0 + colW * 2, y0 + 9);
+    ctx.lineTo(x0 + colW * 2, y0 + pillH - 9);
+    ctx.stroke();
+
+    // ---- правая часть: шторм + опыт -----------------------------------
+    const rx0 = x0 + colW * 2 + (portrait ? 9 : 12);
+    const rx1 = x0 + pillW - (portrait ? 11 : 14);
+    const rw = rx1 - rx0;
+    const timerText = formatTime(Math.ceil(s.timer));
+    const stormLabel = inStorm ? `СЖИМАЕТСЯ ${timerText}` : `ШТОРМ ${timerText}`;
+    const stormY = portrait ? y0 + 11 : y0 + 13;
+
+    if (portrait) {
+      // Портрет: книзу места мало — «УР N» уходит на вторую строку
+      // (вместо подписи «РЫВОК»), поэтому в одну строку ничего не слипается.
+      ctx.textAlign = 'left';
+      ctx.font = '900 10px system-ui, sans-serif';
+      ctx.fillStyle = inStorm ? '#ffb3f0' : '#d3c4ff';
+      ctx.fillText(stormLabel, rx0, stormY);
+      if (p) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#ffd166';
+        ctx.fillText(`УР ${p.level || 1}`, rx1, stormY);
+      }
+      ctx.fillStyle = 'rgba(30,26,48,0.9)';
+      roundRect(ctx, rx0, stormY + 8, rw, 3.5, 1.75);
+      ctx.fill();
+      ctx.fillStyle = inStorm ? '#ff7ce0' : '#9f7cff';
+      roundRect(ctx, rx0, stormY + 8, rw * clamp(k, 0, 1), 3.5, 1.75);
+      ctx.fill();
+      if (p) {
+        const need = 120 * Math.max(1, p.level || 1);
+        const xpK = clamp((p.xp || 0) / need, 0, 1);
+        const ready = 1 - clamp((p.dashCd || 0) / 1.6, 0, 1);
+        ctx.fillStyle = 'rgba(24,32,46,0.95)';
+        roundRect(ctx, rx0, stormY + 16, rw, 3.5, 1.75);
+        ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        roundRect(ctx, rx0, stormY + 16, rw * xpK, 3.5, 1.75);
+        ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.font = '800 8px system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(150,168,190,0.95)';
+        ctx.fillText(`${Math.round(p.xp || 0)} / ${Math.round(need)}`, rx0, stormY + 27);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = ready >= 1 ? '#96dcff' : '#7d8ea3';
+        ctx.fillText(ready >= 1 ? 'РЫВОК ГОТОВ' : `РЫВОК ${(p.dashCd || 0).toFixed(1)}`, rx1, stormY + 27);
+      }
+      ctx.restore();
+      return;
+    }
+
+    ctx.textAlign = 'left';
+    ctx.font = '900 10px system-ui, sans-serif';
+    ctx.fillStyle = inStorm ? '#ffb3f0' : '#d3c4ff';
+    ctx.fillText(stormLabel, rx0, stormY);
+    if (p) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText(`УР ${p.level || 1}`, rx1, stormY);
+    }
+    ctx.fillStyle = 'rgba(30,26,48,0.9)';
+    roundRect(ctx, rx0, y0 + 21, rw, 4, 2);
+    ctx.fill();
+    ctx.fillStyle = inStorm ? '#ff7ce0' : '#9f7cff';
+    roundRect(ctx, rx0, y0 + 21, rw * clamp(k, 0, 1), 4, 2);
+    ctx.fill();
+    if (p) {
+      const need = 120 * Math.max(1, p.level || 1);
+      const xpK = clamp((p.xp || 0) / need, 0, 1);
+      const ready = 1 - clamp((p.dashCd || 0) / 1.6, 0, 1);
+      ctx.fillStyle = 'rgba(24,32,46,0.95)';
+      roundRect(ctx, rx0, y0 + 30, rw, 3.5, 1.75);
+      ctx.fill();
+      ctx.fillStyle = '#ffd166';
+      roundRect(ctx, rx0, y0 + 30, rw * xpK, 3.5, 1.75);
+      ctx.fill();
+      ctx.textAlign = 'left';
+      ctx.font = '800 8px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(150,168,190,0.95)';
+      ctx.fillText(`${Math.round(p.xp || 0)} / ${Math.round(need)}`, rx0, y0 + 42);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = ready >= 1 ? '#96dcff' : '#7d8ea3';
+      ctx.fillText(ready >= 1 ? 'РЫВОК ГОТОВ' : `РЫВОК ${(p.dashCd || 0).toFixed(1)}`, rx1, y0 + 42);
+    }
     ctx.restore();
   }
 
@@ -1548,8 +1634,6 @@ export class Renderer {
       goal = 'патроны на нуле — ищи жёлтые ящики или сундуки';
     } else if (p.hp < 45 && !p.inStorm) {
       goal = 'мало здоровья: F у аптечки или сундука';
-    } else if (p.inStorm && game.storm.state === 'shrink') {
-      goal = 'ты в шторме — беги к центру';
     }
     if (!goal) return;
     ctx.save();
@@ -1558,7 +1642,7 @@ export class Renderer {
     // подсказка живёт ПОД карточкой шторма, а не на фиксированной высоте —
     // иначе на телефоне она ложилась прямо на полосу опыта
     const hud = this._hudTop();
-    const y = hud.cardTop + hud.cardH + 18;
+    const y = hud.goalTop;
     // длинный текст не должен вылезать за экран: переносим по словам
     const maxW = this.vw - 24;
     ctx.font = `${hud.portrait ? 10.5 : 11}px system-ui, sans-serif`;
@@ -1592,169 +1676,77 @@ export class Renderer {
    * друга (мини-карта, «живых/убийств», карточка шторма и лента боя).
    */
   _hudTop() {
-    const touch = this.vw < 700;
+    const touch = this.touchMode === undefined ? this.vw < 700 : !!this.touchMode;
     const pad = touch ? 10 : 14;
-    // Портретный телефон — самый тесный случай: миникарта, «живых/убийств» и
-    // карточка шторма физически не влезают в одну строку. Там статистика
-    // переезжает ВНУТРЬ карточки, а карточка встаёт под миникартой.
+    // Портретный телефон — самый тесный случай. Раскладка, которая не
+    // наезжает сама на себя: плашка на всю ширину сверху, под ней слева
+    // миникарта, справа кнопки паузы/звука (их двигает CSS), ниже — лента.
     const portrait = touch && this.vh > this.vw;
-    const mini = touch
-      ? (portrait ? clamp(this.vw * 0.26, 84, 110) : Math.min(132, this.vw * 0.30))
-      : Math.min(190, this.vw * 0.2);
-    const topH = touch ? 44 : 46;
-    const cardH = portrait ? 126 : 104;
-    const cardTop = portrait ? pad + mini + 8 : pad + topH + (touch ? 8 : 20);
-    const cardW = portrait ? Math.min(248, this.vw - 20) : (touch ? Math.min(226, this.vw - 24) : 236);
+    const contentW = this.vw - 2 * pad;
+    const pillH = portrait ? 52 : (touch ? 50 : 56);
+    const mini = portrait
+      ? clamp(this.vw * 0.30, 90, 118)
+      : Math.min(touch ? 120 : 190, this.vw * (touch ? 0.27 : 0.2));
+    // портрет — во всю ширину; ландшафт и ПК — компактная плашка по центру,
+    // иначе на 844×390 она растягивалась почти на весь экран
+    // в ландшафте миникарта прижата к левому краю — плашку сужаем с двух
+    // сторон, иначе на 640×360 она на пару пикселей наезжала на карту
+    const pillW = portrait
+      ? Math.max(240, contentW)
+      : Math.max(240, Math.min(372, contentW - 2 * (mini + 16)));
+    const miniTop = pad + pillH + 10;
+    // В портрете под миникартой идут лента боя и объявления — в этом порядке
+    // и без пересечений. В ландшафте лента уходит вправо от миникарты.
+    // название зоны печатается под миникартой (+12 от её низа, высота ~9 px),
+    // поэтому лента начинается только через 34 px — иначе строка ленты
+    // накрывала название зоны
+    const feedTop = portrait ? miniTop + mini + 34 : (touch ? pad + pillH + 54 : pad + pillH + 10);
+    const announceTop = portrait ? feedTop + 3 * 24 + 10 : pad + pillH + 10;
     return {
       touch,
       portrait,
+      pad,
       pillTop: pad,
-      pillH: topH,
-      cardTop,
-      cardH,
-      cardW,
-      // где показывать DOM-объявления (победа, урон, события матча)
-      announceTop: cardTop + cardH + 14,
+      pillH,
+      pillW,
+      pillCX: portrait ? pad + pillW / 2 : this.vw / 2,
       miniSize: mini,
-      // лента боя никогда не лезет под карточку или миникарту
-      // лента боя уходит ниже объявлений: они не должны накладываться друг на друга
-      feedTop: cardTop + cardH + 54,
+      // на тач-ландшафте кнопки паузы/звука стоят в правом верхнем углу —
+      // миникарта уходит под них, чтобы не пересекаться
+      minimapX: portrait ? pad : (touch ? pad : this.vw - mini - 14),
+      minimapY: portrait ? miniTop : (touch ? pad : pad),
+      feedTop,
+      feedLeft: portrait ? 18 : (touch ? pad + mini + 14 : 18),
+      feedMaxW: portrait ? Math.min(this.vw - 36, 420) : Math.min(this.vw - 170, 420),
+      // ниже этой границы лента не рисуется — иначе наезжает на объявления
+      feedLimit: portrait ? announceTop - 10 : this.vh * 0.62,
+      announceTop,
+      // подсказка-цель: в портрете она идёт ПОД блоком объявлений (иначе
+      // «ТЫ В ШТОРМЕ» печаталось поверх «Лавина устранил Дизель»)
+      goalTop: portrait ? announceTop + 86 : announceTop + 34,
+      stormWarnTop: portrait ? announceTop + 86 + 40 : 0,
     };
   }
 
   /** Y, ниже которого DOM-объявления не залезают на HUD (см. UI.announce). */
+  /** Y для DOM-предупреждения «ТЫ В ШТОРМЕ»; 0 — позицию задаёт CSS. */
+  hudStormWarnTop() {
+    return this._hudTop().stormWarnTop ?? 0;
+  }
+
   hudAnnounceTop() {
     const hud = this._hudTop();
     return hud.announceTop;
   }
 
-  _drawStormBar(ctx, game) {
-    const s = game.storm;
-    const p = game.player;
-    const cx = this.vw / 2;
-    const hud = this._hudTop();
-    const cardW = hud.cardW;
-    const x0 = cx - cardW / 2;
-    const y0 = hud.cardTop;
-    const cardH = hud.cardH;
-    // в портрете статистика «живых / убийств» живёт в первой строке карточки
-    const statRow = hud.portrait ? 26 : 0;
-    const inStorm = s.state === 'shrink';
-    const phase = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
-    const k = inStorm
-      ? 1 - s.timer / Math.max(0.001, s.shrinkDur)
-      : 1 - s.timer / Math.max(0.001, phase.wait);
-
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    // сама карточка: мягкая тень, полупрозрачный фон и тонкая рамка
-    ctx.fillStyle = 'rgba(6,10,18,0.22)';
-    roundRect(ctx, x0 + 2, y0 + 4, cardW, cardH, 16);
-    ctx.fill();
-    const bg = ctx.createLinearGradient(0, y0, 0, y0 + cardH);
-    bg.addColorStop(0, 'rgba(13,18,30,0.74)');
-    bg.addColorStop(1, 'rgba(9,13,22,0.62)');
-    ctx.fillStyle = bg;
-    roundRect(ctx, x0, y0, cardW, cardH, 16);
-    ctx.fill();
-    ctx.strokeStyle = inStorm ? 'rgba(255,124,224,0.34)' : 'rgba(255,255,255,0.10)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    if (statRow) {
-      // «30 живых · 0 убийств» одной строкой — тот же смысл, что в верхней плашке
-      ctx.textAlign = 'center';
-      const rowY = y0 + 15;
-      ctx.font = '900 14px system-ui, sans-serif';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(`${game.aliveCount}`, x0 + 44, rowY);
-      ctx.fillStyle = '#ffd166';
-      ctx.fillText(`${game.kills}`, x0 + cardW - 44, rowY);
-      ctx.font = '800 8px system-ui, sans-serif';
-      ctx.fillStyle = 'rgba(154,167,184,0.95)';
-      ctx.fillText('ЖИВЫХ', x0 + 44, rowY + 12);
-      ctx.fillText('УБИЙСТВ', x0 + cardW - 44, rowY + 12);
-      // разделитель между числами
-      ctx.strokeStyle = 'rgba(255,255,255,0.10)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(cx, y0 + 6);
-      ctx.lineTo(cx, y0 + 24);
-      ctx.stroke();
-      // тонкая линия под строкой статистики
-      ctx.beginPath();
-      ctx.moveTo(x0 + 14, y0 + 30);
-      ctx.lineTo(x0 + cardW - 14, y0 + 30);
-      ctx.stroke();
-    }
-
-    // шторм
-    const timerText = formatTime(Math.ceil(s.timer));
-    const label = inStorm ? `СЖИМАЕТСЯ ${timerText}` : `ШТОРМ ЧЕРЕЗ ${timerText}`;
-    ctx.font = '900 11px system-ui, sans-serif';
-    ctx.fillStyle = inStorm ? '#ffb3f0' : '#d3c4ff';
-    ctx.fillText(label, cx, y0 + 17 + statRow);
-    const sbw = cardW - 44;
-    ctx.fillStyle = 'rgba(30,26,48,0.85)';
-    roundRect(ctx, cx - sbw / 2, y0 + 29 + statRow, sbw, 4, 2);
-    ctx.fill();
-    ctx.fillStyle = inStorm ? '#ff7ce0' : '#9f7cff';
-    roundRect(ctx, cx - sbw / 2, y0 + 29 + statRow, sbw * clamp(k, 0, 1), 4, 2);
-    ctx.fill();
-
-    // разделитель
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.beginPath();
-    ctx.moveTo(x0 + 14, y0 + 43 + statRow);
-    ctx.lineTo(x0 + cardW - 14, y0 + 43 + statRow);
-    ctx.stroke();
-
-    // уровень и опыт
-    if (p) {
-      const need = 120 * Math.max(1, p.level || 1);
-      const xp = p.xp || 0;
-      ctx.font = '900 10px system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#ffd166';
-      ctx.fillText(`УР ${p.level || 1}`, x0 + 16, y0 + 55 + statRow);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = 'rgba(150,168,190,0.95)';
-      ctx.fillText(`${Math.round(xp)} / ${Math.round(need)}`, x0 + cardW - 16, y0 + 55 + statRow);
-      ctx.fillStyle = 'rgba(26,34,48,0.95)';
-      roundRect(ctx, x0 + 16, y0 + 64 + statRow, cardW - 32, 4, 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffd166';
-      roundRect(ctx, x0 + 16, y0 + 64 + statRow, (cardW - 32) * clamp(xp / need, 0, 1), 4, 2);
-      ctx.fill();
-
-      // рывок
-      const ready = 1 - clamp((p.dashCd || 0) / 1.6, 0, 1);
-      const dbw = 118;
-      ctx.fillStyle = 'rgba(26,34,48,0.95)';
-      roundRect(ctx, cx - dbw / 2, y0 + 80 + statRow, dbw, 3, 1.5);
-      ctx.fill();
-      ctx.fillStyle = ready >= 1 ? '#78d2ff' : '#5a82aa';
-      roundRect(ctx, cx - dbw / 2, y0 + 80 + statRow, dbw * ready, 3, 1.5);
-      ctx.fill();
-      ctx.textAlign = 'center';
-      ctx.font = '800 9px system-ui, sans-serif';
-      ctx.fillStyle = ready >= 1 ? '#96dcff' : '#8ea0b2';
-      ctx.fillText(ready >= 1 ? 'РЫВОК ГОТОВ' : `РЫВОК ${(p.dashCd || 0).toFixed(1)}`,
-        cx, y0 + 93 + statRow);
-    }
-    ctx.restore();
-  }
-
   _drawMinimap(ctx, game) {
     // На тач-экране карта уезжает в левый верх: правый верх занят кнопками
     // паузы и звука, и раньше они ложились ровно на карту.
-    const touch = !!game.touchMode;
-    const size = this._hudTop().miniSize;
-    const pad = touch ? 12 : 18;
-    const x = touch ? pad : this.vw - size - pad;
-    const y = touch ? pad : pad;
+    const hud = this._hudTop();
+    const touch = hud.touch;
+    const size = hud.miniSize;
+    const x = hud.minimapX;
+    const y = hud.minimapY;
     const scale = size / MAP_W;
     ctx.save();
     ctx.fillStyle = 'rgba(10,16,24,0.72)';
@@ -1790,11 +1782,17 @@ export class Renderer {
       ctx.fillStyle = 'rgba(235,225,205,0.7)';
       ctx.fillRect(x + b.x * scale, y + b.y * scale, Math.max(2, b.w * scale), Math.max(2, b.h * scale));
     }
-    // storm
+    // storm: зона вне круга затенена, сами круги обведены и ОБРЕЗАНЫ по
+    // миникарте — раньше большие радиусы выходили за неё и рисовали дугу
+    // через весь экран (белая «орбита» вокруг карты)
     const s = game.storm;
+    ctx.save();
+    roundRect(ctx, x, y, size, size, 8);
+    ctx.clip();
     ctx.fillStyle = 'rgba(140,90,230,0.32)';
     ctx.beginPath();
     ctx.rect(x, y, size, size);
+    ctx.moveTo(x + s.x * scale + s.r * scale, y + s.y * scale);
     ctx.arc(x + s.x * scale, y + s.y * scale, s.r * scale, 0, TAU, true);
     ctx.fill('evenodd');
     ctx.strokeStyle = 'rgba(210,180,255,0.9)';
@@ -1808,6 +1806,7 @@ export class Renderer {
     ctx.arc(x + s.tx * scale, y + s.ty * scale, s.tr * scale, 0, TAU);
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.restore();
 
     // chests
     ctx.fillStyle = '#ffd166';
@@ -1844,9 +1843,21 @@ export class Renderer {
     }
     if (nearest) {
       ctx.fillStyle = 'rgba(255,255,255,0.9)';
-      ctx.font = `800 ${touch ? 9 : 11}px system-ui, sans-serif`;
+      let nameFont = touch ? 9 : 11;
+      let label = nearest.name;
+      const labelMax = size + (touch ? 40 : 70);
+      ctx.font = `800 ${nameFont}px system-ui, sans-serif`;
+      // длинное название зоны вылезало за миникарту — уменьшаем и обрезаем
+      while (nameFont > 7 && ctx.measureText(label).width > labelMax) {
+        nameFont -= 0.5;
+        ctx.font = `800 ${nameFont}px system-ui, sans-serif`;
+      }
+      while (label.length > 4 && ctx.measureText(`${label}…`).width > labelMax) {
+        label = label.slice(0, -1);
+      }
+      if (label !== nearest.name) label = `${label.replace(/\s+$/, '')}…`;
       ctx.textAlign = 'center';
-      ctx.fillText(nearest.name, x + size / 2, y + size + (touch ? 12 : 16));
+      ctx.fillText(label, x + size / 2, y + size + (touch ? 12 : 16));
     }
     // compass letter
     ctx.fillStyle = 'rgba(255,255,255,0.65)';
@@ -2050,21 +2061,32 @@ export class Renderer {
     ctx.save();
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    // На телефоне карта стоит в левом верхнем углу — ленту сдвигаем под неё,
-    // иначе первые строки уходят под мини-карту и читаются внахлёст.
-    let y = game.touchMode ? this._hudTop().feedTop : 100;
+    // лента всегда начинается под верхней плашкой / миникартой
+    const hud = this._hudTop();
+    let y = hud.feedTop;
+    // в портрете лента живёт справа от миникарты, иначе — от левого края
+    const left = hud.feedLeft ?? 18;
+    const maxW = hud.feedMaxW ?? 420;
+    const limit = hud.feedLimit ?? Infinity;
     for (const f of game.feed) {
       const age = game.time - f.t;
       if (age > 7) continue;
+      if (y + 12 > limit) break;
       const a = clamp(1 - (age - 5) / 2, 0, 1);
       ctx.globalAlpha = a;
       ctx.font = '700 12px system-ui, sans-serif';
-      const w = ctx.measureText(f.text).width + 22;
+      // обрезаем по словам, если строка шире доступного места
+      let text = f.text;
+      if (ctx.measureText(text).width > maxW - 22) {
+        while (text.length > 6 && ctx.measureText(`${text}…`).width > maxW - 22) text = text.slice(0, -1);
+        text = `${text}…`;
+      }
+      const w = ctx.measureText(text).width + 22;
       ctx.fillStyle = 'rgba(10,16,26,0.6)';
-      roundRect(ctx, 18, y - 11, w, 22, 6);
+      roundRect(ctx, left, y - 11, w, 22, 6);
       ctx.fill();
       ctx.fillStyle = f.color;
-      ctx.fillText(f.text, 29, y);
+      ctx.fillText(text, left + 11, y);
       y += 27;
     }
     ctx.restore();

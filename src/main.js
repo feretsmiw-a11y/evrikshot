@@ -27,7 +27,7 @@ game.particles.scale = renderer.particleScale ?? 1;
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.4.0');
+registerServiceWorker('2.5.0');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -380,6 +380,25 @@ let acc = 0;
 const STEP = 1 / 60;
 let fpsSmooth = 60;
 let nextFrameAt = 0;          // ограничитель кадра из настроек
+let displayInterval = 1000 / 60;  // измеренная герцовка экрана (мс на кадр)
+
+/** Оценка герцовки экрана: короткий зонд на rAF, без отрисовки. */
+(function probeRefreshRate() {
+  if (typeof requestAnimationFrame !== 'function') return;
+  const samples = [];
+  let prev = 0;
+  const tick = (t) => {
+    if (prev) samples.push(t - prev);
+    prev = t;
+    if (samples.length < 30) requestAnimationFrame(tick);
+    else {
+      const sorted = samples.slice(5).sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+      if (median > 2 && median < 60) displayInterval = median;
+    }
+  };
+  requestAnimationFrame(tick);
+})();
 let slowFrames = 0;           // счётчик просадок для авто-качества
 
 /** Авто-качество: при длительной просадке fps сами снижаем детализацию. */
@@ -458,15 +477,42 @@ function frame(now) {
   }
 
   input.clear();
-  // Ограничитель кадра: пропускаем лишние кадры, чтобы не жечь батарею.
+  scheduleNextFrame(now);
+}
+
+/**
+ * Планирование следующего кадра под выбранный лимит.
+ *
+ * Прошлая версия звала requestAnimationFrame и «ждала» до нужного момента —
+ * но rAF идёт с частотой экрана (обычно 60), поэтому лимит 120 физически не
+ * мог дать больше 60 кадров, а выбор «120» выглядел сломанным. Теперь:
+ *  • ограничения нет        → сразу requestAnimationFrame (по герцовке);
+ *  • лимит выше герцовки    → requestAnimationFrame, ограничивать нечего;
+ *  • лимит 60 и ниже        → setTimeout на точный интервал + rAF после него,
+ *                             чтобы кадр совпал с вертикальной синхронизацией.
+ */
+function scheduleNextFrame(now) {
   const limit = settings.fpsLimitValue;
-  const wait = limit ? Math.max(0, nextFrameAt - now) : 0;
-  nextFrameAt = limit ? now + 1000 / limit : 0;
-  if (wait > 1.5) {
-    setTimeout(() => requestAnimationFrame(frame), wait - 1);
-  } else {
+  if (!limit) {
+    nextFrameAt = 0;
     requestAnimationFrame(frame);
+    return;
   }
+  const interval = 1000 / limit;
+  const target = Math.max(now + 0.1, nextFrameAt || now + interval);
+  nextFrameAt = target + interval;
+  const wait = target - now;
+  // rAF сам идёт не чаще герцовки экрана. Если лимит выше неё (120 на 60 Гц),
+  // ждать rAF бессмысленно — кадры выходили ровно 60, и выбор «120» выглядел
+  // сломанным. В этом случае шагаем таймером: реально 120 кадров в секунду.
+  const aboveRefresh = interval < displayInterval * 0.92;
+  const run = aboveRefresh
+    ? () => frame(performance.now())
+    : () => requestAnimationFrame(frame);
+  // запас 2 мс: дорога до кадра (таймер + rAF) сама стоит времени
+  if (wait > 1) setTimeout(run, wait - 1);
+  else if (aboveRefresh) setTimeout(run, 0);
+  else requestAnimationFrame(frame);
 }
 
 // Меню покажет заставка (playIntro → ui.showState('menu')); игру запускаем сразу,
@@ -477,3 +523,5 @@ requestAnimationFrame(frame);
 window.__game = game;
 window.__TEST_TOUCH = touch;   // для браузерных проверок раскладки кнопок
 window.__renderer = renderer;
+window.__settings = settings;
+window.__ui = ui;           // для браузерных проверок объявлений и оверлеев

@@ -117,6 +117,13 @@ console.log('паритет: набор настроек');
     .filter((k) => !pyKeys.has(k) && !PLATFORM_ONLY.includes(k));
   check(strayed.length === 0, 'нет забытых настроек вне списка платформенных', strayed.join(', '));
   check(FPS_LIMITS.length === 4, 'четыре варианта ограничителя кадра');
+  // Набор и порядок совпадают с десктопом: раньше в вебе не было 120 fps,
+  // а на десктопе — «без лимита» в другом месте, и выбор не совпадал.
+  const pyFps = [...pyText.matchAll(/"fps:(\d+)"/g)].map((m) => m[1]);
+  const webFps = FPS_LIMITS.map((f) => (f.fps === null ? '0' : String(f.fps)));
+  check(JSON.stringify(pyFps) === JSON.stringify(webFps),
+    'варианты ограничителя кадра совпадают с десктопом', `${webFps} != ${pyFps}`);
+  check(webFps.includes('120'), 'есть вариант 120 fps');
   const offLimit = FPS_LIMITS.find((f) => f.fps === null);
   check(!!offLimit, 'есть режим «без ограничения»');
   check(offLimit?.label === 'Без лимита', 'в вебе режим подписан «Без лимита»', offLimit?.label);

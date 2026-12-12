@@ -5651,51 +5651,69 @@ class View:
         p = game.player
         if not p:
             return
-        # верхняя плашка: режим сверху, «живых / убийств» по половинам
+        # Одна компактная плашка сверху: режим, живые/убийства, шторм, опыт,
+        # рывок. Раньше это были четыре панели, поставленные столбиком по
+        # центру (режим, шторм, опыт, рывок) — они закрывали обзор и лезли друг
+        # на друга. Та же раскладка, что в веб-версии.
         mode_name = MODES.get(getattr(game, "mode", "solo"), MODES["solo"])["name"].upper()
-        self.panel((WIDTH / 2 - 112, 10, 224, 60), 24)
         mtag = f.tiny.render(mode_name, True, GOLD)
-        self.screen.blit(mtag, (WIDTH / 2 - mtag.get_width() / 2, 14))
-        col_l, col_r = WIDTH / 2 - 56, WIDTH / 2 + 56
+        self.screen.blit(mtag, (WIDTH / 2 - mtag.get_width() / 2, 6))
+
+        top = hud_top_geometry()
+        pill_w, pill_h, pill_y = top["pill"].width, top["pill"].height, top["pill"].top
+        pill_x = top["pill"].left
+        self.panel((pill_x, pill_y, pill_w, pill_h), 16, (10, 15, 25, 190))
+        col_w = 76
+        col_l = pill_x + col_w * 0.5
+        col_r = pill_x + col_w * 1.5
         alive = f.mid.render(str(game.alive_count), True, WHITE)
-        self.screen.blit(alive, (col_l - alive.get_width() / 2, 28))
+        self.screen.blit(alive, (col_l - alive.get_width() / 2, pill_y + 7))
         lbl = f.tiny.render("ЖИВЫХ", True, MUTED)
-        self.screen.blit(lbl, (col_l - lbl.get_width() / 2, 50))
+        self.screen.blit(lbl, (col_l - lbl.get_width() / 2, pill_y + 36))
         kills = f.mid.render(str(game.kills), True, GOLD)
-        self.screen.blit(kills, (col_r - kills.get_width() / 2, 28))
+        self.screen.blit(kills, (col_r - kills.get_width() / 2, pill_y + 7))
         lbl2 = f.tiny.render("УБИЙСТВ", True, MUTED)
-        self.screen.blit(lbl2, (col_r - lbl2.get_width() / 2, 50))
-        pygame.draw.line(self.screen, (60, 74, 92), (WIDTH / 2, 24), (WIDTH / 2, 56), 1)
-        # уровень и опыт
+        self.screen.blit(lbl2, (col_r - lbl2.get_width() / 2, pill_y + 36))
+        for sx in (pill_x + col_w, pill_x + col_w * 2):
+            pygame.draw.line(self.screen, (60, 74, 92), (sx, pill_y + 9), (sx, pill_y + pill_h - 9), 1)
+
+        # правая часть: шторм + опыт + рывок
+        rx0 = pill_x + col_w * 2 + 12
+        rx1 = pill_x + pill_w - 14
+        rw = rx1 - rx0
+        s = game.storm
+        phase = STORM_PHASES[min(s["phase"], len(STORM_PHASES) - 1)]
+        secs = max(0, int(math.ceil(s["timer"])))
+        clock_txt = f"{secs // 60}:{secs % 60:02d}"
+        storm_label = f"ШТОРМ {clock_txt}" if s["state"] == "wait" else f"СЖИМАЕТСЯ {clock_txt}"
+        st_col = (198, 179, 255) if s["state"] == "wait" else (255, 179, 240)
+        st_txt = f.tiny.render(storm_label, True, st_col)
+        self.screen.blit(st_txt, (rx0, pill_y + 6))
+        lvl_txt = f.tiny.render(f"УР {p.level}", True, GOLD)
+        self.screen.blit(lvl_txt, (rx1 - lvl_txt.get_width(), pill_y + 6))
+        k = (1 - s["timer"] / phase["wait"] if s["state"] == "wait"
+             else 1 - s["timer"] / max(0.01, s["shrink_dur"]))
+        pygame.draw.rect(self.screen, (26, 24, 40), (rx0, pill_y + 20, rw, 4), border_radius=2)
+        pygame.draw.rect(self.screen, (159, 124, 255) if s["state"] == "wait" else (255, 124, 224),
+                         (rx0, pill_y + 20, rw * clamp(k, 0, 1), 4), border_radius=2)
         need = self.xp_need(game, p)
-        lvl = f.tiny.render(f"УР {p.level}", True, GOLD)
-        lvl_xp = f.tiny.render(f"{int(p.xp)} / {int(need)}", True, (150, 168, 190))
-        bar_x, bar_y, bar_w = WIDTH / 2 - 104, 106, 208
-        self.panel((bar_x - 9, bar_y, bar_w + 18, 24), 7, (10, 14, 24, 165))
-        pygame.draw.rect(self.screen, (26, 34, 48), (bar_x, bar_y + 15, bar_w, 6), border_radius=3)
+        pygame.draw.rect(self.screen, (26, 34, 48), (rx0, pill_y + 28, rw, 4), border_radius=2)
         pygame.draw.rect(self.screen, (255, 209, 102),
-                         (bar_x, bar_y + 15, bar_w * clamp(p.xp / max(1.0, need), 0, 1), 6),
-                         border_radius=3)
-        self.screen.blit(lvl, (bar_x, bar_y + 2))
-        xp_txt = f.tiny.render(f"{int(p.xp)} / {int(need)}", True, (150, 168, 190))
-        self.screen.blit(xp_txt, (bar_x + bar_w - xp_txt.get_width(), bar_y + 2))
+                         (rx0, pill_y + 28, rw * clamp(p.xp / max(1.0, need), 0, 1), 4),
+                         border_radius=2)
+        xp_txt = _bar_font(9).render(f"{int(p.xp)} / {int(need)}", True, (150, 168, 190))
+        self.screen.blit(xp_txt, (rx0, pill_y + 38))
+        ready = 1 - clamp(p.dash_cd / 1.6, 0, 1)
+        dash_lbl = "РЫВОК ГОТОВ" if ready >= 1 else f"РЫВОК {p.dash_cd:.1f}"
+        dt_txt = _bar_font(9).render(dash_lbl, True, (150, 220, 255) if ready >= 1 else (140, 156, 176))
+        self.screen.blit(dt_txt, (rx1 - dt_txt.get_width(), pill_y + 38))
+        below = top["below"]             # всё остальное начинается ниже плашки
+
         if game.level_up_t > 0:
             glow = f.mid.render("НОВЫЙ УРОВЕНЬ", True, GOLD)
             glow.set_alpha(int(255 * min(1.0, game.level_up_t)))
-            self.screen.blit(glow, (WIDTH / 2 - glow.get_width() / 2, 130))
-
-        # рывок
-        dash_w = 74
-        dash_x, dash_y = WIDTH / 2 - dash_w / 2, 138
-        self.panel((dash_x - 26, dash_y - 4, dash_w + 52, 26), 7, (10, 14, 24, 150))
-        ready = 1 - clamp(p.dash_cd / 1.6, 0, 1)
-        pygame.draw.rect(self.screen, (120, 210, 255) if ready >= 1 else (90, 130, 170),
-                         (dash_x + 2, dash_y + 2, (dash_w - 4) * ready, 4), border_radius=2)
-        if ready < 1:
-            dt_txt = _bar_font(9).render(f"РЫВОК {p.dash_cd:.1f}", True, (150, 166, 186))
-        else:
-            dt_txt = _bar_font(9).render("РЫВОК ГОТОВ", True, (150, 220, 255))
-        self.screen.blit(dt_txt, (WIDTH / 2 - dt_txt.get_width() / 2, dash_y + 10))
+            self.screen.blit(glow, (WIDTH / 2 - glow.get_width() / 2, below))
+            below += 26
 
         # подсказки-цели по ходу матча
         goal = None
@@ -5711,36 +5729,23 @@ class View:
             goal = "аэродроп на карте — легендарка внутри"
         elif p.level < 3 and game.time > 45:
             goal = "опыт за урон и устранения: уровни дают щит и урон"
-        if goal:
-            gs = self._fit(f, goal, WIDTH * 0.6, (250, 235, 190))
-            self.panel((WIDTH / 2 - gs.get_width() / 2 - 14, 196, gs.get_width() + 28, 26), 8,
-                       (10, 16, 26, 170))
-            self.screen.blit(gs, (WIDTH / 2 - gs.get_width() / 2, 202))
-
-        # серия убийств
+        # серия убийств — первой строкой под плашкой
         if game.streak >= 2:
             st = f.mid.render(f"СЕРИЯ ×{game.streak}", True, GOLD)
             st.set_alpha(210)
-            self.screen.blit(st, (WIDTH / 2 - st.get_width() / 2, 172))
-
-        # storm timer
-        s = game.storm
-        phase = STORM_PHASES[min(s["phase"], len(STORM_PHASES) - 1)]
-        secs = max(0, int(math.ceil(s["timer"])))
-        label = f"ШТОРМ ЧЕРЕЗ {secs // 60}:{secs % 60:02d}" if s["state"] == "wait" else f"СЖИМАЕТСЯ {secs // 60}:{secs % 60:02d}"
-        bar_w = 244
-        st_x, st_y = WIDTH / 2 - bar_w / 2, 74
-        self.panel((st_x - 10, st_y, bar_w + 20, 24), 7, (10, 12, 20, 165))
-        text = f.tiny.render(label, True, (198, 179, 255) if s["state"] == "wait" else (255, 179, 240))
-        self.screen.blit(text, (WIDTH / 2 - text.get_width() / 2, st_y + 2))
-        k = 1 - s["timer"] / phase["wait"] if s["state"] == "wait" else 1 - s["timer"] / max(0.01, s["shrink_dur"])
-        pygame.draw.rect(self.screen, (26, 24, 40), (st_x, st_y + 15, bar_w, 6), border_radius=3)
-        pygame.draw.rect(self.screen, (159, 124, 255) if s["state"] == "wait" else (255, 124, 224),
-                         (st_x, st_y + 15, bar_w * clamp(k, 0, 1), 6), border_radius=3)
+            self.screen.blit(st, (WIDTH / 2 - st.get_width() / 2, below))
+            below += 26
+        if goal:
+            # подсказка по центру, но не шире середины окна — иначе наезжала
+            # на ленту боя слева
+            gs = self._fit(f, goal, WIDTH * 0.46, (250, 235, 190))
+            self.panel((WIDTH / 2 - gs.get_width() / 2 - 14, below, gs.get_width() + 28, 26), 8,
+                       (10, 16, 26, 170))
+            self.screen.blit(gs, (WIDTH / 2 - gs.get_width() / 2, below + 6))
 
         # minimap
-        size = 190
-        mx, my = WIDTH - size - 20, 20
+        size = top["minimap"].width
+        mx, my = top["minimap"].left, top["minimap"].top
         self.panel((mx - 6, my - 6, size + 12, size + 12), 12, (10, 16, 24, 190))
         scale = size / MAP_W
         w_winter = getattr(game.world, "winter", False)
@@ -5791,8 +5796,8 @@ class View:
         zt = f.small.render(zone, True, WHITE)
         self.screen.blit(zt, (mx + size / 2 - zt.get_width() / 2, my + size + 2))
 
-        # feed
-        y = 196
+        # feed — колонка слева, начинается под плашкой и не пересекает подсказку
+        y = top["feed"].top
         for entry in game.feed:
             text, color, t0 = entry
             if game.time - t0 > 7:
@@ -5931,6 +5936,24 @@ DIFF_META = {
 QUALITY_TIERS = (("low", "НИЗКОЕ", 0.35), ("medium", "СРЕДНЕЕ", 0.7), ("high", "ВЫСОКОЕ", 1.0))
 
 
+def hud_top_geometry():
+    """Геометрия верхней зоны HUD: одна плашка, миникарта, лента боя.
+
+    Раньше всё это было зашито в draw_hud числами, и проверить, что элементы
+    не наезжают друг на друга, было нельзя. Теперь прямоугольники считаются
+    здесь: и отрисовка, и headless-проверки берут одно и то же.
+    """
+    pill_w, pill_h, pill_y = 560, 58, 24
+    pill = pygame.Rect(int(WIDTH / 2 - pill_w / 2), pill_y, pill_w, pill_h)
+    size = 190
+    minimap = pygame.Rect(WIDTH - size - 20, 20, size, size)
+    # миникарта в правом верхнем углу, поэтому лента боя живёт слева и ниже плашки
+    feed_x = 18
+    feed_y = pill.bottom + 10
+    feed = pygame.Rect(feed_x, feed_y, int(min(300, WIDTH * 0.42)), 24 * 5)
+    return {"pill": pill, "minimap": minimap, "feed": feed, "below": pill.bottom + 8}
+
+
 def settings_rows():
     """Интерактивные элементы вкладки «Настройки»: (id, rect, вид).
 
@@ -5951,10 +5974,11 @@ def settings_rows():
         ("quality:high", pygame.Rect(x0 + 110 + 192, y0 + 172, 88, 34), "seg"),
         ("post_fx", pygame.Rect(x0 + 110, y0 + 208, 64, 30), "switch"),
         ("detail", pygame.Rect(x0 + 336, y0 + 208, 64, 30), "switch"),
-        ("fps:24", pygame.Rect(x0 + 110, y0 + 250, 78, 30), "seg"),
-        ("fps:60", pygame.Rect(x0 + 110 + 84, y0 + 250, 78, 30), "seg"),
-        ("fps:120", pygame.Rect(x0 + 110 + 168, y0 + 250, 78, 30), "seg"),
-        ("fps:0", pygame.Rect(x0 + 110 + 252, y0 + 250, 88, 30), "seg"),
+        # порядок и ширина совпадают с циклом отрисовки в _draw_menu_settings
+        ("fps:0", pygame.Rect(x0 + 110, y0 + 250, 88, 30), "seg"),
+        ("fps:30", pygame.Rect(x0 + 110 + 92, y0 + 250, 78, 30), "seg"),
+        ("fps:60", pygame.Rect(x0 + 110 + 170, y0 + 250, 78, 30), "seg"),
+        ("fps:120", pygame.Rect(x0 + 110 + 248, y0 + 250, 78, 30), "seg"),
         ("reset", pygame.Rect(x0, y0 + 350, 214, 34), "button"),
         ("done", pygame.Rect(area.right - 214, area.bottom - 58, 190, 40), "button"),
     ]
@@ -6665,8 +6689,12 @@ def _draw_menu_settings(screen, fonts, rects, settings):
     # ограничитель кадра — те же варианты, что в веб-версии
     label("Кадров в секунду", x0, y0 + 258)
     cur_cap = int(settings.get("fps_limit", 60) or 0)
-    for i, (cap, lbl) in enumerate(((24, "24"), (60, "60"), (120, "120"), (0, "БЕЗ ЛИМИТА"))):
-        r = pygame.Rect(x0 + 110 + i * 84, y0 + 250, 78 if cap else 88, 30)
+    # тот же набор и тот же порядок, что в веб-версии (FPS_LIMITS);
+    # прямоугольники берём из settings_rows — это единственный источник истины,
+    # иначе «БЕЗ ЛИМИТА» (шире цифр) наезжало на соседний сегмент «30».
+    fps_rows = {ident.split(":")[1]: rect for ident, rect, kind in settings_rows() if kind == "seg" and ident.startswith("fps:")}
+    for cap, lbl in ((0, "БЕЗ ЛИМИТА"), (30, "30"), (60, "60"), (120, "120")):
+        r = fps_rows[str(cap)]
         active = cur_cap == cap
         _panel(screen, r, (255, 226, 166) if active else (22, 30, 44), alpha=255 if active else 210,
                stroke=GOLD if active else (86, 102, 122), radius=9, width=2)
@@ -7462,11 +7490,25 @@ def _post_process(screen, game, strength=1.0):
     except Exception:
         pass
 
+def _open_window(flags=0):
+    """Окно без вертикальной синхронизации.
+
+    Раньше окно открывалось с vsync (его включает pygame.SCALED), и какой бы
+    лимит ни стоял в настройках — 60, 120 или «без лимита» — картинка всё
+    равно выходила 60 кадров в секунду. Теперь частоту задаёт только
+    ограничитель из настроек (clock.tick в run()).
+    """
+    try:
+        return pygame.display.set_mode((WIDTH, HEIGHT), flags, vsync=0)
+    except (TypeError, pygame.error):
+        return pygame.display.set_mode((WIDTH, HEIGHT), flags)
+
+
 def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     global _sfx, _view
     pygame.init()
     pygame.display.set_caption("ЭВРИКШОТ — 2D battle royale")
-    screen = pygame.display.set_mode((WIDTH, HEIGHT))
+    screen = _open_window()
     try:
         pygame.display.set_icon(make_icon())
     except Exception:
@@ -7551,7 +7593,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 if event.key == pygame.K_F11 and not demo:
                     fullscreen = not fullscreen
                     flags = pygame.SCALED | (pygame.FULLSCREEN if fullscreen else 0)
-                    screen = pygame.display.set_mode((WIDTH, HEIGHT), flags)
+                    screen = _open_window(flags)
                     view.screen = screen
                     continue
                 if event.key == pygame.K_ESCAPE:

@@ -186,6 +186,10 @@ export class UI {
     } else {
       this.els.stormWarn.classList.add('hidden');
     }
+    // В портрете предупреждение ставим под объявлениями: по центру оно
+    // ложилось на миникарту, а внизу — на кнопки управления.
+    const warnTop = this.renderer?.hudStormWarnTop?.() || 0;
+    this.els.stormWarn.style.top = warnTop ? `${Math.round(warnTop)}px` : '';
     this.els.spectate.classList.toggle('hidden', p.alive);
   }
 

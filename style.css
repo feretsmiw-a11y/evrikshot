@@ -882,15 +882,20 @@ kbd {
   position: absolute;
   /* держим ниже плашки «живых/убийств», полосы шторма и уровня */
   top: 27%;
-  left: 50%;
-  transform: translate(-50%, -14px);
+  /* центрируем по всей ширине, а не «от середины»: с left:50% строка
+     ужималась и длинное объявление переносилось на три строки */
+  left: 0;
+  right: 0;
+  padding: 0 16px;
+  box-sizing: border-box;
+  transform: translateY(-14px);
   text-align: center;
   opacity: 0;
   transition: opacity 0.25s ease, transform 0.35s cubic-bezier(.2,.9,.3,1);
   pointer-events: none;
 }
 
-.announce.show { opacity: 1; transform: translate(-50%, 0); }
+.announce.show { opacity: 1; transform: translateY(0); }
 
 .announce-title {
   font-family: 'Bebas Neue', 'Manrope', sans-serif;
@@ -2065,3 +2070,34 @@ body.touch .spectate { bottom: auto; top: 40%; }
 .crash-hint { margin: 0 0 14px; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
 .crash-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .crash-actions .btn { flex: 1 1 140px; margin: 0; }
+
+/* ---------- 2.5.0: верх HUD на портретном телефоне ----------------------- */
+/* Плашка HUD занимает всю ширину, поэтому кнопки паузы и звука переезжают
+   под неё — справа от миникарты. Раньше они стояли поверх плашки. */
+@media (orientation: portrait) and (max-width: 700px) {
+  body.touch .top-right {
+    top: 72px;
+    right: 12px;
+    flex-direction: column;
+  }
+  /* Предупреждение о шторме стояло вверху по центру — ровно на миникарте.
+     В портрете оно уходит вниз, над полосой здоровья. */
+  body.touch #storm-warn {
+    top: auto;
+    max-width: calc(100vw - 28px);
+    text-align: center;
+  }
+}
+
+/* ---------- 2.5.0: карточка «Плавность» — всё столбиком и по сетке --------- */
+/* Строка авто-качества не совпадала с ползунком ниже: переключатель и текст
+   шли потоком, а подпись «Порог авто-качества» начиналась от края карточки.
+   Теперь switch — фиксированная колонка, а ползунок выровнен по той же сетке. */
+.settings-card .switch-row {
+  display: grid;
+  grid-template-columns: 62px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+.settings-card .switch-row > small { display: block; }
+.settings-card .range-row { margin-top: 12px; }
