@@ -749,7 +749,7 @@ def test_menu_layout() -> None:
         check(f"клик в настройках: {ident}", hit is not None and hit[0] == kind, str(hit))
         play_hit = G.menu_hit(rect.centerx, rect.centery, tab="play")
         check(f"на вкладке «Играть» {ident} — не настройка",
-              play_hit is None or play_hit[0] in ("mode", "diff", "play"))
+              play_hit is None or play_hit[0] in ("mode", "diff", "map", "play"))
     rows = [rect for _i, rect, _k in G.settings_rows()]
     check("элементы настроек не пересекаются",
           not any(a.colliderect(b) for i, a in enumerate(rows) for b in rows[i + 1:]))
@@ -1104,6 +1104,37 @@ def test_bots_navigation() -> None:
                 last[a.id] = (a.x, a.y)
     ratio = stuck / max(1, samples)
     check("боты не залипают (<4% времени)", ratio < 0.04, f"{ratio * 100:.1f}% из {samples}")
+
+    # 2.3.0: бот упирается в стенку ровно у цели (игрок за стеной).
+    # Раньше он тыкался в кирпич: free_ahead/dir_clear вели его прямо в стену,
+    # а запасной «веер» углов возвращал его назад. Теперь navigate берёт A*.
+    print("бот обходит стену у цели:")
+    g2 = G.Game(seed=23, settings={"map": "green"})
+    g2.start()
+    for a in list(g2.players):
+        if a is not g2.player:
+            a.alive = False
+    g2.players = [p2 for p2 in g2.players if p2.alive]
+    g2.player.hp = g2.player.max_hp = 1e9
+    wall2 = g2.world.walls[0]
+    bx = wall2[0] + wall2[2] / 2
+    by = wall2[1] - 110                      # снаружи, над стеной
+    b2 = G.Actor(99, bx, by, True, "Тест", G.SKINS[0])
+    b2.ai_update = None
+    b2.mode = "roam"
+    b2.aggression = 0.6
+    g2.players.append(b2)
+    goal = (bx, wall2[1] + wall2[3] + 90)      # по другую сторону стены
+    start = (b2.x, b2.y)
+    inp2 = neutral_input()
+    for i in range(60 * 12):
+        b2.target = goal
+        g2.update(1 / 60, inp2)
+    travelled = math.hypot(b2.x - start[0], b2.y - start[1])
+    check("бот уходит от стены и обходит здание", travelled > 60,
+          f"сместился на {travelled:.0f} px")
+    check("бот не застрял в геометрии", not g2.world.blocked(b2.x, b2.y, b2.r * 0.9),
+          f"({b2.x:.0f}, {b2.y:.0f})")
 
 
 

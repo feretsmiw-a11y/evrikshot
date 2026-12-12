@@ -14,14 +14,18 @@ const ZONE_NAMES = [
   'Забытый Форт', 'Лавандовые Поля', 'Пиксельный Двор', 'Маячный Мыс',
 ];
 
-export function generateMap(seed) {
+export function generateMap(seed, preset) {
   const rnd = mulberry32(seed);
   const r = (a, b) => a + rnd() * (b - a);
   const ri = (a, b) => Math.floor(r(a, b + 1));
   const ch = (p) => rnd() < p;
 
+  const season = (preset && preset.season) || 'summer';
+  const winter = season === 'winter' || season === 'winter_night';
+
   const map = {
     seed,
+    season,
     w: MAP_W,
     h: MAP_H,
     props: [],      // {x,y,r,kind,c,hp}
@@ -49,6 +53,7 @@ export function generateMap(seed) {
 
   // --- lakes -------------------------------------------------------------
   map.lakes = [];
+  map.ice = winter;         // на зимних картах озёра замерзают
   for (let i = 0; i < 5; i++) {
     const lx = ri(400, MAP_W - 400);
     const ly = ri(400, MAP_H - 400);
@@ -148,7 +153,11 @@ export function generateMap(seed) {
     } else {
       map.props.push({
         x, y, r: r(15, 24), kind: 'tree',
-        c: ['#2f7d4a', '#266b3e', '#3a8f57', '#22604a'][ri(0, 3)],
+        // зимой — ёлки в снегу: тот же коллайдер, другой вид
+        c: winter
+          ? ['#1f5b46', '#174a3a', '#28684f', '#123c31'][ri(0, 3)]
+          : ['#2f7d4a', '#266b3e', '#3a8f57', '#22604a'][ri(0, 3)],
+        snow: winter,
         hole: { x: x + r(-4, 4), y: y + r(-3, 3) },
         sway: r(0, Math.PI * 2),
       });

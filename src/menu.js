@@ -4,7 +4,7 @@
 // чтобы стили и текст правились в одном месте.
 
 import {
-  settings, MODES, DIFFICULTIES, QUALITY, FPS_LIMITS,
+  settings, MODES, DIFFICULTIES, QUALITY, FPS_LIMITS, MAPS, SEASONS,
 } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
@@ -42,6 +42,7 @@ export class MenuUI {
 
     this.buildModeCards();
     this.buildDifficultyCards();
+    this.buildMapCards();
     this.buildQualityOptions();
     this.buildFpsOptions();
     this.buildBindings();
@@ -83,6 +84,28 @@ export class MenuUI {
         <span class="pick-body"><b>${d.label}</b><small>${d.desc}</small></span>
         <span class="pick-mark">✓</span>`;
       card.addEventListener('click', () => this.pick('difficulty', d.id));
+      host.appendChild(card);
+    }
+  }
+
+  /** Карты: зелёный остров, снежный остров и метель (зима — 2.3.0). */
+  buildMapCards() {
+    const host = $('map-list');
+    if (!host) return;
+    host.innerHTML = '';
+    for (const m of Object.values(MAPS)) {
+      const season = SEASONS[m.season] || SEASONS.summer;
+      const card = el('button', `pick-card map-card-${m.season.replace('_', '-')}`);
+      card.dataset.map = m.id;
+      card.type = 'button';
+      card.innerHTML = `
+        <span class="pick-icon">${svg(m.icon)}</span>
+        <span class="pick-body">
+          <b>${m.label}<span class="map-season">${season.label}</span></b>
+          <small>${m.desc}</small>
+        </span>
+        <span class="pick-mark">✓</span>`;
+      card.addEventListener('click', () => this.pick('map', m.id));
       host.appendChild(card);
     }
   }
@@ -138,7 +161,10 @@ export class MenuUI {
         this.refresh();
       });
     }
-    for (const btn of document.querySelectorAll('[data-toggle]')) {
+    // Тумблеры меню и панели «Все настройки» с паузы. Панель самой паузы
+    // (#pause) обрабатывает main.js — иначе клик срабатывает дважды и значение
+    // возвращается назад: «выбираю одно, а получается другое».
+    for (const btn of document.querySelectorAll('#tab-settings [data-toggle], #pause-settings [data-toggle]')) {
       btn.addEventListener('click', () => {
         const key = btn.dataset.toggle;
         const on = settings.toggle(key);
@@ -234,6 +260,9 @@ export class MenuUI {
     }
     for (const c of document.querySelectorAll('[data-difficulty]')) {
       c.classList.toggle('sel', c.dataset.difficulty === v.difficulty);
+    }
+    for (const c of document.querySelectorAll('[data-map]')) {
+      c.classList.toggle('sel', c.dataset.map === v.map);
     }
     for (const b of document.querySelectorAll('[data-quality]')) {
       b.classList.toggle('active', b.dataset.quality === v.quality);

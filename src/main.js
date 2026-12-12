@@ -8,6 +8,7 @@ import { buildFavicons, iconPNG } from './icons.js';
 import { registerServiceWorker, injectManifest, setupInstallPrompt, isIOS, isStandalone, isNativeApp } from './pwa.js';
 import { settings } from './settings.js';
 import { MenuUI } from './menu.js';
+import { playIntro } from './intro.js';
 
 const canvas = document.getElementById('game');
 const renderer = new Renderer(canvas);
@@ -25,7 +26,7 @@ game.particles.scale = renderer.particleScale ?? 1;
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.2.0');
+registerServiceWorker('2.3.0');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -121,6 +122,11 @@ function startGame() {
   ui.showState('playing');
   input.clear();
 }
+
+// Заставка идёт ПЕРЕД меню: меню уже собрано и стоит под оверлеем, поэтому
+// переход получается бесшовным — заставка гаснет, меню на месте.
+playIntro().then(() => ui.showState('menu'));
+document.getElementById('menu').classList.add('hidden');
 
 const menu = new MenuUI({
   game, renderer, sfx, touch,
@@ -396,7 +402,8 @@ function frame(now) {
   }
 }
 
-ui.showState('menu');
+// Меню покажет заставка (playIntro → ui.showState('menu')); игру запускаем сразу,
+// чтобы первый кадр и шрифты были готовы к моменту перехода.
 requestAnimationFrame(frame);
 
 // Expose for debugging / tests

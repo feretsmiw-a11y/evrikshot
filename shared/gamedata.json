@@ -190,5 +190,34 @@
     "xpBase": 120,
     "xpPerLevel": 60,
     "maxLevel": 100
-  }
+  },
+  "maps": [
+    {
+      "id": "green",
+      "label": "Зелёный остров",
+      "short": "ОСТРОВ",
+      "desc": "Обычная карта: трава, дороги, озёра",
+      "season": "summer",
+      "icon": "island",
+      "weed": 1.0
+    },
+    {
+      "id": "winter",
+      "label": "Снежный остров",
+      "short": "СНЕГ",
+      "desc": "Новогодняя карта: снег, лёд и ёлки",
+      "season": "winter",
+      "icon": "leaf",
+      "weed": 1.0
+    },
+    {
+      "id": "blizzard",
+      "label": "Метель",
+      "short": "МЕТЕЛЬ",
+      "desc": "Зимняя ночь: сугробы и синий иней",
+      "season": "winter_night",
+      "icon": "fire",
+      "weed": 1.25
+    }
+  ]
 }

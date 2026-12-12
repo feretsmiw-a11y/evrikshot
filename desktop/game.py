@@ -106,7 +106,17 @@ MODES = {
 }
 DEFAULT_SETTINGS = dict(volume=0.7, muted=False, sensitivity=1.0, aim_assist=True,
                        screen_shake=True, show_fps=False, quality="high",
-                       fps_limit=60, post_fx=True, detail=True)
+                       fps_limit=60, post_fx=True, detail=True, map="green")
+
+# Карты: ровно тот же список, что в shared/gamedata.json["maps"] — веб и ПК
+# обязаны видеть один и тот же выбор (зима добавлена в 2.3.0).
+MAP_SEASONS = {"green": "summer", "winter": "winter", "blizzard": "winter_night"}
+MAP_LABELS = {"green": "Зелёный остров", "winter": "Снежный остров", "blizzard": "Метель"}
+def _map_ids():
+    try:
+        return [m["id"] for m in GAMEDATA.get("maps", [])] or list(MAP_SEASONS)
+    except Exception:
+        return list(MAP_SEASONS)
 
 ZONE_NAMES = [
     "Жуткая Роща", "Пыльный Каньон", "Сладкие Поля", "Наклонные Башни",
@@ -364,8 +374,11 @@ class World:
     """Процедурный остров: сетка регионов 3x3, у каждого свой ландшафт,
     гарантированные дороги, поляны и свободные от растительности маршруты."""
 
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, season="summer"):
         self.seed = seed if seed is not None else random.randrange(1 << 30)
+        self.season = season or "summer"
+        self.winter = self.season in ("winter", "winter_night")
+        self.night = self.season == "winter_night"
         rnd = random.Random(self.seed)
         self.rnd = rnd
         self.zones, self.lakes, self.buildings, self.props = [], [], [], []
@@ -594,7 +607,10 @@ class World:
                 self.props.append(Prop(x, y, r, "rock", (141, 148, 155), 150, 150))
             else:
                 r = rnd.uniform(16, 26)
-                color = rnd.choice(((47, 125, 74), (38, 107, 62), (58, 143, 87), (34, 96, 74)))
+                # зимой — ёлки в снегу, те же коллайдеры
+                color = rnd.choice(
+                    ((31, 91, 70), (23, 74, 58), (40, 104, 79), (18, 60, 49)) if self.winter
+                    else ((47, 125, 74), (38, 107, 62), (58, 143, 87), (34, 96, 74)))
                 self.props.append(Prop(x, y, r, "tree", color, 90, 90, rnd.uniform(0, 6.28)))
             return True
 
@@ -968,9 +984,14 @@ class BuildPiece:
 # Game
 # --------------------------------------------------------------------------
 class Game:
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, settings=None):
         self.seed = seed
-        self.world = World(seed)
+        self.settings = dict(DEFAULT_SETTINGS)
+        if settings:
+            self.settings.update(settings)
+        self.map_id = self.settings.get("map", "green")
+        self.season = MAP_SEASONS.get(self.map_id, "summer")
+        self.world = World(seed, self.season)
         self.state = "menu"
         self.time = 0.0
         self.players: list[Actor] = []
@@ -1081,8 +1102,19 @@ class Game:
         base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
         return os.path.join(base, "evrikshot", "save.json")
 
+    def set_map(self, map_id):
+        """Смена карты из меню: пересобирает остров в новом сезоне."""
+        if map_id not in MAP_SEASONS:
+            map_id = "green"
+        if map_id == self.map_id:
+            return
+        seed = self.world.seed if getattr(self, "world", None) else None
+        settings = dict(getattr(self, "settings", DEFAULT_SETTINGS))
+        settings["map"] = map_id
+        self.__init__(seed, settings)
+
     def reset(self, seed=None):
-        self.__init__(seed)
+        self.__init__(seed, getattr(self, "settings", None))
 
     def start(self):
         self.state = "playing"
@@ -2882,10 +2914,22 @@ class Game:
         return raw
 
     def free_ahead(self, a, angle, length):
+        """Свободен ли прямой путь на длину length по направлению angle.
+
+        Проверяются ТЕ ЖЕ препятствия, что и в физике collide(): стены домов,
+        постройки игрока и стволы/камни/ящики. Раньше деревья и ящики здесь не
+        учитывались, и бот шёл «сквозь» них, упираясь в невидимую преграду.
+        """
         dx, dy = math.cos(angle), math.sin(angle)
         ex, ey = a.x + dx * length, a.y + dy * length
         for (wx, wy, ww, wh) in self.world.static_walls_near(a.x, a.y, length + 30):
             if _seg_rect(a.x, a.y, ex, ey, wx, wy, ww, wh):
+                return False
+        for pr in self.world.props_near((a.x + ex) / 2, (a.y + ey) / 2, length * 0.5 + 70):
+            if pr.hp <= 0:
+                continue
+            trunk = pr.r * (0.55 if pr.kind == "tree" else 0.9) + ACTOR_R * 0.7
+            if Game._seg_circle(a.x, a.y, ex, ey, pr.x, pr.y, trunk):
                 return False
         steps = int(length // CELL) + 1
         for i in range(1, steps + 1):
@@ -2901,6 +2945,15 @@ class Game:
             if self.free_ahead(a, raw + off, length):
                 return raw + off
         return raw + math.pi
+
+    @staticmethod
+    def _seg_circle(ax, ay, bx, by, cx, cy, r):
+        """Пересекает ли отрезок круг (для проверки стволов на пути)."""
+        vx, vy = bx - ax, by - ay
+        L2 = vx * vx + vy * vy
+        t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((cx - ax) * vx + (cy - ay) * vy) / L2))
+        dx, dy = cx - (ax + vx * t), cy - (ay + vy * t)
+        return dx * dx + dy * dy < r * r
 
     def update_particles(self, dt):
         alive = []
@@ -3785,14 +3838,20 @@ class View:
     def _render_ground(self):
         """Предрендер карты: биом, детали травы, дороги, поляны, озёра, здания, лендмарки."""
         world = self.world_for
+        winter = getattr(world, "winter", False)
+        night = getattr(world, "night", False)
         surf = pygame.Surface((MAP_W, MAP_H))
-        surf.fill((86, 152, 82))
+        surf.fill((150, 168, 196) if night else (222, 232, 244) if winter else (86, 152, 82))
         rnd = random.Random(world.seed)
         # --- крупный рельеф травы: сумма октав бесшумного «облачного» шума
         clouds = pygame.Surface((64, 64), pygame.SRCALPHA)
-        for octave, (cell, alpha, tone) in enumerate(((28, 46, (150, 200, 120)),
-                                                      (13, 34, (46, 96, 50)),
-                                                      (6, 20, (120, 176, 98)))):
+        if winter:
+            octaves = ((28, 40, (255, 255, 255)), (13, 30, (176, 198, 226)),
+                       (6, 18, (236, 244, 255)))
+        else:
+            octaves = ((28, 46, (150, 200, 120)), (13, 34, (46, 96, 50)),
+                       (6, 20, (120, 176, 98)))
+        for octave, (cell, alpha, tone) in enumerate(octaves):
             rr = random.Random(world.seed + octave * 91)
             clouds.fill((0, 0, 0, 0))
             for _ in range(cell):
@@ -3806,7 +3865,11 @@ class View:
         for _ in range(240):
             cx, cy = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
             r = rnd.randint(140, 520)
-            tone = rnd.choice(((80, 148, 78), (104, 174, 96), (72, 136, 80), (116, 174, 92), (94, 160, 76)))
+            tone = rnd.choice((((120, 146, 186), (150, 172, 208), (104, 128, 168), (168, 188, 220), (132, 156, 194))
+                               if night else
+                               ((206, 222, 242), (255, 255, 255), (186, 206, 232), (240, 246, 255), (222, 234, 248)))
+                              if winter else
+                              ((80, 148, 78), (104, 174, 96), (72, 136, 80), (116, 174, 92), (94, 160, 76)))
             # мягкий край: маленький кружок растягиваем дважды
             s0 = max(6, r // 22)
             blob = pygame.Surface((s0 * 2, s0 * 2), pygame.SRCALPHA)
@@ -3818,7 +3881,10 @@ class View:
         for _ in range(120):
             cx, cy = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
             rw, rh = rnd.randint(220, 640), rnd.randint(160, 420)
-            tone = (28, 62, 34, 46) if rnd.random() < 0.55 else (206, 232, 160, 42)
+            if winter:
+                tone = (110, 138, 180, 40) if rnd.random() < 0.55 else (255, 255, 255, 52)
+            else:
+                tone = (28, 62, 34, 46) if rnd.random() < 0.55 else (206, 232, 160, 42)
             # мягкое пятно: маленький кружок растягиваем дважды — резких кромок нет
             s0 = 4
             small = pygame.Surface((s0 * 2, s0 * 2), pygame.SRCALPHA)
@@ -3826,15 +3892,23 @@ class View:
             small = pygame.transform.smoothscale(small, (rw * 2, rh * 2))
             surf.blit(small, (cx - rw, cy - rh))
         # --- плотная травяная текстура: 4 плитки 512×512, накрывают карту
-        tiles = [self._build_grass_tile(world.seed * 31 + i * 977) for i in range(4)]
-        for ty in range(0, MAP_H, 512):
-            for tx in range(0, MAP_W, 512):
-                tile = tiles[((tx // 512) * 3 + (ty // 512) * 7) % 4]
-                if rnd.random() < 0.5:
-                    tile = pygame.transform.flip(tile, rnd.random() < 0.5, rnd.random() < 0.5)
-                surf.blit(tile, (tx, ty), special_flags=0)
+        if not winter:
+            tiles = [self._build_grass_tile(world.seed * 31 + i * 977) for i in range(4)]
+            for ty in range(0, MAP_H, 512):
+                for tx in range(0, MAP_W, 512):
+                    tile = tiles[((tx // 512) * 3 + (ty // 512) * 7) % 4]
+                    if rnd.random() < 0.5:
+                        tile = pygame.transform.flip(tile, rnd.random() < 0.5, rnd.random() < 0.5)
+                    surf.blit(tile, (tx, ty), special_flags=0)
+        else:
+            # снежная текстура: штрихи наста и голубые ложбинки
+            for _ in range(7000):
+                x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
+                dark = rnd.random() < 0.45
+                col = ((150, 172, 206) if night else (196, 212, 234)) if dark else (255, 255, 255)
+                pygame.draw.line(surf, col, (x, y), (x + rnd.randint(-1, 2), y + rnd.randint(1, 3)), 1)
         # --- пучки высокой травы (тёмные/светлые гнёзда, читаемее, чем точки)
-        for _ in range(3400):
+        for _ in range(0 if winter else 3400):
             cx0, cy0 = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
             dark = rnd.random() < 0.55
             base = (52, 106, 56) if dark else (138, 194, 108)
@@ -3843,14 +3917,14 @@ class View:
                 by = cy0 + rnd.randint(-16, 16)
                 pygame.draw.line(surf, base, (bx, by), (bx + rnd.randint(-2, 2), by - rnd.randint(4, 9)), 1)
         # --- земляные проплешины
-        for _ in range(420):
+        for _ in range(0 if winter else 420):
             x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
             r = rnd.randint(10, 34)
             patch = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
             pygame.draw.ellipse(patch, (150, 128, 92, rnd.randint(26, 50)), (0, 0, r * 2, r * 2))
             surf.blit(patch, (x - r, y - r))
-        # --- редкие цветы и камешки
-        for _ in range(760):
+        # --- редкие цветы и камешки (зимой только камешки в снегу)
+        for _ in range(300 if winter else 760):
             x, y = rnd.randrange(MAP_W), rnd.randrange(MAP_H)
             k = rnd.random()
             if k < 0.55:
@@ -3866,10 +3940,30 @@ class View:
         for zx, zy, zr, _ in world.zones:
             glow = pygame.Surface((zr * 2, zr * 2), pygame.SRCALPHA)
             for k in range(5):
-                pygame.draw.circle(glow, (168, 214, 138, 22), (zr, zr), int(zr * (1 - k * 0.18)))
+                gy = (255, 255, 255, 26) if winter else (168, 214, 138, 22)
+                pygame.draw.circle(glow, gy, (zr, zr), int(zr * (1 - k * 0.18)))
             surf.blit(glow, (zx - zr, zy - zr))
         # --- озёра: песчаный берег, градиент воды, блики
         for lx, ly, lr in world.lakes:
+            if winter:
+                # замёрзшее озеро: снежный берег и матовый лёд
+                pygame.draw.circle(surf, (238, 246, 255) if not night else (176, 192, 218),
+                                   (lx, ly), lr + int(lr * 0.16) + 6)
+                pygame.draw.circle(surf, (206, 222, 240) if not night else (160, 178, 208),
+                                   (lx, ly), lr + int(lr * 0.16), 5)
+                pygame.draw.circle(surf, (176, 208, 232) if not night else (128, 156, 192),
+                                   (lx, ly), lr)
+                pygame.draw.circle(surf, (196, 224, 242) if not night else (146, 172, 206),
+                                   (lx, ly), int(lr * 0.74))
+                # трещины на льду
+                for _ in range(9):
+                    a = rnd.uniform(0, math.tau)
+                    d = rnd.uniform(0.2, 0.8) * lr
+                    wx, wy = lx + math.cos(a) * d, ly + math.sin(a) * d
+                    pygame.draw.line(surf, (150, 184, 212) if not night else (108, 138, 176),
+                                     (wx, wy), (wx + rnd.randint(-lr // 3, lr // 3),
+                                                wy + rnd.randint(-lr // 3, lr // 3)), 2)
+                continue
             pygame.draw.circle(surf, (214, 199, 156), (lx, ly), lr + int(lr * 0.16) + 6)
             pygame.draw.circle(surf, (196, 178, 134), (lx, ly), lr + int(lr * 0.16), 5)
             pygame.draw.circle(surf, (44, 122, 168), (lx, ly), lr)
@@ -3888,10 +3982,16 @@ class View:
                 pts = self._road_path(world, (x1, y1), (x2, y2))
                 if len(pts) < 2:
                     continue
-                pygame.draw.lines(surf, (128, 132, 104), False, pts, ROAD_W + 12)
-                pygame.draw.lines(surf, (176, 158, 120), False, pts, ROAD_W)
-                pygame.draw.lines(surf, (194, 176, 137), False, pts, int(ROAD_W * 0.62))
-                pygame.draw.lines(surf, (208, 192, 154), False, pts, 3)
+                if winter:
+                    pygame.draw.lines(surf, (176, 192, 214) if not night else (128, 148, 182), False, pts, ROAD_W + 12)
+                    pygame.draw.lines(surf, (206, 218, 236) if not night else (150, 170, 200), False, pts, ROAD_W)
+                    pygame.draw.lines(surf, (224, 234, 248) if not night else (168, 186, 214), False, pts, int(ROAD_W * 0.62))
+                    pygame.draw.lines(surf, (240, 248, 255) if not night else (182, 198, 224), False, pts, 3)
+                else:
+                    pygame.draw.lines(surf, (128, 132, 104), False, pts, ROAD_W + 12)
+                    pygame.draw.lines(surf, (176, 158, 120), False, pts, ROAD_W)
+                    pygame.draw.lines(surf, (194, 176, 137), False, pts, int(ROAD_W * 0.62))
+                    pygame.draw.lines(surf, (208, 192, 154), False, pts, 3)
                 # две колеи: дорога выглядит наезженной
                 for side in (-1, 1):
                     off = [self._offset_pt(a, b, side * 9) for a, b in zip(pts, pts[1:])]
@@ -3941,7 +4041,11 @@ class View:
 
     def bind(self, game):
         self._world = game.world
-        self.ground = self._render_ground()
+        season = getattr(game.world, "season", "summer")
+        if getattr(self, "_ground_season", None) != season or self.ground is None:
+            self._ground_season = season
+            self._ground_cache.pop(season, None) if hasattr(self, "_ground_cache") else None
+            self.ground = self._render_ground()
 
     # ---------------------------------------------------------------- draw
     def draw(self, game, cam, mouse_screen):
@@ -3981,10 +4085,29 @@ class View:
             self.draw_post(game)
             self.draw_bloom(game)
         self.draw_foreground(game, cam)
+        if getattr(game.world, "winter", False):
+            self.draw_snowfall(game)
         self.draw_vignette()
         if not getattr(self, "hide_hud", False):
             self.draw_hud(game, mouse_screen)
             self.draw_widgets(game, cam)
+
+    def draw_snowfall(self, game):
+        """Снегопад в экранных координатах — дешёвый и одинаковый на всех ПК."""
+        night = getattr(game.world, "night", False)
+        count = 130 if night else 80
+        t = game.time
+        h = HEIGHT
+        for i in range(count):
+            seed = i * 12.9898
+            drift = (t * (26 + (i % 5) * 9) + seed * 40) % (h + 120)
+            x = ((math.sin(seed) * 0.5 + 0.5) * WIDTH + math.sin(t * 0.5 + i) * 22 + drift * 0.24) % WIDTH
+            y = drift - 60
+            size = 1 + (i % 3) * 0.7
+            alpha = (0.5 if night else 0.75) * (0.5 + (i % 4) / 4)
+            dot = pygame.Surface((6, 6), pygame.SRCALPHA)
+            pygame.draw.circle(dot, (255, 255, 255, int(alpha * 255)), (3, 3), int(size) + 1)
+            self.screen.blit(dot, (x - 3, y - 3))
 
     def draw_splats(self, game, cam):
         """Кровь и подпалины остаются на земле — следы боя."""
@@ -4010,6 +4133,8 @@ class View:
 
     def draw_water(self, game, cam):
         """Анимированная вода: бегущие блики и рябь от ветра."""
+        if getattr(game.world, "winter", False):
+            return      # на зимних картах озёра замёрзли — вода не нужна
         t = game.time
         for lx, ly, lr in game.world.lakes:
             sx, sy = cam.to_screen(lx, ly)
@@ -4120,6 +4245,8 @@ class View:
         rnd = random.Random(int(ox) // 41 + int(oy) // 41 * 7919 + 4)
         fg = self._fg
         fg.fill((0, 0, 0, 0))
+        if getattr(game.world, "winter", False):
+            return      # снег: травинки на переднем плане не растут
         for i in range(22):
             x = rnd.randint(-20, WIDTH + 20)
             h = rnd.randint(18, 46)
@@ -4531,6 +4658,31 @@ class View:
         canopy = self._tree_sprite(p.color, r)
         size = canopy.get_width()
         self.screen.blit(canopy, (int(sx - size / 2 + sway * 0.8), int(top - size / 2 - r * 0.12)))
+        # зима: снежные шапки на кроне — карта сразу читается как новогодняя
+        if getattr(game.world, "winter", False):
+            snow = self._snow_cap(int(r))
+            self.screen.blit(snow, (int(sx - size / 2 + sway * 0.8), int(top - size / 2 - r * 0.12)))
+
+    def _snow_cap(self, r):
+        """Шапки снега на ёлке (кэшируется по радиусу)."""
+        key = ("snow", int(r))
+        cached = self._tree_cache.get(key)
+        if cached is not None:
+            return cached
+        rr = int(r * 2.3)
+        surf = pygame.Surface((rr * 2, rr * 2), pygame.SRCALPHA)
+        c = rr
+        for i in range(5):
+            a = -2.5 + i * 0.62
+            d = r * (0.56 + (i % 2) * 0.16)
+            x = int(c + math.cos(a) * d)
+            y = int(c + math.sin(a) * d - r * 0.12)
+            pygame.draw.ellipse(surf, (244, 249, 255),
+                                (x - int(r * 0.3), y - int(r * 0.16), int(r * 0.6), int(r * 0.32)))
+        pygame.draw.ellipse(surf, (248, 252, 255),
+                            (int(c - r * 0.44), int(c - r * 0.72 - r * 0.2), int(r * 0.88), int(r * 0.4)))
+        self._tree_cache[key] = surf
+        return surf
 
     def draw_rock(self, p, sx, sy):
         """Валун: гранёный камень с освещёнными плоскостями, мхом и трещинами."""
@@ -5572,18 +5724,25 @@ class View:
         mx, my = WIDTH - size - 20, 20
         self.panel((mx - 6, my - 6, size + 12, size + 12), 12, (10, 16, 24, 190))
         scale = size / MAP_W
+        w_winter = getattr(game.world, "winter", False)
+        w_night = getattr(game.world, "night", False)
         mini = pygame.Surface((size, size))
-        mini.fill((79, 143, 95))
+        mini.fill((142, 166, 198) if w_night else (223, 233, 246) if w_winter else (79, 143, 95))
         for zx, zy, zr, _ in game.world.zones:
-            pygame.draw.circle(mini, (110, 160, 110), (int(zx * scale), int(zy * scale)), int(zr * scale))
+            zc = (255, 255, 255) if w_winter else (110, 160, 110)
+            pygame.draw.circle(mini, zc, (int(zx * scale), int(zy * scale)), int(zr * scale))
         for lx, ly, lr in game.world.lakes:
-            pygame.draw.circle(mini, (58, 144, 189), (int(lx * scale), int(ly * scale)), max(2, int(lr * scale)))
+            lc = (168, 196, 224) if w_night else (207, 230, 247) if w_winter else (58, 144, 189)
+            pygame.draw.circle(mini, lc, (int(lx * scale), int(ly * scale)), max(2, int(lr * scale)))
+        road_c = (238, 246, 255) if w_winter else (206, 190, 152)
+        tree_c = (96, 128, 112) if w_winter else (62, 116, 66)
         for (x1, y1, x2, y2, _w) in getattr(game.world, "roads", []):
-            pygame.draw.line(mini, (206, 190, 152), (int(x1 * scale), int(y1 * scale)),
+            pygame.draw.line(mini, road_c, (int(x1 * scale), int(y1 * scale)),
                              (int(x2 * scale), int(y2 * scale)), 2)
         for p_ in game.world.props:
-            if p_.hp > 0 and p_.kind == "tree":
-                pygame.draw.circle(mini, (62, 116, 66), (int(p_.x * scale), int(p_.y * scale)), 1)
+            if p_.hp > 0 and p_.kind == "tree" and not w_winter:
+                # на снегу точки деревьев превращают карту в «рябь» — не рисуем
+                pygame.draw.circle(mini, tree_c, (int(p_.x * scale), int(p_.y * scale)), 1)
         for b in game.world.buildings:
             pygame.draw.rect(mini, (235, 225, 205), (b.x * scale, b.y * scale,
                                                      max(2, b.w * scale), max(2, b.h * scale)))
@@ -5730,9 +5889,15 @@ def menu_layout():
     for i, key in enumerate(MENU_DIFF_KEYS):
         diffs[key] = pygame.Rect(diff_x, top + 24 + i * 78, diff_w, 66)
     play = pygame.Rect(diff_x, top + 24 + 3 * 78 + 8, diff_w, 96)
-    tips = pygame.Rect(left, top + 2 * (col_h + gap) + 10, col_w * 2 + 20, 150)
+    # карты (2.3.0): третья строка под режимами, ровно как в веб-версии
+    maps = {}
+    map_top = top + 2 * (col_h + gap) + 26
+    map_w = (col_w * 2 + 20 - 2 * gap) // 3
+    for i, key in enumerate(MAP_SEASONS):
+        maps[key] = pygame.Rect(left + i * (map_w + gap), map_top, map_w, 86)
+    tips = pygame.Rect(left, map_top + 100, col_w * 2 + 20, HEIGHT - 96 - (map_top + 100) - 8)
     done = pygame.Rect(right - 190, HEIGHT - 96, 190, 54)
-    return dict(tabs=tabs, modes=modes, diffs=diffs, play=play, tips=tips, done=done,
+    return dict(tabs=tabs, modes=modes, diffs=diffs, play=play, tips=tips, maps=maps, done=done,
                 settings=pygame.Rect(left, top - 10, WIDTH - left * 2, HEIGHT - top - 90))
 
 
@@ -5814,6 +5979,9 @@ def menu_hit(x, y, tab="play"):
     for key, rect in rects["diffs"].items():
         if rect.collidepoint(x, y):
             return ("diff", key)
+    for key, rect in rects.get("maps", {}).items():
+        if rect.collidepoint(x, y):
+            return ("map", key)
     if rects["play"].collidepoint(x, y):
         return ("play", None)
     return None
@@ -6251,7 +6419,7 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo", sett
         screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
 
     if tab == "play":
-        _draw_menu_play(screen, fonts, rects, difficulty, mode, t)
+        _draw_menu_play(screen, fonts, rects, difficulty, mode, t, (settings or {}).get("map", "green"))
     else:
         _draw_menu_settings(screen, fonts, rects, settings or {})
 
@@ -6286,7 +6454,7 @@ def _mode_icon(screen, key, cx, cy, col, active):
         pygame.draw.circle(screen, col, (cx, cy), 2)
 
 
-def _draw_menu_play(screen, fonts, rects, difficulty, mode, t):
+def _draw_menu_play(screen, fonts, rects, difficulty, mode, t, map_id="green"):
     """Сетка режимов 2×2 слева, сложность и кнопка «Играть» справа."""
     first = rects["modes"]["solo"]
     head = fonts.small.render("РЕЖИМ", True, GOLD)
@@ -6352,7 +6520,45 @@ def _draw_menu_play(screen, fonts, rects, difficulty, mode, t):
         if active:
             pygame.draw.circle(screen, col, (r.right - 20, r.centery), 7)
 
+    # --------------------------------------------------------------- карты
+    maps = rects.get("maps") or {}
+    if maps:
+        mhead = fonts.small.render("КАРТА", True, GOLD)
+        first_map = maps[next(iter(maps))]
+        screen.blit(mhead, (first_map.x, first_map.y - 28))
+        season_hint = fonts.tiny.render("зима", True, (140, 176, 216))
+        screen.blit(season_hint, (first_map.x + mhead.get_width() + 14, first_map.y - 26))
+        for key, r in maps.items():
+            season = MAP_SEASONS[key]
+            active = map_id == key
+            accent = (196, 226, 255) if season != "summer" else (150, 214, 156)
+            _panel(screen, r, (18, 27, 40), alpha=240 if active else 200,
+                   stroke=accent if active else (86, 102, 122), radius=14, width=3 if active else 2)
+            _map_icon(screen, season, r.x + 34, r.centery, accent, active)
+            name = fonts.mid.render(MAP_LABELS.get(key, key), True, accent if active else (206, 218, 234))
+            screen.blit(name, (r.x + 62, r.y + 16))
+            tag = {"summer": "ЛЕТО", "winter": "ЗИМА", "winter_night": "ЗИМНЯЯ НОЧЬ"}[season]
+            tt = fonts.tiny.render(tag, True, accent if active else (132, 148, 166))
+            screen.blit(tt, (r.x + 62, r.y + 48))
+            if active:
+                pygame.draw.circle(screen, accent, (r.right - 16, r.centery), 7)
+
     _draw_play_button(screen, fonts, rects["play"], mode, difficulty, t)
+
+
+def _map_icon(screen, season, cx, cy, col, active):
+    """Иконка карты: остров с травой или снежинка для зимних карт."""
+    col = col if active else (120, 136, 154)
+    pygame.draw.circle(screen, (24, 34, 48), (cx, cy), 20)
+    pygame.draw.circle(screen, col, (cx, cy), 15, 2)
+    if season == "summer":
+        pygame.draw.arc(screen, col, (cx - 11, cy - 6, 22, 16), 0.2, 2.9, 2)
+        pygame.draw.line(screen, col, (cx - 1, cy + 2), (cx - 1, cy + 10), 2)
+    else:
+        for i in range(3):
+            a = i * math.pi / 3
+            dx, dy = math.cos(a) * 11, math.sin(a) * 11
+            pygame.draw.line(screen, col, (cx - dx, cy - dy), (cx + dx, cy + dy), 2)
 
 
 def _draw_play_button(screen, fonts, play, mode, difficulty, t):
@@ -7257,6 +7463,9 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
         _sfx = None
 
     game = Game(seed=7) if demo else Game()
+    if not demo:
+        # карта из профиля — та же, что выбрана в веб-версии
+        game.set_map(game.setting("map", "green"))
     view = View(screen)
     view.bind(game)
     _view = view
@@ -7406,11 +7615,14 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if game.state == "menu" and event.button == 1:
                     kind, key = menu_hit(*event.pos, tab=menu_tab) or (None, None)
-                    if kind in ("mode", "diff"):
+                    if kind in ("mode", "diff", "map"):
                         if kind == "mode":
                             game.mode = key
-                        else:
+                        elif kind == "diff":
                             game.difficulty = key
+                        else:
+                            game.set_map(key)
+                            game.set_setting("map", key)
                         game.save_best()
                         if _sfx:
                             _sfx.play("switch_gun")
@@ -7601,7 +7813,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 intro_active = False
         elif game.state == "menu":
             draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode,
-                      settings={**game.profile.get("settings", {}), "game": game,
+                      settings={**game.profile.get("settings", {}), "map": game.map_id, "game": game,
                                 "flash": menu_flash if menu_flash_t > 0 else ""}, tab=menu_tab)
             menu_flash_t = max(0.0, menu_flash_t - raw_dt)
         else:

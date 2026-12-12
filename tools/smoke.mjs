@@ -134,3 +134,71 @@ for (const [mode, diff, expected] of combos) {
 }
 if (bad) process.exit(1);
 console.log('режимы и сложности — в порядке');
+
+// ---------------------------------------------------------------- карты 2.3.0
+// Зима и метель должны реально менять сезон карты, а не только подпись в меню.
+{
+  const { MAPS, SEASONS, settings: st } = await import('../src/settings.js');
+  const ids = Object.keys(MAPS);
+  if (ids.length < 2) { console.error('FAIL: в gamedata.json нет карт'); process.exit(1); }
+  if (!MAPS.winter || MAPS.winter.season !== 'winter') { console.error('FAIL: нет зимней карты'); process.exit(1); }
+  if (!SEASONS[MAPS.winter.season]) { console.error('FAIL: у зимней карты нет сезона'); process.exit(1); }
+  for (const id of ids) {
+    st.values.map = id;
+    game.applyConfig(st.gameConfig());
+    game.begin();
+    if (game.map.season !== MAPS[id].season) {
+      console.error(`FAIL: карта ${id} — сезон ${game.map.season}, ждали ${MAPS[id].season}`);
+      process.exit(1);
+    }
+    if (MAPS[id].season !== 'summer' && !game.map.ice) { console.error(`FAIL: ${id} — нет льда`); process.exit(1); }
+    if (MAPS[id].season !== 'summer' && !game.props.some((p) => p.snow)) {
+      console.error(`FAIL: ${id} — деревья без снега`); process.exit(1);
+    }
+    // 15 секунд матча на зимней карте: ошибок нет, боты двигаются
+    const bots = game.players.filter((p) => p.isBot);
+    const before = bots.map((b) => ({ x: b.x, y: b.y }));
+    for (let i = 0; i < 60 * 15; i++) game.update(STEP);
+    const moved = bots.filter((b, i) => Math.hypot(b.x - before[i].x, b.y - before[i].y) > 40).length;
+    if (moved < Math.max(1, Math.floor(bots.length * 0.5))) {
+      console.error(`FAIL: карта ${id} — двигались только ${moved} из ${bots.length} ботов`);
+      process.exit(1);
+    }
+    console.log(`карта ${id}: сезон ${game.map.season}, двигались ${moved}/${bots.length} ботов`);
+  }
+  st.values.map = 'green';
+}
+
+// ------------------------------------------------- боты не застревают у стены
+// Игрок за стеной дома, бот снаружи: раньше он тыкался в кирпич и стоял.
+{
+  const wall = game.buildingWalls[0];
+  if (wall) {
+    const bot = game.players.find((p) => p.isBot);
+    bot.x = wall.x + wall.w / 2;
+    bot.y = wall.y - 120;                   // снаружи, над стеной
+    bot.ai.mode = 'roam';
+    bot.ai.enemy = null;
+    bot.ai.target = null;
+    const start = { x: bot.x, y: bot.y };
+    // цель — по другую сторону стены
+    const goal = { x: wall.x + wall.w / 2, y: wall.y + wall.h + 90 };
+    let stuckFrames = 0;
+    let lastPos = { x: bot.x, y: bot.y };
+    for (let i = 0; i < 60 * 12; i++) {
+      bot.ai.target = goal;
+      game._botAct(bot, STEP);
+      game.update(STEP);
+      if (i % 30 === 29) {
+        if (Math.hypot(bot.x - lastPos.x, bot.y - lastPos.y) < 8) stuckFrames++;
+        lastPos = { x: bot.x, y: bot.y };
+      }
+    }
+    const reached = bot.y > wall.y + wall.h - 10;
+    const travelled = Math.hypot(bot.x - start.x, bot.y - start.y);
+    console.log(`обход стены: сместился на ${travelled.toFixed(0)} px, за стеной ${reached ? 'да' : 'нет'},`
+      + ` «стоял» ${stuckFrames} проверок`);
+    if (travelled < 60 && stuckFrames > 6) { console.error('FAIL: бот застрял у стены'); process.exit(1); }
+  }
+}
+console.log('карты и навигация ботов — в порядке');
