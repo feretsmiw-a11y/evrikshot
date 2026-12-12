@@ -191,6 +191,11 @@ export class Game {
         mats: MAT_START,
         skin, skinDark: skin[0],
         weapon: null,
+        weapons: [null, null],
+        slot: 0,
+        dashCd: 0,
+        dashT: 0,
+        dashAng: 0,
         buildMode: false,
         buildPiece: 'wall',
         rampRot: 0,
@@ -460,8 +465,16 @@ export class Game {
     p.sprinting = input.down('ShiftLeft') || input.down('ShiftRight');
     const speed = (p.sprinting ? 320 : 235) * (p.buildMode ? 0.92 : 1);
     const accel = p.sprinting ? 16 : 12;
-    p.vx = damp(p.vx, dx * speed, accel, dt);
-    p.vy = damp(p.vy, dy * speed, accel, dt);
+    // рывок (пробел/Shift+направление): короткий импульс с перезарядкой 1.6 с
+    p.dashCd = Math.max(0, (p.dashCd || 0) - dt);
+    if (p.dashT > 0) {
+      p.dashT -= dt;
+      p.vx = damp(p.vx, Math.cos(p.dashAng) * 900, 14, dt);
+      p.vy = damp(p.vy, Math.sin(p.dashAng) * 900, 14, dt);
+    } else {
+      p.vx = damp(p.vx, dx * speed, accel, dt);
+      p.vy = damp(p.vy, dy * speed, accel, dt);
+    }
     p.moving = len > 0;
     p.angle = angleLerp(p.angle, this._aimAngle(p), 22 * dt);
 
@@ -494,11 +507,13 @@ export class Game {
       this._announce(p.buildMode ? 'Режим строительства' : 'Оружие в руках', p.buildMode ? '#ffb347' : '#9ad0ff', p.buildMode ? 'ЛКМ — поставить, ПКМ — сломать' : '');
     }
     if (input.hit('Digit1')) { p.buildMode = false; p.picking = 'pickaxe'; }
-    if (input.hit('Digit2')) { p.buildMode = false; p.picking = 'weapon'; }
+    if (input.hit('Digit2')) { p.buildMode = false; p.picking = 'weapon'; p.slot = 0; this._equip(p, 0); }
+    if (input.hit('Digit3')) { p.buildMode = false; p.picking = 'weapon'; p.slot = 1; this._equip(p, 1); }
     if (input.hit('KeyQ') && p.buildMode) p.buildPiece = 'wall';
     if (input.hit('KeyE') && p.buildMode) p.buildPiece = 'floor';
     if (input.hit('KeyC') && p.buildMode) p.buildPiece = 'ramp';
     if (input.hit('KeyR') && !p.buildMode) this._startReload(p);
+    if (input.hit('Space')) this._dash(p);
 
     // pickup / chest
     if (input.hit('KeyF')) this._tryPickup(p);
@@ -570,6 +585,32 @@ export class Game {
   }
   _halfW() { return (this.viewW || 0) / (2 * (this.scale || 1)); }
   _halfH() { return (this.viewH || 0) / (2 * (this.scale || 1)); }
+
+  _dash(p) {
+    if (p.dashCd > 0 || p.buildMode) return false;
+    const ang = p.moving ? angleTo(0, 0, p.vx, p.vy) : p.angle;
+    p.dashCd = 1.6;
+    p.dashT = 0.16;
+    p.dashAng = ang;
+    sfx.dash();
+    this.particles.burst(p.x, p.y, 8, { color: '#9ad0ff', life: 0.35, size: 3, glow: true, speed: 90 });
+    return true;
+  }
+
+  // Переключение оружейного слота: пустой слот запоминаем, оружие не теряем.
+  _equip(p, slot) {
+    if (slot !== 0 && slot !== 1) return;
+    p.weapons = p.weapons || [p.weapon, null];
+    p.weapons[p.slot] = p.weapon;
+    const next = p.weapons[slot] || null;
+    if (next) {
+      p.weapon = next;
+      p.reloading = false;
+      p.slot = slot;
+    } else {
+      p.weapons[slot] = p.weapon;   // пусто — остаёмся с текущим
+    }
+  }
 
   _startReload(p) {
     if (!p.weapon || p.reloading || p.weapon.ammo === p.weapon.magSize) return;
@@ -775,11 +816,22 @@ export class Game {
       if (p.isBot && this._gearScore({ weapon: w }) <= this._gearScore(p)) {
         return false;
       }
-      p.weapon = w;
+      p.weapons = p.weapons || [p.weapon, null];
+      p.weapons[p.slot] = p.weapon;
+      // если в руках уже есть оружие, новое кладётся во второй слот (как на ПК)
+      const target = (p.weapon && p.slot === 0 && !p.weapons[1]) ? 1 : p.slot;
+      if (target !== p.slot) {
+        p.weapons[target] = w;
+        p.weapon = w;
+        p.slot = target;
+      } else {
+        p.weapons[p.slot] = w;
+        p.weapon = w;
+      }
       p.reloading = false;
       p.fireCd = 0.2;
       item.taken = true;
-      if (old) {
+      if (old && (!p.weapons[0] || !p.weapons[1] || p.weapons.includes(old))) {
         this.loot.push(this._makeGroundItem(p.x + randRange(-20, 20), p.y + randRange(-10, 24),
           { type: 'weapon', id: old.id, rarity: old.rarity }));
       }

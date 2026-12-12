@@ -150,6 +150,9 @@ class Sfx {
   land() {
     this.noise({ dur: 0.09, gain: 0.1, freq: 300, q: 1 });
   }
+  dash() {
+    this.noise({ dur: 0.18, gain: 0.12, freq: 900, q: 0.8, sweepTo: 260 });
+  }
   reload() {
     this.tone({ freq: 180, type: 'square', dur: 0.06, gain: 0.1 });
     this.tone({ freq: 260, type: 'square', dur: 0.06, gain: 0.1, delay: 0.14 });

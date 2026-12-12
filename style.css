@@ -734,6 +734,15 @@ kbd {
 /* ------------------------------------------------------------------ HUD */
 #hud { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
 
+.hp-label {
+  display: block;
+  margin: 0 0 3px 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: rgba(238, 244, 251, 0.8);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
 .health-wrap {
   position: absolute;
   left: 20px;
@@ -854,7 +863,8 @@ kbd {
 
 .announce {
   position: absolute;
-  top: 24%;
+  /* держим ниже плашки «живых/убийств», полосы шторма и уровня */
+  top: 27%;
   left: 50%;
   transform: translate(-50%, -14px);
   text-align: center;
@@ -867,7 +877,7 @@ kbd {
 
 .announce-title {
   font-family: 'Bebas Neue', 'Manrope', sans-serif;
-  font-size: clamp(30px, 4.2vw, 52px);
+  font-size: clamp(24px, 3.4vw, 42px);
   letter-spacing: 0.05em;
   text-shadow: 0 6px 30px rgba(0, 0, 0, 0.8);
   line-height: 1;
@@ -955,6 +965,34 @@ body.touch .health-wrap {
   width: auto;
 }
 body.touch .health-block { width: min(260px, 42vw); }
+
+/* Полосы здоровья как на ПК: здоровье слева, щит — тонкой полоской справа */
+body.touch .health-block {
+  position: relative;
+  width: min(300px, 46vw);
+  padding-right: 74px;
+}
+body.touch .shield-bar {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 66px;
+  height: 7px;
+  border-radius: 4px;
+  font-size: 9px;
+}
+body.touch .shield-bar .fill { border-radius: 4px; }
+body.touch .shield-bar span { display: none; }
+body.touch .hp-label {
+  display: block;
+  margin: 0 0 3px 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: rgba(238, 244, 251, 0.85);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
 body.touch .top-right {
   top: 12px;
   right: 12px;
@@ -977,6 +1015,8 @@ body.touch .spectate { bottom: auto; top: 40%; }
 
 /* Landscape phones: keep the menu compact */
 @media (max-height: 560px) {
+  .announce { top: 30%; }
+  .announce-title { font-size: clamp(20px, 2.8vw, 30px); }
   .menu { padding: 14px; align-items: flex-start; }
   .brand h1 { font-size: 46px; margin: 2px 0; }
   .logo-mark svg { width: 34px; height: 34px; }

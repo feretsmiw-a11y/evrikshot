@@ -30,7 +30,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 HERE = Path(__file__).resolve().parent
 NAME = "evrikshot"
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 ENTRY = HERE / "game.py"
 
 

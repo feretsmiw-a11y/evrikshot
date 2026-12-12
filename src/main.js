@@ -25,7 +25,7 @@ game.particles.scale = renderer.particleScale ?? 1;
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.0.5');
+registerServiceWorker('2.0.6');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -369,4 +369,5 @@ requestAnimationFrame(frame);
 
 // Expose for debugging / tests
 window.__game = game;
+window.__TEST_TOUCH = touch;   // для браузерных проверок раскладки кнопок
 window.__renderer = renderer;
