@@ -4,7 +4,7 @@
 // чтобы стили и текст правились в одном месте.
 
 import {
-  settings, MODES, DIFFICULTIES, QUALITY,
+  settings, MODES, DIFFICULTIES, QUALITY, FPS_LIMITS,
 } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
@@ -43,6 +43,7 @@ export class MenuUI {
     this.buildModeCards();
     this.buildDifficultyCards();
     this.buildQualityOptions();
+    this.buildFpsOptions();
     this.buildBindings();
     this.refresh();
     settings.on(() => this.refresh());
@@ -99,6 +100,19 @@ export class MenuUI {
     }
   }
 
+  buildFpsOptions() {
+    const host = $('fps-list');
+    if (!host) return;
+    host.innerHTML = '';
+    for (const f of FPS_LIMITS) {
+      const b = el('button', 'seg', f.label);
+      b.type = 'button';
+      b.dataset.fps = f.id;
+      b.addEventListener('click', () => this.pick('fpsLimit', f.id));
+      host.appendChild(b);
+    }
+  }
+
   buildBindings() {
     const vol = $('volume-range');
     if (vol) {
@@ -114,6 +128,13 @@ export class MenuUI {
       sens.addEventListener('input', () => {
         settings.set('sensitivity', Number(sens.value) / 100);
         this.applySensitivity();
+        this.refresh();
+      });
+    }
+    const target = $('target-range');
+    if (target) {
+      target.addEventListener('input', () => {
+        settings.set('targetFps', Number(target.value));
         this.refresh();
       });
     }
@@ -229,6 +250,14 @@ export class MenuUI {
     if (sens && document.activeElement !== sens) sens.value = String(Math.round(v.sensitivity * 100));
     const sensOut = $('sens-out');
     if (sensOut) sensOut.textContent = `${Math.round(v.sensitivity * 100)}%`;
+
+    for (const b of document.querySelectorAll('[data-fps]')) {
+      b.classList.toggle('active', b.dataset.fps === v.fpsLimit);
+    }
+    const target = $('target-range');
+    if (target && document.activeElement !== target) target.value = String(Math.round(v.targetFps));
+    const targetOut = $('target-out');
+    if (targetOut) targetOut.textContent = String(Math.round(v.targetFps));
 
     for (const btn of document.querySelectorAll('[data-toggle]')) {
       const on = !!v[btn.dataset.toggle];

@@ -25,7 +25,7 @@ game.particles.scale = renderer.particleScale ?? 1;
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.1.0');
+registerServiceWorker('2.2.0');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -306,6 +306,24 @@ let last = performance.now();
 let acc = 0;
 const STEP = 1 / 60;
 let fpsSmooth = 60;
+let nextFrameAt = 0;          // ограничитель кадра из настроек
+let slowFrames = 0;           // счётчик просадок для авто-качества
+
+/** Авто-качество: при длительной просадке fps сами снижаем детализацию. */
+function autoQualityTick(dt) {
+  if (!settings.get('autoQuality') || game.state !== 'playing') { slowFrames = 0; return; }
+  const target = settings.get('targetFps') || 60;
+  if (fpsSmooth < target * 0.78) slowFrames += dt;
+  else slowFrames = Math.max(0, slowFrames - dt * 0.6);
+  if (slowFrames < 3) return;
+  slowFrames = 0;
+  if (settings.get('quality') === 'high') settings.set('quality', 'medium');
+  else if (settings.get('quality') === 'medium') settings.set('quality', 'low');
+  else return;
+  settings.apply(game, renderer);
+  game.particles.scale = renderer.particleScale ?? 1;
+  ui.announce?.({ text: `Детализация снижена: ${settings.get('quality') === 'low' ? 'низкая' : 'средняя'}`, color: '#ffd166' });
+}
 
 function frame(now) {
   let dt = (now - last) / 1000;
@@ -313,6 +331,7 @@ function frame(now) {
   if (dt > 0.25) dt = 0.25;
   if (dt < 0) dt = 0;
   fpsSmooth += (1 / Math.max(0.0001, dt) - fpsSmooth) * 0.05;
+  autoQualityTick(dt);
 
   if (game.state === 'playing') {
     acc += dt;
@@ -353,15 +372,28 @@ function frame(now) {
   if (settings.get('showFps')) {
     const ctx = renderer.ctx;
     ctx.setTransform(renderer.dpr, 0, 0, renderer.dpr, 0, 0);
-    ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(8, renderer.vh - 34, 150, 26);
-    ctx.fillStyle = '#7CFFA0';
-    ctx.font = '12px monospace';
-    ctx.fillText(`${fpsSmooth.toFixed(0)} fps · ${game.builds.list.length} builds`, 16, renderer.vh - 16);
+    const extra = settings.get('showPing')
+      ? ` · ${game.particles.active.length} част. · ${Math.round((renderer.dpr || 1) * 100)}% dpi`
+      : '';
+    const text = `${fpsSmooth.toFixed(0)} fps · ${settings.get('quality')}${extra}`;
+    ctx.font = '600 12px ui-monospace, monospace';
+    const w = ctx.measureText(text).width + 16;
+    ctx.fillStyle = 'rgba(4,10,16,0.66)';
+    ctx.fillRect(8, renderer.vh - 34, w, 26);
+    ctx.fillStyle = fpsSmooth >= 50 ? '#7CFFA0' : fpsSmooth >= 30 ? '#ffd166' : '#ff8f9b';
+    ctx.fillText(text, 16, renderer.vh - 16);
   }
 
   input.clear();
-  requestAnimationFrame(frame);
+  // Ограничитель кадра: пропускаем лишние кадры, чтобы не жечь батарею.
+  const limit = settings.fpsLimitValue;
+  const wait = limit ? Math.max(0, nextFrameAt - now) : 0;
+  nextFrameAt = limit ? now + 1000 / limit : 0;
+  if (wait > 1.5) {
+    setTimeout(() => requestAnimationFrame(frame), wait - 1);
+  } else {
+    requestAnimationFrame(frame);
+  }
 }
 
 ui.showState('menu');
