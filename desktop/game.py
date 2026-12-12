@@ -2682,7 +2682,7 @@ class Game:
 
     def update_result_clock(self, dt):
         if self.state in ("won", "dead"):
-            self.result_t = (self.result_t or 0.0) + dt
+            self.result_t = min((self.result_t or 0.0) + max(0.0, dt), 120.0)
 
     def check_end(self, dt):
         if self.state != "playing":
@@ -7026,6 +7026,11 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             mouse_screen = pygame.mouse.get_pos()
         mouse_world = (mouse_screen[0] - WIDTH / 2 + cam.x, mouse_screen[1] - HEIGHT / 2 + cam.y)
 
+        if game.state in ("won", "dead"):
+            # экран победы/итогов анимируется реальным временем кадра:
+            # игровой dt здесь обнулён, поэтому таймеру нужен raw_dt
+            game.update_result_clock(raw_dt)
+            game.update_particles(raw_dt)     # взрыв и гильзы догорают, а не застывают
         if game.state == "playing" and not game.paused:
             inp.read(game, mouse_world)
             state = inp.__dict__
@@ -7046,7 +7051,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             menu_flash_t = max(0.0, menu_flash_t - raw_dt)
         else:
             view.quality = game.setting("quality", "high")
-            view.hide_hud = game.state == "won" and (game.result_t or 0.0) < VICTORY_BOOM_T
+            view.hide_hud = game.state in ("won", "dead")
             view.draw(game, cam, mouse_screen)
             if game.paused:
                 draw_pause(screen, view.fonts, game, volume, dragging=pause_drag == "volume")
