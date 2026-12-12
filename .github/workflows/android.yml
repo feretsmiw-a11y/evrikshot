@@ -37,6 +37,10 @@ jobs:
 
       - run: npm ci
 
+      # APK собирается из тех же данных, что и сайт: расхождение валит сборку.
+      - name: Platform parity
+        run: node tools/parity-test.mjs
+
       - name: Tests (симуляция + тач-управление)
         run: npm test
 

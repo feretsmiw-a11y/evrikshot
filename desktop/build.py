@@ -30,8 +30,9 @@ for _stream in (sys.stdout, sys.stderr):
 
 HERE = Path(__file__).resolve().parent
 NAME = "evrikshot"
-VERSION = "2.0.6"
+VERSION = "2.1.0"
 ENTRY = HERE / "game.py"
+SHARED = HERE.parent / "shared"          # общие данные платформ — кладём в сборку
 
 
 def os_tag() -> str:
@@ -81,6 +82,7 @@ def main() -> int:
         "pytest",
         "--exclude-module",
         "nuitka",
+        "--add-data", f"{SHARED}{os.pathsep}shared",
         str(ENTRY),
     ]
     icon = HERE / ("icon.ico" if platform.system() == "Windows" else "icon.png")

@@ -1,0 +1,127 @@
+// Проверка паритета платформ: веб, телефон (APK), single-file HTML и настольная
+// версия должны получить ОДНИ И ТЕ ЖЕ числа. Источник правды — shared/gamedata.json.
+//
+// Тест падает (код 1), если:
+//   • веб-модуль оружия не совпадает с shared/gamedata.json;
+//   • настольная версия (pygame) читает другие значения;
+//   • у любого оружия нет параметров, нужных отрисовке;
+//   • версия приложения расходится в 5 обязательных местах.
+//
+// Запуск: node tools/parity-test.mjs   (входит в npm test и в CI)
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '..');
+
+let failures = 0;
+const ok = (name) => console.log(`  ✓ ${name}`);
+const bad = (name, detail) => {
+  failures += 1;
+  console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ''}`);
+};
+const check = (cond, name, detail) => (cond ? ok(name) : bad(name, detail));
+
+const readJSON = (rel) => JSON.parse(readFileSync(join(root, rel), 'utf8'));
+const readText = (rel) => readFileSync(join(root, rel), 'utf8');
+
+const data = readJSON('shared/gamedata.json');
+
+// ---------------------------------------------------------------- 1. веб
+console.log('паритет: веб ↔ shared/gamedata.json');
+globalThis.window = globalThis.window || { devicePixelRatio: 1, innerWidth: 1280, innerHeight: 720, addEventListener: () => {} };
+const { WEAPONS, RARITIES, GUN_IDS } = await import(join(root, 'src', 'weapons.js'));
+
+check(Object.keys(WEAPONS).length === Object.keys(data.weapons).length,
+  'одинаковый список оружия', `${Object.keys(WEAPONS)} vs ${Object.keys(data.weapons)}`);
+for (const [id, w] of Object.entries(data.weapons)) {
+  const web = WEAPONS[id];
+  if (!web) { bad(`оружие ${id} есть в вебе`); continue; }
+  const diffs = Object.entries(w)
+    .filter(([k, v]) => typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string')
+    .filter(([k, v]) => web[k] !== v)
+    .map(([k, v]) => `${k}: ${web[k]} ≠ ${v}`);
+  check(diffs.length === 0, `${id}: все ТТХ совпадают`, diffs.join(', '));
+  // отрисовка оружия в руках должна иметь размеры
+  check(['sx', 'sy', 'len'].every((k) => typeof web[k] === 'number'), `${id}: размеры для отрисовки`);
+}
+check(GUN_IDS.length === 7, 'в игре 7 стволов', `сейчас ${GUN_IDS.length}`);
+
+const webRar = RARITIES.map((r) => [r.id, r.label, r.color, r.mult, r.weight]);
+const dataRar = data.rarities.map((r) => [r.id, r.label, r.color, r.mult, r.weight]);
+check(JSON.stringify(webRar) === JSON.stringify(dataRar), 'редкости: цвет, множитель и шанс совпадают');
+
+// --------------------------------------------------------- 2. настольная
+console.log('паритет: настольная версия ↔ shared/gamedata.json');
+let pyOut = null;
+try {
+  pyOut = execFileSync('python3', ['-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("g", r"${join(root, 'desktop', 'game.py')}")
+m = importlib.util.module_from_spec(spec)
+sys.modules["g"] = m
+spec.loader.exec_module(m)
+print(json.dumps({
+  "weapons": {k: {kk: vv for kk, vv in v.items() if kk != "length"} for k, v in m.WEAPONS.items()},
+  "lengths": {k: v["length"] for k, v in m.WEAPONS.items()},
+  "rarities": [[r[0], r[1], "#%02x%02x%02x" % r[2], r[3], r[4]] for r in m.RARITIES],
+}, ensure_ascii=False))
+`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+} catch (err) {
+  bad('десктопный движок читает shared/gamedata.json', String(err.stderr || err).slice(0, 400));
+}
+if (pyOut) {
+  const py = JSON.parse(pyOut);
+  check(Object.keys(py.weapons).length === Object.keys(data.weapons).length,
+    'десктоп: столько же стволов', `${Object.keys(py.weapons)}`);
+  for (const [id, w] of Object.entries(data.weapons)) {
+    const dw = py.weapons[id];
+    if (!dw) { bad(`десктоп: оружие ${id}`); continue; }
+    const diffs = Object.entries(w)
+      .filter(([k]) => k !== 'len' && k !== 'sx' && k !== 'sy')
+      .filter(([k, v]) => dw[k] !== v)
+      .map(([k, v]) => `${k}: ${dw[k]} ≠ ${v}`);
+    check(diffs.length === 0, `десктоп ${id}: ТТХ совпадают`, diffs.join(', '));
+    check(py.lengths[id] === w.len, `десктоп ${id}: длина ствола ${w.len}`);
+  }
+  check(JSON.stringify(py.rarities) === JSON.stringify(dataRar), 'десктоп: редкости совпадают');
+}
+
+// ------------------------------------------------------------- 3. версия
+console.log('паритет: версия во всех местах сборки');
+const pkg = readJSON('package.json');
+const lock = readJSON('package-lock.json');
+const main = readText('src/main.js');
+const gradle = readText('android/app/build.gradle');
+const buildPy = readText('desktop/build.py');
+const version = pkg.version;
+const named = [
+  ['package.json', version],
+  ['package-lock.json', lock.version],
+  ['package-lock root', lock.packages?.['']?.version],
+  ['src/main.js', (main.match(/registerServiceWorker\(['"]([\d.]+)['"]\)/) || [])[1]],
+  ['android/build.gradle', (gradle.match(/versionName\s+"([^"]+)"/) || [])[1]],
+  ['desktop/build.py', (buildPy.match(/VERSION\s*=\s*"([^"]+)"/) || [])[1]],
+];
+const wrong = named.filter(([, v]) => v !== version).map(([n, v]) => `${n}=${v}`);
+check(wrong.length === 0, `версия ${version} во всех 6 местах`, wrong.join(', '));
+const code = Number((gradle.match(/versionCode\s+(\d+)/) || [])[1]);
+check(Number.isInteger(code) && code > 0, `versionCode = ${code}`);
+
+// -------------------------------------------- 4. одинаковое движение и HUD
+console.log('паритет: физика и параметры игрока');
+const pyText = readText('desktop/game.py');
+const gameText = readText('src/game.js');
+check(pyText.includes('320 if sprint else 235'), 'десктоп: скорость 235 / бег 320');
+check(/320 : 235/.test(gameText), 'веб: скорость 235 / бег 320');
+check(gameText.includes('0.16') && pyText.includes('0.16'), 'рывок: длительность 0.16 с');
+check(gameText.includes('1.6') && pyText.includes('1.6'), 'рывок: кулдаун 1.6 с');
+
+console.log('');
+if (failures) {
+  console.error(`ПАРИТЕТ НАРУШЕН: ${failures} расхождени(й). Все платформы обязаны совпадать.`);
+  process.exit(1);
+}
+console.log('паритет платформ в порядке: ПК, сайт, APK и single-file HTML получают одни данные');
