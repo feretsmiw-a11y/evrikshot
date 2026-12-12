@@ -899,6 +899,13 @@ export class Game {
   // версии: оружие задаёт дистанцию боя, есть память о последней позиции врага,
   // лечение, отступление за укрытие, вскрытие сундуков и оценка лута по пользе.
   _updateBots(dt) {
+    // раз в 0.35 с пересобираем «кто на какую цель идёт», чтобы боты не
+    // сбегались в одну точку и не толкались там
+    this._claimT = (this._claimT || 0) - dt;
+    if (this._claimT <= 0) {
+      this._claimT = 0.35;
+      this._claimBotTargets();
+    }
     for (const b of this.players) {
       if (!b.isBot || !b.alive) continue;
       const ai = b.ai;
@@ -1020,9 +1027,14 @@ export class Game {
         value = b.weapon && b.weapon.ammo <= 3 ? 340 : 120;
       }
       if (value <= 0) continue;
+      // ящик, к которому уже бежит другой бот, дешевеет — стая не сбивается
+      // в одну кучу; если свободных целей нет, всё равно возьмём (лучше
+      // подойти к занятому, чем стоять на месте)
+      if (l._claimedBy != null && l._claimedBy !== b.id) value *= 0.45;
       const score = d - value;
       if (score < bestScore) { bestScore = score; best = l; }
     }
+    if (best) best._claimedBy = b.id;
     return best;
   }
 
@@ -1112,11 +1124,21 @@ export class Game {
     const dToStorm = dist(b.x, b.y, s.x, s.y);
     if (dToStorm > s.r * 0.78) {
       ai.mode = 'storm';
-      const a = randRange(0, TAU);
-      ai.target = {
-        x: clamp(s.x + Math.cos(a) * s.r * 0.45, 140, MAP_W - 140),
-        y: clamp(s.y + Math.sin(a) * s.r * 0.45, 140, MAP_H - 140),
-      };
+      // Точка у шторма не должна оказаться внутри дома или в роще: бот
+      // упирался в преграду, «веера» углов не хватало, и он стоял до конца
+      // катки (в отчетах это выглядело как застревание на невидимом блоке).
+      if (!ai.target || dist(b.x, b.y, ai.target.x, ai.target.y) < 60
+        || this._blocked(ai.target.x, ai.target.y, b.r + 6)) {
+        let spot = null;
+        for (let i = 0; i < 14; i++) {
+          const a = randRange(0, TAU);
+          const rr = s.r * randRange(0.2, 0.5);
+          const x = clamp(s.x + Math.cos(a) * rr, 140, MAP_W - 140);
+          const y = clamp(s.y + Math.sin(a) * rr, 140, MAP_H - 140);
+          if (!this._blocked(x, y, b.r + 6)) { spot = { x, y }; break; }
+        }
+        ai.target = spot || { x: s.x, y: s.y };
+      }
     } else if (ai.mode === 'storm' && dToStorm < s.r * 0.55) {
       ai.mode = 'roam';
       ai.target = this._botRoamTarget(b);
@@ -1273,6 +1295,11 @@ export class Game {
         }
         goal = ai.healTarget;
         if (!goal) { ai.mode = 'roam'; }
+      } else if (ai.retreatTo) {
+        // аварийный шаг после залипания. Раньше он учитывался только в бою:
+        // в патруле и в шторме бот ставил его и... продолжал стоять.
+        goal = ai.retreatTo;
+        if (dist(b.x, b.y, goal.x, goal.y) < 40) ai.retreatTo = null;
       } else {
         const item = this._botWantsLoot(b);
         goal = item ? { x: item.x, y: item.y } : ai.target;
@@ -1327,7 +1354,17 @@ export class Game {
           }
           if (found !== null) break;
         }
-        if (found === null) { moveX = 0; moveY = 0; } else { moveX = Math.cos(found); moveY = Math.sin(found); }
+        if (found === null) {
+          // Все углы перекрыты: бот стоял на месте (это и есть «застрял на
+          // невидимом блоке»). Выход — шаг к ближайшей свободной точке, а если
+          // и её нет, идём «в лоб»: физика сама вытолкнет по касательной.
+          const spot = this._nearestFree(b.x, b.y, b.r + 2, 3);
+          const ang = spot && dist(b.x, b.y, spot.x, spot.y) > 4
+            ? Math.atan2(spot.y - b.y, spot.x - b.x)
+            : wish;
+          moveX = Math.cos(ang);
+          moveY = Math.sin(ang);
+        } else { moveX = Math.cos(found); moveY = Math.sin(found); }
       }
     }
     const margin = 90;
@@ -1341,12 +1378,63 @@ export class Game {
     b.sprinting = desiredSpeed > 250;
     b.moving = Math.hypot(moveX, moveY) > 0.1;
     this._moveEntity(b, dt);
-    // антизалипание
+    // ------------------------------------------------ антизалипание
+    // 0. Боец оказался внутри преграды (его втолкнули туда деревья, стена или
+    //    чужая постройка). В роще физика толкает его из ствола в ствол, и он
+    //    «застревает в невидимом блоке». Вытаскиваем сразу — но только если
+    //    это длится 0.3 с, чтобы не дёргать бойца в обычном проёме.
+    ai.inBlockT = this._blocked(b.x, b.y, b.r * 0.75) ? (ai.inBlockT || 0) + dt : 0;
+    ai.pushT = Math.max(0, (ai.pushT || 0) - dt);
+    if (ai.inBlockT > 0.3 && ai.pushT <= 0) {
+      const spot = this._nearestFree(b.x, b.y, b.r + 3, 6);
+      if (spot) {
+        b.x = spot.x;
+        b.y = spot.y;
+        b.vx = b.vy = 0;
+        ai.nav = null;
+        ai.retreatTo = null;
+        ai.pushT = 0.6;
+      }
+      ai.inBlockT = 0;
+    }
+    // 1. Ходит, но не сдвигается — разворот и новая цель.
     if (!ai.lastPos) ai.lastPos = { x: b.x, y: b.y };
     ai.stuckT = (ai.stuckT || 0) + dt;
+    // 3. «Хожу по кругу»: за 4 секунды прошёл путь, но ушёл от точки старта
+    //    меньше чем на 40 px — это не залипание, а топтание вокруг преграды.
+    ai.circlePath = (ai.circlePath || 0) + Math.hypot(b.vx, b.vy) * dt;
+    ai.circleT = (ai.circleT || 0) + dt;
+    if (ai.circleT > 4) {
+      // у двери «круги» — это нормальный вход: цель рядом, не сбрасываем её
+      if (ai.circlePath > 240 && !this._closeToGoal(b, ai.target)
+        && (!ai.circleFrom || dist(b.x, b.y, ai.circleFrom.x, ai.circleFrom.y) < 40)) {
+        ai.nav = null;
+        ai.target = this._botRoamTarget(b);
+        ai.retreatTo = null;
+        ai.lootTarget = null;
+      }
+      ai.circleT = 0;
+      ai.circlePath = 0;
+      ai.circleFrom = { x: b.x, y: b.y };
+    }
     if (ai.stuckT > 1.2) {
       const moved = dist(b.x, b.y, ai.lastPos.x, ai.lastPos.y);
-      if (ml > 0.2 && moved < 12) {
+      // ml < 0.2 значит, что бот вообще не нашёл свободного направления:
+      // его зажало на самой границе преграды («невидимый блок»). Раньше
+      // выход требовал ml > 0.2 — и зажатый бот так и стоял до конца катки.
+      if (moved < 12) {
+        // Выход из геометрии: ищем ближайшую точку, где боец помещается
+        // ЦЕЛИКОМ (по своему радиусу, а не по урезанному). Порог 0.75r
+        // оставлял его на самой кромке, где свободного шага всё равно нет.
+        if (ml < 0.2 || this._blocked(b.x, b.y, b.r * 0.75)) {
+          const spot = this._nearestFree(b.x, b.y, b.r + 3, 3);
+          if (spot) {
+            b.x = spot.x;
+            b.y = spot.y;
+            b.vx = b.vy = 0;
+            ai.nav = null;
+          }
+        }
         const escape = randRange(0, TAU);
         ai.retreatTo = { x: clamp(b.x + Math.cos(escape) * 180, 120, MAP_W - 120), y: clamp(b.y + Math.sin(escape) * 180, 120, MAP_H - 120) };
         ai.target = this._botRoamTarget(b);
@@ -1358,39 +1446,119 @@ export class Game {
   }
 
   /**
+   * Раздача целей: боты не должны бежать в одну и ту же точку.
+   * Раньше каждый бот независимо выбирал ближайший лут — в итоге вся стая
+   * шла к одному ящику, толкалась и стояла. Теперь «занятые» цели
+   * помечаются: другой бот ищет что-то своё.
+   */
+  _claimBotTargets() {
+    const claimed = new Set();
+    const claimedPoints = [];
+    for (const b of this.players) {
+      if (!b.isBot || !b.alive) continue;
+      const ai = b.ai;
+      if (ai.lootTarget && !ai.lootTarget.taken) {
+        if (claimed.has(ai.lootTarget)) ai.lootTarget = null;
+        else claimed.add(ai.lootTarget);
+      }
+      if (ai.target && (ai.mode === 'roam' || ai.mode === 'hunt')) {
+        for (const p of claimedPoints) {
+          if (dist(p.x, p.y, ai.target.x, ai.target.y) < 130) {
+            ai.target = null;    // точку уже занял другой — выберем новую
+            break;
+          }
+        }
+        if (ai.target) claimedPoints.push(ai.target);
+      }
+    }
+  }
+
+  /**
    * Сетка проходимости для A*: та же коллизия, что и в движении.
    * Кэш живёт до изменения построек/сундуков — тогда его сбрасывает
    * `this._navDirty` (см. placeBuild / ломание стен).
    */
   _navGrid() {
     if (this._navCache && this._navCacheVersion === this.builds.version) return this._navCache;
-    const cell = 56;
-    const cols = Math.ceil(MAP_W / cell);
-    const rows = Math.ceil(MAP_H / cell);
+    // Шаг сетки — половина габарита бойца. Клетки 56 px было грубо: тонкая
+    // стена (14 px) легко «проваливалась» между проверками, и A* вёл бота
+    // сквозь кирпич, хотя войти в настоящий проём он не умел.
+    const cell = 28;
+    const r = 15;
+    const R = r + 2;
+    const margin = 90;
+    const x0 = Math.floor(margin / cell) * cell;
+    const y0 = Math.floor(margin / cell) * cell;
+    const cols = Math.ceil((MAP_W - x0) / cell);
+    const rows = Math.ceil((MAP_H - y0) / cell);
     const blocked = new Uint8Array(cols * rows);
-    const solid = (x, y, r) => this._blocked(x, y, r);
-    for (let cy = 0; cy < rows; cy++) {
-      for (let cx = 0; cx < cols; cx++) {
-        // 5 проб: клетка шире бойца, проход по краю — норма
-        const px = cx * cell, py = cy * cell;
-        let free = false;
-        for (const [fx, fy] of [[0.5, 0.5], [0.2, 0.5], [0.8, 0.5], [0.5, 0.2], [0.5, 0.8]]) {
-          if (!solid(px + cell * fx, py + cell * fy, 15)) { free = true; break; }
+    const cellOf = (x, y) => [
+      clamp(Math.floor((x - x0) / cell), 0, cols - 1),
+      clamp(Math.floor((y - y0) / cell), 0, rows - 1),
+    ];
+    // Заполняем только окрестности преград: карта большая, мешает мало что.
+    // Прямоугольники: стены домов, сундуки, постройки игрока.
+    const rects = [];
+    for (const w of this.buildingWalls) rects.push({ x: w.x, y: w.y, w: w.w, h: w.h, pad: R });
+    for (const c of this.chests) rects.push({ x: c.rect.x, y: c.rect.y, w: c.rect.w, h: c.rect.h, pad: R });
+    for (const piece of this.builds.list) {
+      if (piece.layer !== 'wall') continue;
+      const q = this.builds.rectOf(piece.cx, piece.cy);
+      rects.push({ x: q.x, y: q.y, w: q.w, h: q.h, pad: r });
+    }
+    for (const q of rects) {
+      const [ax, ay] = cellOf(q.x - q.pad, q.y - q.pad);
+      const [bx, by] = cellOf(q.x + q.w + q.pad, q.y + q.h + q.pad);
+      for (let cy = ay; cy <= by; cy++) {
+        for (let cx = ax; cx <= bx; cx++) {
+          if (blocked[cy * cols + cx]) continue;
+          // клетка блокируется, только если в ней нет ни одного места,
+          // где боец помещается целиком: узкий проём остаётся проходимым
+          const px = x0 + cx * cell, py = y0 + cy * cell;
+          let free = false;
+          for (const [fx, fy] of [[0.5, 0.5], [0.15, 0.15], [0.85, 0.15], [0.15, 0.85], [0.85, 0.85]]) {
+            const sx = px + cell * fx, sy = py + cell * fy;
+            const nx = clamp(sx, q.x, q.x + q.w);
+            const ny = clamp(sy, q.y, q.y + q.h);
+            const dx = sx - nx, dy = sy - ny;
+            if (dx * dx + dy * dy >= q.pad * q.pad) { free = true; break; }
+          }
+          if (!free) blocked[cy * cols + cx] = 1;
         }
-        if (!free) blocked[cy * cols + cx] = 1;
       }
     }
-    this._navCache = { cell, cols, rows, blocked };
+    // деревья/камни/бочки — круги
+    for (const pr of this.props) {
+      if (pr.hp <= 0) continue;
+      const rad = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + r * 0.7;
+      const pad = rad + R;
+      const [ax, ay] = cellOf(pr.x - pad, pr.y - pad);
+      const [bx, by] = cellOf(pr.x + pad, pr.y + pad);
+      for (let cy = ay; cy <= by; cy++) {
+        for (let cx = ax; cx <= bx; cx++) {
+          if (blocked[cy * cols + cx]) continue;
+          const px = x0 + cx * cell, py = y0 + cy * cell;
+          let free = false;
+          for (const [fx, fy] of [[0.5, 0.5], [0.15, 0.15], [0.85, 0.15], [0.15, 0.85], [0.85, 0.85]]) {
+            const sx = px + cell * fx, sy = py + cell * fy;
+            const dx = sx - pr.x, dy = sy - pr.y;
+            if (dx * dx + dy * dy >= pad * pad) { free = true; break; }
+          }
+          if (!free) blocked[cy * cols + cx] = 1;
+        }
+      }
+    }
+    this._navCache = { cell, cols, rows, x0, y0, blocked };
     this._navCacheVersion = this.builds.version;
     return this._navCache;
   }
 
-  /** A* по сетке 56 px: бот обходит дом или рощу, а не тычется в стену. */
+  /** A* по сетке проходимости: бот обходит дом или рощу, а не тычется в стену. */
   _navPath(ax, ay, tx, ty, maxNodes = 2200) {
     const g = this._navGrid();
-    const { cell, cols, rows, blocked } = g;
+    const { cell, cols, rows, blocked, x0, y0 } = g;
     const idx = (cx, cy) => cy * cols + cx;
-    const cellOf = (x, y) => [clamp(Math.floor(x / cell), 0, cols - 1), clamp(Math.floor(y / cell), 0, rows - 1)];
+    const cellOf = (x, y) => [clamp(Math.floor((x - x0) / cell), 0, cols - 1), clamp(Math.floor((y - y0) / cell), 0, rows - 1)];
     let [sx, sy] = cellOf(ax, ay);
     let [gx, gy] = cellOf(tx, ty);
     if (blocked[idx(sx, sy)]) {
@@ -1430,7 +1598,7 @@ export class Game {
       if (cur === idx(gx, gy)) {
         const out = [];
         let k = cur;
-        while (came.has(k)) { k = came.get(k); out.push({ x: (k % cols) * cell + cell / 2, y: Math.floor(k / cols) * cell + cell / 2 }); }
+        while (came.has(k)) { k = came.get(k); out.push({ x: x0 + (k % cols) * cell + cell / 2, y: y0 + Math.floor(k / cols) * cell + cell / 2 }); }
         out.reverse();
         return out;
       }
@@ -1444,6 +1612,9 @@ export class Game {
         if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
         const ni = idx(nx, ny);
         if (blocked[ni] || closed.has(ni)) continue;
+        // по диагонали — только если оба прямых прохода свободны,
+        // иначе маршрут «срезает» угол дома и упирается в кирпич
+        if (dx && dy && (blocked[idx(cx + dx, cy)] || blocked[idx(cx, cy + dy)])) continue;
         const step = dx && dy ? 1.42 : 1;
         const ng = (gScore.get(cur) ?? Infinity) + step;
         if (ng < (gScore.get(ni) ?? Infinity)) {
@@ -1511,12 +1682,18 @@ export class Game {
       const route = this._navRoute(agent || { id: 0, x, y, r: 16 }, tx, ty);
       if (route != null && Number.isFinite(route)) return route;
     }
-    const offsets = [0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, 2.8, -2.8];
+    const offsets = [0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.8, -1.8, 2.3, -2.3];
     for (const o of offsets) {
       const a = rawAngle + o;
       if (this._freeAhead(x, y, a, len)) return a;
     }
-    return rawAngle + Math.PI;
+    // Совсем зажало. Разворот на 180° пробовать нельзя: он «свободен»
+    // (сзади открыто) и бот честно уходил от цели, а потом возвращался —
+    // это и было топтание на месте. Идём к ближайшей точке, где он
+    // помещается целиком; она почти всегда сбоку, то есть даёт обход.
+    const spot = this._nearestFree(x, y, 15 + 2, 3);
+    if (spot && dist(x, y, spot.x, spot.y) > 2) return Math.atan2(spot.y - y, spot.x - x);
+    return rawAngle;
   }
 
   /** Угол к следующей точке A*-маршрута (кэш 0.9 с на бойца). */
@@ -1541,6 +1718,35 @@ export class Game {
     if (this._freeAhead(a.x, a.y, ang, 26)) return ang;
     for (const o of [0.45, -0.45, 0.9, -0.9, 1.4, -1.4]) {
       if (this._freeAhead(a.x, a.y, ang + o, 26)) return ang + o;
+    }
+    return null;
+  }
+
+  /**
+   * Ближайшая проходимая точка вокруг — выход из геометрии.
+   * На десктопе такая функция была, а в вебе бот, зажатый между стеной и
+   * деревом, просто стоял: любой угол упирался в преграду.
+   */
+  /** Бот почти у цели (в пределах пары шагов) — его «топтание» нормально. */
+  _closeToGoal(b, goal) {
+    if (!goal) return false;
+    const d = dist(b.x, b.y, goal.x, goal.y);
+    if (d > 120) return false;
+    // и цель за преградой уже «рядом»: остался проход через дверь
+    return !this._canSeePoint(b, goal.x, goal.y) || d < 70;
+  }
+
+  _nearestFree(x, y, r = 15, rings = 5) {
+    if (!this._blocked(x, y, r)) return { x, y };
+    for (let ring = 1; ring <= rings; ring++) {
+      const rr = 26 * ring;
+      const n = 8 * ring;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * TAU;
+        const nx = clamp(x + Math.cos(a) * rr, 80, MAP_W - 80);
+        const ny = clamp(y + Math.sin(a) * rr, 80, MAP_H - 80);
+        if (!this._blocked(nx, ny, r)) return { x: nx, y: ny };
+      }
     }
     return null;
   }

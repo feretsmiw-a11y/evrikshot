@@ -1642,10 +1642,43 @@ export class Renderer {
     // подсказка живёт ПОД карточкой шторма, а не на фиксированной высоте —
     // иначе на телефоне она ложилась прямо на полосу опыта
     const hud = this._hudTop();
+    ctx.font = `${hud.portrait ? 12 : 11}px system-ui, sans-serif`;
+
+    if (hud.portrait) {
+      // Портрет: раньше подсказка-цель вставала широкой полупрозрачной плашкой
+      // ровно в середине экрана и закрывала бой. Теперь это одна строка
+      // обычного текста у полосы здоровья — без панели и без центра.
+      // минус отступ справа, чтобы «…» не упиралось в край экрана
+      const maxW = hud.feedMaxW - 12;
+      let text = goal;
+      if (ctx.measureText(text).width > maxW) {
+        while (text.length > 8 && ctx.measureText(`${text}…`).width > maxW) text = text.slice(0, -1);
+        text = `${text}…`;
+      }
+      // Держимся вплотную под названием зоны и лентой боя: в середине
+      // экрана строка мешала бою (оттуда её и просили убрать), а внизу —
+      // стики, кнопки и полоса здоровья.
+      const y = hud.feedTop + 3 * 24 + 6;
+      // по левому краю, в одной колонке с лентой боя: строка читается как
+      // подсказка HUD, а не как плашка по центру экрана (на неё и жаловались)
+      ctx.textAlign = 'left';
+      const textX = hud.feedLeft;
+      // Никакой обводки: на мелком кегле жирный stroke сливался в тёмную
+      // подложку — та самая «прозрачная плашка в центре». Вместо неё мягкая
+      // тень: читается на траве и не превращается в прямоугольник.
+      ctx.save();
+      ctx.shadowColor = 'rgba(6,10,18,0.85)';
+      ctx.shadowBlur = 6;
+      ctx.fillStyle = 'rgba(255,217,138,0.97)';
+      ctx.fillText(text, textX, y);
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
+
+    // ПК и тач-ландшафт: компактная плашка вверху, под верхним блоком HUD
     const y = hud.goalTop;
-    // длинный текст не должен вылезать за экран: переносим по словам
-    const maxW = this.vw - 24;
-    ctx.font = `${hud.portrait ? 10.5 : 11}px system-ui, sans-serif`;
+    const maxW = Math.min(560, this.vw - 24);
     const lines = [];
     let line = '';
     for (const word of goal.split(' ')) {
@@ -1723,8 +1756,8 @@ export class Renderer {
       announceTop,
       // подсказка-цель: в портрете она идёт ПОД блоком объявлений (иначе
       // «ТЫ В ШТОРМЕ» печаталось поверх «Лавина устранил Дизель»)
-      goalTop: portrait ? announceTop + 86 : announceTop + 34,
-      stormWarnTop: portrait ? announceTop + 86 + 40 : 0,
+      goalTop: portrait ? announceTop - 4 : announceTop + 34,
+      stormWarnTop: portrait ? announceTop + 40 : 0,
     };
   }
 
