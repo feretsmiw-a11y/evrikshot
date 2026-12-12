@@ -96,7 +96,36 @@ if (pyOut) {
   check(JSON.stringify(py.rarities) === JSON.stringify(dataRar), 'десктоп: редкости совпадают');
 }
 
-// ------------------------------------------------------------- 3. версия
+// ------------------------------------------------------------ 3. настройки
+console.log('паритет: набор настроек');
+{
+  const pyText = readText('desktop/game.py');
+  const defaultsBlock = (pyText.match(/DEFAULT_SETTINGS = dict\(([\s\S]*?)\)\n/) || [])[1] || '';
+  const pyKeys = new Set([...defaultsBlock.matchAll(/(\w+)=/g)].map((m) => m[1]));
+  const { DEFAULTS, QUALITY, FPS_LIMITS } = await import(join(root, 'src', 'settings.js'));
+  const webToPy = { showFps: 'show_fps', aimAssist: 'aim_assist', screenShake: 'screen_shake',
+    fpsLimit: 'fps_limit', postFX: 'post_fx', mute: 'muted' };
+  // Ядро настроек обязано быть на всех платформах. Остальные — только там, где
+  // имеют смысл (сенсорные стики, курсор мыши), и это зафиксировано списком.
+  const CORE = ['volume', 'muted', 'sensitivity', 'aim_assist', 'screen_shake',
+    'show_fps', 'quality', 'fps_limit', 'post_fx', 'detail'];
+  const PLATFORM_ONLY = ['mode', 'difficulty', 'invertSticks', 'targetFps', 'showPing',
+    'crosshair', 'damageNumbers', 'hitMarkers', 'autoQuality'];
+  const missing = CORE.filter((k) => !pyKeys.has(k));
+  check(missing.length === 0, 'ядро настроек есть на десктопе', missing.join(', '));
+  const strayed = Object.keys(DEFAULTS).map((k) => webToPy[k] || k)
+    .filter((k) => !pyKeys.has(k) && !PLATFORM_ONLY.includes(k));
+  check(strayed.length === 0, 'нет забытых настроек вне списка платформенных', strayed.join(', '));
+  check(FPS_LIMITS.length === 4, 'четыре варианта ограничителя кадра');
+  check(FPS_LIMITS.some((f) => f.fps === null), 'есть режим «без ограничения»');
+  for (const q of Object.values(QUALITY)) {
+    check(typeof q.postFX === 'number' && typeof q.dpr === 'number', `пресет «${q.label}» полный`);
+  }
+  const qText = readText('desktop/game.py');
+  check(/QUALITY_TIERS = /.test(qText), 'на десктопе те же три пресета качества');
+}
+
+// ------------------------------------------------------------- 4. версия
 console.log('паритет: версия во всех местах сборки');
 const pkg = readJSON('package.json');
 const lock = readJSON('package-lock.json');
@@ -117,7 +146,7 @@ check(wrong.length === 0, `версия ${version} во всех 6 местах`
 const code = Number((gradle.match(/versionCode\s+(\d+)/) || [])[1]);
 check(Number.isInteger(code) && code > 0, `versionCode = ${code}`);
 
-// -------------------------------------------- 4. одинаковое движение и HUD
+// -------------------------------------------- 5. одинаковое движение и HUD
 console.log('паритет: физика и параметры игрока');
 const pyText = readText('desktop/game.py');
 const gameText = readText('src/game.js');

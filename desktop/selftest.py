@@ -1108,6 +1108,20 @@ def test_bots_navigation() -> None:
 
 
 
+def test_settings_parity() -> None:
+    """Настройки одинаковы на всех платформах: те же ключи, те же значения по умолчанию."""
+    defaults = G.DEFAULT_SETTINGS
+    for key in ("volume", "muted", "sensitivity", "aim_assist", "screen_shake",
+                "show_fps", "quality", "fps_limit", "post_fx", "detail"):
+        check(f"настройка «{key}» есть на десктопе", key in defaults)
+    check("ограничитель кадра по умолчанию 60", int(defaults["fps_limit"]) == 60)
+    check("свет и эффекты включены по умолчанию", bool(defaults["post_fx"]) is True)
+    rows = {ident for ident, _r, _k in G.settings_rows()}
+    for ident in ("show_fps", "post_fx", "detail", "fps:24", "fps:60", "fps:120", "fps:0",
+                  "quality:low", "quality:medium", "quality:high"):
+        check(f"элемент настроек «{ident}» кликабелен", ident in rows)
+
+
 def test_gamedata_parity():
     """Общие данные платформ: настольная версия читает shared/gamedata.json,
     значит числа на ПК, сайте и телефоне одинаковы по определению."""
@@ -1151,6 +1165,7 @@ TESTS = [
     ("сетка навигации = физика", test_nav_matches_physics),
     ("текст в рамках", test_text_fit),
     ("паритет данных платформ", test_gamedata_parity),
+    ("настройки на всех платформах", test_settings_parity),
     ("баланс", test_balance),
     ("рендер", test_render),
 ]

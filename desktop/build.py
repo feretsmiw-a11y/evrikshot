@@ -30,7 +30,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 HERE = Path(__file__).resolve().parent
 NAME = "evrikshot"
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 ENTRY = HERE / "game.py"
 SHARED = HERE.parent / "shared"          # общие данные платформ — кладём в сборку
 

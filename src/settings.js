@@ -96,15 +96,25 @@ export const MODES = {
   },
 };
 
+// Пресеты качества. postFX — сила светового слоя (0 = выключен),
+// spacing — минимальный шаг между частицами (больше шаг = меньше нагрузки).
 export const QUALITY = {
-  low: { id: 'low', label: 'Низкое', dpr: 1, particles: 0.45, shadows: false, detail: 0.6 },
-  medium: { id: 'medium', label: 'Среднее', dpr: 1.5, particles: 0.85, shadows: true, detail: 1 },
-  high: { id: 'high', label: 'Высокое', dpr: 2, particles: 1.4, shadows: true, detail: 1.25 },
+  low: { id: 'low', label: 'Низкое', dpr: 1, particles: 0.45, shadows: false, detail: 0.6, postFX: 0, spacing: 1.4 },
+  medium: { id: 'medium', label: 'Среднее', dpr: 1.35, particles: 0.85, shadows: true, detail: 1, postFX: 0.55, spacing: 1.15 },
+  high: { id: 'high', label: 'Высокое', dpr: 2, particles: 1.25, shadows: true, detail: 1.25, postFX: 1, spacing: 1 },
 };
+
+// Ограничитель кадра: `null` — без ограничения (по герцовке экрана).
+export const FPS_LIMITS = [
+  { id: 'off', label: '∞', fps: null },
+  { id: '60', label: '60', fps: 60 },
+  { id: '45', label: '45', fps: 45 },
+  { id: '30', label: '30', fps: 30 },
+];
 
 const KEY = 'evrik-settings-v1';
 
-const DEFAULTS = {
+export const DEFAULTS = {
   volume: 0.6,          // 0…1, мастер-громкость
   muted: false,
   sensitivity: 1,       // множитель чувствительности мыши и правого стика
@@ -115,6 +125,14 @@ const DEFAULTS = {
   aimAssist: true,      // мягкая доводка прицела на тач-экране
   invertSticks: false,
   screenShake: true,
+  fpsLimit: 'off',      // ограничитель кадра из FPS_LIMITS
+  targetFps: 60,        // к чему стремится авто-качество (сглаживание динамикой)
+  postFX: true,         // свет сверху, тень снизу и виньетка
+  showPing: false,      // счётчик кадра и число частиц рядом с fps
+  crosshair: true,      // свой прицел вместо курсора мыши
+  damageNumbers: true,  // всплывающие цифры урона
+  hitMarkers: true,     // отметки попаданий
+  autoQuality: false,   // авто-снижение детализации при просадке fps
 };
 
 function clampNum(v, lo, hi, fallback) {
@@ -153,6 +171,8 @@ export class Settings {
     if (!QUALITY[this.values.quality]) this.values.quality = DEFAULTS.quality;
     if (!MODES[this.values.mode]) this.values.mode = DEFAULTS.mode;
     if (!DIFFICULTIES[this.values.difficulty]) this.values.difficulty = DEFAULTS.difficulty;
+    if (!FPS_LIMITS.some((f) => f.id === this.values.fpsLimit)) this.values.fpsLimit = DEFAULTS.fpsLimit;
+    this.values.targetFps = clampNum(this.values.targetFps, 30, 144, DEFAULTS.targetFps);
     return this.values;
   }
 
@@ -177,7 +197,8 @@ export class Settings {
   set(key, value) {
     if (!(key in DEFAULTS)) return;
     const def = DEFAULTS[key];
-    if (typeof def === 'number') this.values[key] = clampNum(value, key === 'volume' ? 0 : 0.3, key === 'volume' ? 1 : 2.5, def);
+    if (key === 'targetFps') this.values[key] = clampNum(value, 30, 144, def);
+    else if (typeof def === 'number') this.values[key] = clampNum(value, key === 'volume' ? 0 : 0.3, key === 'volume' ? 1 : 2.5, def);
     else if (typeof def === 'boolean') this.values[key] = !!value;
     else this.values[key] = value;
     this.save();
@@ -189,7 +210,13 @@ export class Settings {
   }
 
   get qualityPreset() {
-    return QUALITY[this.values.quality] || QUALITY.high;
+    const preset = QUALITY[this.values.quality] || QUALITY.high;
+    // «Свет и эффекты» выключены — настройки графики сообщают об этом рендереру.
+    return this.values.postFX ? preset : { ...preset, postFX: 0 };
+  }
+
+  get fpsLimitValue() {
+    return (FPS_LIMITS.find((f) => f.id === this.values.fpsLimit) || FPS_LIMITS[0]).fps;
   }
 
   get modePreset() {
@@ -212,6 +239,7 @@ export class Settings {
       difficultyPreset: { ...this.difficultyPreset },
       aimAssist: this.values.aimAssist,
       invertSticks: this.values.invertSticks,
+      screenShake: this.values.screenShake,
     };
   }
 
@@ -222,6 +250,9 @@ export class Settings {
     if (renderer) {
       renderer.setQuality?.(this.qualityPreset);
       renderer.screenShake = this.values.screenShake;
+      renderer.crosshairEnabled = this.values.crosshair;
+      renderer.damageNumbers = this.values.damageNumbers;
+      renderer.hitMarkers = this.values.hitMarkers;
     }
     if (game) {
       game.settings = this;

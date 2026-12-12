@@ -105,7 +105,8 @@ MODES = {
                      icon="target", tag="разминка"),
 }
 DEFAULT_SETTINGS = dict(volume=0.7, muted=False, sensitivity=1.0, aim_assist=True,
-                       screen_shake=True, show_fps=False, quality="high")
+                       screen_shake=True, show_fps=False, quality="high",
+                       fps_limit=60, post_fx=True, detail=True)
 
 ZONE_NAMES = [
     "Жуткая Роща", "Пыльный Каньон", "Сладкие Поля", "Наклонные Башни",
@@ -3974,7 +3975,8 @@ class View:
         quality = getattr(self, "quality", "high")
         if quality != "low":
             self.draw_lighting(game, cam)
-            self.draw_canopy(game, cam)
+            if getattr(self, "detail", True):
+                self.draw_canopy(game, cam)
         if quality == "high":
             self.draw_post(game)
             self.draw_bloom(game)
@@ -4939,12 +4941,31 @@ class View:
             self._rot_cache[(id(shoulder), q)] = rot
         self.screen.blit(rot, rot.get_rect(center=(int(sx), int(sy + r * 0.1))))
 
-        # корпус: нагрудник с бликом
-        pygame.draw.ellipse(self.screen, shade(skin, -0.5), (sx - r * 0.72, sy - r * 0.62, r * 1.44, r * 1.34))
+        # корпус: бронежилет с бликом, поясом и ремнём — как в веб-версии
+        pygame.draw.ellipse(self.screen, shade(skin, -0.55), (sx - r * 0.72, sy - r * 0.62, r * 1.44, r * 1.34))
         pygame.draw.ellipse(self.screen, shade(skin, -0.05), (sx - r * 0.62, sy - r * 0.54, r * 1.24, r * 1.16))
-        pygame.draw.ellipse(self.screen, shade(skin, 0.22), (sx - r * 0.42, sy - r * 0.34, r * 0.66, r * 0.6))
-        pygame.draw.line(self.screen, (40, 34, 30), (sx - r * 0.55, sy + r * 0.34),
-                         (sx + r * 0.55, sy + r * 0.3), 3)
+        pygame.draw.ellipse(self.screen, shade(skin, 0.26), (sx - r * 0.46, sy - r * 0.4, r * 0.72, r * 0.62))
+        # наплечники по бокам корпуса
+        for side in (-1, 1):
+            ox, oy = px * side * r * 0.66, py * side * r * 0.66
+            pygame.draw.circle(self.screen, shade(skin, -0.48),
+                               (int(sx + ox), int(sy + oy + r * 0.06)), max(3, int(r * 0.3)))
+            pygame.draw.circle(self.screen, shade(skin, -0.12),
+                               (int(sx + ox), int(sy + oy + r * 0.02)), max(2, int(r * 0.2)))
+        # ремень и пряжка
+        bx1, by1 = sx - px * r * 0.6, sy - py * r * 0.6 + r * 0.28
+        bx2, by2 = sx + px * r * 0.6, sy + py * r * 0.6 + r * 0.28
+        pygame.draw.line(self.screen, (38, 32, 28), (bx1, by1), (bx2, by2), 4)
+        pygame.draw.rect(self.screen, (214, 178, 96),
+                         (sx - 2, sy + r * 0.2, 5, 7), border_radius=1)
+        # стропы бронежилета
+        pygame.draw.line(self.screen, shade(skin, -0.42), (sx - r * 0.26, sy - r * 0.5),
+                         (sx - r * 0.1, sy + r * 0.2), 2)
+        pygame.draw.line(self.screen, shade(skin, -0.42), (sx + r * 0.26, sy - r * 0.5),
+                         (sx + r * 0.1, sy + r * 0.2), 2)
+        # капюшон у затылка
+        pygame.draw.circle(self.screen, shade(skin, -0.3),
+                           (int(sx - fx * r * 0.5), int(sy - fy * r * 0.5)), max(3, int(r * 0.34)))
 
         # руки: ближняя к камере держит цевьё
         hand_x, hand_y = sx + fx * (r * 0.86) + px * r * 0.42, sy + fy * (r * 0.86) + py * r * 0.42
@@ -5744,7 +5765,13 @@ def settings_rows():
         ("quality:low", pygame.Rect(x0 + 110, y0 + 172, 88, 34), "seg"),
         ("quality:medium", pygame.Rect(x0 + 110 + 96, y0 + 172, 88, 34), "seg"),
         ("quality:high", pygame.Rect(x0 + 110 + 192, y0 + 172, 88, 34), "seg"),
-        ("reset", pygame.Rect(x0, y0 + 318, 224, 36), "button"),
+        ("post_fx", pygame.Rect(x0 + 110, y0 + 208, 64, 30), "switch"),
+        ("detail", pygame.Rect(x0 + 336, y0 + 208, 64, 30), "switch"),
+        ("fps:24", pygame.Rect(x0 + 110, y0 + 250, 78, 30), "seg"),
+        ("fps:60", pygame.Rect(x0 + 110 + 84, y0 + 250, 78, 30), "seg"),
+        ("fps:120", pygame.Rect(x0 + 110 + 168, y0 + 250, 78, 30), "seg"),
+        ("fps:0", pygame.Rect(x0 + 110 + 252, y0 + 250, 88, 30), "seg"),
+        ("reset", pygame.Rect(x0, y0 + 350, 214, 34), "button"),
         ("done", pygame.Rect(area.right - 214, area.bottom - 58, 190, 40), "button"),
     ]
 
@@ -6409,19 +6436,36 @@ def _draw_menu_settings(screen, fonts, rects, settings):
                stroke=GOLD if active else (86, 102, 122), radius=10, width=2)
         txt = fonts.tiny.render(lbl, True, (36, 26, 3) if active else (190, 204, 222))
         screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
-    note("Низкое — для слабых машин: меньше частиц и эффектов, стабильный fps", x0, y0 + 216)
+    # подпись-пояснение держим слева, а переключатели — в правой половине блока
+    _switch(screen, pygame.Rect(x0 + 110, y0 + 208, 64, 30),
+            bool(settings.get("post_fx", True)), font=fonts.tiny)
+    label("Свет и виньетка", x0 + 186, y0 + 214)
+    _switch(screen, pygame.Rect(x0 + 336, y0 + 208, 64, 30),
+            bool(settings.get("detail", True)), font=fonts.tiny)
+    label("Плотная трава", x0 + 410, y0 + 214)
+
+    # ограничитель кадра — те же варианты, что в веб-версии
+    label("Кадров в секунду", x0, y0 + 258)
+    cur_cap = int(settings.get("fps_limit", 60) or 60)
+    for i, (cap, lbl) in enumerate(((24, "24"), (60, "60"), (120, "120"), (0, "БЕЗ ЛИМИТА"))):
+        r = pygame.Rect(x0 + 110 + i * 84, y0 + 250, 78 if cap else 88, 30)
+        active = cur_cap == cap
+        _panel(screen, r, (255, 226, 166) if active else (22, 30, 44), alpha=255 if active else 210,
+               stroke=GOLD if active else (86, 102, 122), radius=9, width=2)
+        txt = fonts.tiny.render(lbl, True, (36, 26, 3) if active else (190, 204, 222))
+        screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
 
     # ---- матч и статистика ------------------------------------------------
-    section("МАТЧ", x0, y0 + 248)
+    section("МАТЧ", x0, y0 + 296)
     game = settings.get("game")
     if game is not None:
         info = (f"{MODES.get(game.mode, MODES['solo'])['name']} · "
                 f"{DIFF_META.get(game.difficulty, DIFF_META['normal'])['label']}")
-        label("Сейчас: " + info, x0, y0 + 276)
+        label("Сейчас: " + info, x0, y0 + 322)
         prof = game.profile
         stat = (f"матчей {prof.get('matches', 0)} · побед {prof.get('wins', 0)} · "
                 f"убийств {prof.get('kills', 0)} · рекорд {game.best_for_mode()}")
-        note(stat, x0, y0 + 300)
+        note(stat, x0 + 300, y0 + 322)
     reset = next(rect for ident, rect, _k in settings_rows() if ident == "reset")
     _panel(screen, reset, (26, 34, 48), alpha=235, stroke=(196, 96, 92), radius=10, width=2)
     lbl = fonts.tiny.render("СБРОСИТЬ СТАТИСТИКУ", True, (240, 150, 146))
@@ -6439,7 +6483,7 @@ def _draw_menu_settings(screen, fonts, rects, settings):
         note(k, x0 + 520, ky)
         note(what, x0 + 620, ky)
 
-    note("Режим и сложность — на вкладке «Играть» (1–4 и F1–F3)", area.x + 24,
+    note("Все настройки сохраняются в профиль и действуют в бою", area.x + 300,
          area.bottom - 30)
 
     # кнопка «Назад к игре»
@@ -7141,7 +7185,7 @@ def _edge_mask(size):
     steps = 46
     for i in range(steps):
         q = i / steps
-        a = int(96 * (q ** 1.7))
+        a = int(58 * (q ** 1.8))
         inset = int(i * min(w, h) * 0.008)
         pygame.draw.rect(surf, (4, 8, 14, a), (inset, inset, w - inset * 2, h - inset * 2),
                          max(2, int(min(w, h) * 0.011)))
@@ -7157,66 +7201,46 @@ def _grade_surface(size):
         return surf
     w, h = size
     surf = pygame.Surface((w, h), pygame.SRCALPHA)
-    surf.fill((34, 16, 0, 10))          # тёплая подмешка по всему кадру
+    surf.fill((34, 20, 6, 7))           # едва заметная тёплая подмешка
     top = pygame.Surface((w, h // 3), pygame.SRCALPHA)
     for i in range(h // 3):
-        a = int(16 * (1 - i / (h / 3)))
-        pygame.draw.line(top, (70, 120, 210, a), (0, i), (w, i))
+        a = int(12 * (1 - i / (h / 3)))
+        pygame.draw.line(top, (86, 132, 210, a), (0, i), (w, i))
     surf.blit(top, (0, 0))
     bottom = pygame.Surface((w, h // 4), pygame.SRCALPHA)
     for i in range(h // 4):
-        a = int(26 * (i / (h / 4)))
-        pygame.draw.line(bottom, (10, 24, 16, a), (0, i), (w, i))
+        a = int(30 * (i / (h / 4)))
+        pygame.draw.line(bottom, (10, 26, 18, a), (0, i), (w, i))
     surf.blit(bottom, (0, h - h // 4))
     _EDGE_MASK[key] = surf
     return surf
 
 
-def _bloom(screen, src, strength=1.0):
-    """Мягкое свечение ярких мест (дульные вспышки, взрывы, вода).
-
-    Кадр уменьшается в 8 раз, поэтому яркие пиксели размываются и складываются
-    аддитивно — получается «блум» без тяжёлых шейдеров.
-    """
-    if strength <= 0.02:
-        return
-    w, h = screen.get_size()
-    small = pygame.transform.smoothscale(src, (max(1, w // 8), max(1, h // 8)))
-    # поднимаем только яркое: квадрат яркости работает как порог,
-    # тьма остаётся чёрной и в кадр ничего не «подмешивается»
-    try:
-        arr = pygame.surfarray.array3d(small).astype("int32")
-        arr = (arr * arr) // 255
-        np_ = pygame.surfarray.make_surface(arr.astype("uint8").swapaxes(0, 1))
-        small = np_
-    except Exception:
-        pass
-    glow = pygame.transform.smoothscale(small, (w, h))
-    glow.set_alpha(int(150 * strength))
-    screen.blit(glow, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
-
-
 def _post_process(screen, game, strength=1.0):
-    """Финальный проход кадра: блум, тёплая цветокоррекция и виньетка.
+    """Финальный проход кадра: свет сверху, прохладный низ и виньетка.
 
-    Порядок важен: сначала свечение (оно аддитивное), затем цветокоррекция и
-    затемнение краёв — так картинка остаётся контрастной, а края не «горят».
+    Никакого «блума» по всему кадру: раньше он поднимал яркость земли и картинка
+    выгорала. Свечение остаётся только у вспышек выстрелов и взрывов, их рисуют
+    сами эффекты. strength = 0 полностью отключает слой (низкое качество).
     """
     if strength <= 0.02:
         return
     try:
-        _bloom(screen, screen, 0.42 * strength)
-        screen.blit(_grade_surface(screen.get_size()), (0, 0))
-        screen.blit(_edge_mask(screen.get_size()), (0, 0))
-        # тёплая дымка в шторме
+        k = clamp(strength, 0.0, 1.0)
+        overlay = _grade_surface(screen.get_size())
+        overlay.set_alpha(int(255 * k))
+        screen.blit(overlay, (0, 0))
+        vig = _edge_mask(screen.get_size())
+        vig.set_alpha(int(255 * k))
+        screen.blit(vig, (0, 0))
+        # шторм: фиолетовая дымка по краям
         s = getattr(game, "storm", None)
         if s and s.get("state") == "shrink":
             veil = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
-            veil.fill((116, 84, 210, 26))
+            veil.fill((116, 84, 210, int(18 * k)))
             screen.blit(veil, (0, 0))
     except Exception:
         pass
-
 
 def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     global _sfx, _view
@@ -7248,6 +7272,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     show_fps = bool(game.setting("show_fps", False))
     quality = game.setting("quality", "high")
     view.quality = quality
+    view.detail = bool(game.setting("detail", True))
     volume = float(game.setting("volume", 0.7) or 0.7)
     muted = bool(game.setting("muted", False))
     if _sfx:
@@ -7265,7 +7290,8 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     intro_active = not demo
     running = True
     while running:
-        dt = min(clock.tick(FPS) / 1000.0, 0.25)
+        fps_cap = int(game.setting("fps_limit", 60) or 60)
+        dt = min(clock.tick(max(24, min(240, fps_cap))) / 1000.0, 0.25)
         raw_dt = dt
         if game.state == "playing" and not game.paused:
             if max_frames is not None:
@@ -7407,7 +7433,8 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         else:
                             game.set_setting("sensitivity", round(_slider_value(kind, event.pos[0]), 2))
                         continue
-                    if kind in ("muted", "aim_assist", "screen_shake", "show_fps"):
+                    if kind in ("muted", "aim_assist", "screen_shake", "show_fps",
+                                "post_fx", "detail"):
                         val = not bool(game.setting(kind, DEFAULT_SETTINGS[kind]))
                         game.set_setting(kind, val)
                         if kind == "muted" and _sfx:
@@ -7433,6 +7460,12 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                     if kind == "quality":
                         game.set_setting("quality", key)
                         quality = key
+                        if _sfx:
+                            _sfx.play("switch_gun")
+                        continue
+                    if kind == "fps":
+                        cap = int(key)
+                        game.set_setting("fps_limit", cap)
                         if _sfx:
                             _sfx.play("switch_gun")
                         continue
@@ -7586,7 +7619,8 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 draw_result(screen, view.fonts, game)
             # пост-обработка: одинаковая картинка на всех платформах
             if game.state == "playing" and not game.paused:
-                _post_process(screen, game, 1.0 if view.quality != "low" else 0.0)
+                if game.setting("post_fx", True):
+                    _post_process(screen, game, {"low": 0.0, "medium": 0.55}.get(view.quality, 1.0))
         if show_fps:
             t = view.fonts.small.render(f"{int(fps)} fps · builds {len(game.builds)}", True, GREEN)
             screen.blit(t, (10, HEIGHT - 24))

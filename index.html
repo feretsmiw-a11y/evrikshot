@@ -154,10 +154,60 @@
             <div id="quality-list" class="seg-row"></div>
             <p class="hint">Низкое — для слабых телефонов: меньше частиц и пикселей, выше fps.</p>
             <div class="switch-row">
+              <button class="switch" type="button" data-toggle="postFX" role="switch" aria-checked="true">
+                <span class="switch-knob">ВКЛ</span>
+              </button>
+              <span>Свет, тени и виньетка</span>
+            </div>
+            <div class="switch-row">
               <button class="switch" type="button" data-toggle="showFps" role="switch" aria-checked="false">
                 <span class="switch-knob">ВЫКЛ</span>
               </button>
               <span>Показывать fps <small>F4</small></span>
+            </div>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="showPing" role="switch" aria-checked="false">
+                <span class="switch-knob">ВЫКЛ</span>
+              </button>
+              <span>Подробный счётчик <small>частицы, dpi</small></span>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3>Плавность</h3>
+            <div class="fps-row"><span>Ограничитель кадра</span><div id="fps-list" class="seg-row"></div></div>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="autoQuality" role="switch" aria-checked="false">
+                <span class="switch-knob">ВЫКЛ</span>
+              </button>
+              <span>Авто-качество <small>снижает детали при просадке</small></span>
+            </div>
+            <label class="range-row">
+              <span>Порог авто-качества</span>
+              <output id="target-out">60</output>
+              <input id="target-range" type="range" min="30" max="144" step="6" value="60" />
+            </label>
+          </div>
+
+          <div class="settings-card">
+            <h3>Бой и прицел</h3>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="crosshair" role="switch" aria-checked="true">
+                <span class="switch-knob">ВКЛ</span>
+              </button>
+              <span>Свой прицел вместо курсора</span>
+            </div>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="damageNumbers" role="switch" aria-checked="true">
+                <span class="switch-knob">ВКЛ</span>
+              </button>
+              <span>Цифры урона</span>
+            </div>
+            <div class="switch-row">
+              <button class="switch" type="button" data-toggle="hitMarkers" role="switch" aria-checked="true">
+                <span class="switch-knob">ВКЛ</span>
+              </button>
+              <span>Отметки попаданий</span>
             </div>
           </div>
 

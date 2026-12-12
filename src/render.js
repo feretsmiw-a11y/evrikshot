@@ -41,6 +41,84 @@ export class Renderer {
     this.canvas.style.height = h + 'px';
   }
 
+  /** Плитка мелкой травы в полном разрешении: текстура земли остаётся мягкой,
+   *  а отдельные травинки, камешки и цветы рисуются на весь экран паттерном —
+   *  картинка не «мылится» при увеличении и не занимает десятки мегабайт. */
+  _buildDetailTile() {
+    if (this.detailTile) return this.detailTile;
+    const size = 320;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d');
+    let seed = 20240607;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const blade = (x, y, h, col, w) => {
+      g.strokeStyle = col;
+      g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.quadraticCurveTo(x + (rnd() - 0.5) * 3, y - h * 0.6, x + (rnd() - 0.5) * 4, y - h);
+      g.stroke();
+    };
+    // тёмные кустики травы с подсвеченными кончиками
+    for (let i = 0; i < 190; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const n = 2 + ((rnd() * 3) | 0);
+      for (let k = 0; k < n; k++) {
+        const bx = x + (rnd() - 0.5) * 14;
+        const by = y + (rnd() - 0.5) * 8;
+        const h = 5 + rnd() * 7;
+        blade(bx, by, h, `rgba(58,112,60,${0.5 + rnd() * 0.3})`, 1.2);
+        blade(bx + 1.5, by, h * 0.8, `rgba(168,214,132,${0.42 + rnd() * 0.3})`, 1);
+      }
+    }
+    // редкие светлые травинки — «солнечные» пучки
+    for (let i = 0; i < 45; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      for (let k = 0; k < 4; k++) {
+        blade(x + (rnd() - 0.5) * 10, y + (rnd() - 0.5) * 6, 6 + rnd() * 8,
+          `rgba(198,238,150,${0.35 + rnd() * 0.25})`, 1);
+      }
+    }
+    // камешки
+    for (let i = 0; i < 14; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const r = 1.4 + rnd() * 2.2;
+      g.fillStyle = 'rgba(150,152,142,0.75)';
+      g.beginPath();
+      g.ellipse(x, y, r, r * 0.8, rnd() * TAU, 0, TAU);
+      g.fill();
+      g.fillStyle = 'rgba(206,208,192,0.85)';
+      g.beginPath();
+      g.ellipse(x - r * 0.3, y - r * 0.35, r * 0.5, r * 0.4, 0, 0, TAU);
+      g.fill();
+    }
+    // цветы
+    for (let i = 0; i < 10; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const petal = ['#f7e6a4', '#f8c6d4', '#d4dcf6', '#fbd98f'][(rnd() * 4) | 0];
+      g.fillStyle = petal;
+      for (let q = 0; q < 4; q++) {
+        const a = (q * Math.PI) / 2;
+        g.beginPath();
+        g.arc(x + Math.cos(a) * 1.8, y + Math.sin(a) * 1.8, 1.8, 0, TAU);
+        g.fill();
+      }
+      g.fillStyle = '#fdf6cf';
+      g.fillRect(x - 0.9, y - 0.9, 1.8, 1.8);
+    }
+    this.detailTile = c;
+    return c;
+  }
+
   _buildGround(map) {
     if (this.ground && this.groundSeed === map.seed) return;
     const c = document.createElement('canvas');
@@ -290,6 +368,22 @@ export class Renderer {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.ground, 0, 0, MAP_W, MAP_H);
 
+    // мелкая трава и камешки в полном разрешении — только в видимой части карты
+    const detailOff = this.quality?.detail === 0.6 ? 0.55 : 1;
+    if (detailOff > 0) {
+      if (!this.detailPattern) {
+        this.detailPattern = ctx.createPattern(this._buildDetailTile(), 'repeat');
+      }
+      if (this.detailPattern?.setTransform && typeof DOMMatrix !== 'undefined') {
+        this.detailPattern.setTransform(new DOMMatrix([1, 0, 0, 1, 0, 0]));
+      }
+      ctx.save();
+      ctx.globalAlpha = 0.85 * detailOff;
+      ctx.fillStyle = this.detailPattern;
+      ctx.fillRect(view.x, view.y, view.w, view.h);
+      ctx.restore();
+    }
+
     // map edge vignette / water border
     this._drawMapBorder(ctx, view);
 
@@ -325,9 +419,9 @@ export class Renderer {
     this._drawProps(ctx, game, view, game.player.y);
 
     // bullets + particles
-    game.bullets.draw(ctx, game.camera);
+    game.bullets.draw(ctx, game.camera, { hitMarkers: this.hitMarkers });
     game.particles.draw(ctx);
-    game.particles.drawTexts(ctx);
+    if (this.damageNumbers !== false) game.particles.drawTexts(ctx);
 
     // storm
     this._drawStorm(ctx, game, view);
@@ -357,68 +451,61 @@ export class Renderer {
   }
 
   // ---------------------------------------------------------- пост-обработка
-  // Одинаковый с настольной версией финальный проход: мягкое свечение ярких мест,
-  // тёплая цветокоррекция с холодным низом и виньетка по краям.
+  // Тот же финальный проход, что в настольной версии, но собранный из готовых
+  // градиентов (без попиксельных чтений кадра — так держится 60 fps на телефоне).
+  // Порядок: тёплый свет сверху → прохладная тень снизу → виньетка.
   _postProcess(ctx, game) {
-    if (this.quality?.id === 'low') return;
+    const preset = this.quality || {};
+    if (preset.postFX === false) return;
+    const k = preset.postFX ?? 1;            // сила эффекта из настроек графики
+    if (k <= 0.02) return;
     const w = this.vw;
     const h = this.vh;
-    // 0. мягкое свечение ярких мест — тот же блум, что в настольной версии
-    try {
-      if (!this._bloomCanvas) this._bloomCanvas = document.createElement('canvas');
-      const bc = this._bloomCanvas;
-      const bw = Math.max(1, Math.round(w / 8));
-      const bh = Math.max(1, Math.round(h / 8));
-      if (bc.width !== bw || bc.height !== bh) { bc.width = bw; bc.height = bh; }
-      const bg = bc.getContext('2d');
-      bg.clearRect(0, 0, bw, bh);
-      bg.filter = 'none';
-      bg.drawImage(this.canvas, 0, 0, bw, bh);
-      // порог по яркости: в свечение идут только действительно яркие места
-      // (вспышки выстрелов, взрывы, вода) — земля и тени остаются как есть
-      const img = bg.getImageData(0, 0, bw, bh);
-      const d = img.data;
-      for (let i = 0; i < d.length; i += 4) {
-        const lum = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255;
-        const k = lum > 0.86 ? (lum - 0.86) / 0.14 : 0;
-        const v = k * k * 255;
-        d[i] = Math.min(255, v * 1.05);
-        d[i + 1] = Math.min(255, v * 0.95);
-        d[i + 2] = Math.min(255, v * 1.1);
-      }
-      bg.putImageData(img, 0, 0);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = 0.45;
-      ctx.drawImage(bc, 0, 0, w, h);
-      ctx.restore();
-    } catch (e) { /* свечение необязательно — игра рисуется и без него */ }
     ctx.save();
-    // 1. виньетка (двумя градиентами, без «рамки»)
-    const vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32,
-      w / 2, h / 2, Math.max(w, h) * 0.72);
-    vig.addColorStop(0, 'rgba(4,8,14,0)');
-    vig.addColorStop(1, 'rgba(4,8,14,0.42)');
+    // 1. тёплые лучи солнца сверху — очень мягко, чтобы картинка не «выгорала»
+    const warm = ctx.createLinearGradient(0, 0, 0, h * 0.42);
+    warm.addColorStop(0, `rgba(255, 226, 170, ${0.07 * k})`);
+    warm.addColorStop(0.55, `rgba(255, 214, 150, ${0.025 * k})`);
+    warm.addColorStop(1, 'rgba(255, 214, 150, 0)');
+    ctx.fillStyle = warm;
+    ctx.fillRect(0, 0, w, h * 0.42);
+    // 2. прохладный низ — мягкий «наклон земли», даёт глубину
+    const cool = ctx.createLinearGradient(0, h * 0.68, 0, h);
+    cool.addColorStop(0, 'rgba(14, 32, 26, 0)');
+    cool.addColorStop(1, `rgba(14, 32, 26, ${0.24 * k})`);
+    ctx.fillStyle = cool;
+    ctx.fillRect(0, h * 0.68, w, h * 0.32);
+    // 3. виньетка: лёгкое затемнение краёв, центр кадра не трогаем
+    const vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.46,
+      w / 2, h / 2, Math.max(w, h) * 0.78);
+    vig.addColorStop(0, 'rgba(4, 10, 8, 0)');
+    vig.addColorStop(1, `rgba(4, 10, 8, ${0.30 * k})`);
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, w, h);
-    // 2. тёплый свет сверху и прохладный низ — как в настольной версии
-    const warm = ctx.createLinearGradient(0, 0, 0, h * 0.34);
-    warm.addColorStop(0, 'rgba(255,208,132,0.10)');
-    warm.addColorStop(1, 'rgba(255,208,132,0)');
-    ctx.fillStyle = warm;
-    ctx.fillRect(0, 0, w, h * 0.34);
-    const cool = ctx.createLinearGradient(0, h * 0.78, 0, h);
-    cool.addColorStop(0, 'rgba(8,22,16,0)');
-    cool.addColorStop(1, 'rgba(8,22,16,0.22)');
-    ctx.fillStyle = cool;
-    ctx.fillRect(0, h * 0.78, w, h * 0.22);
-    // 3. в шторме кадр уходит в фиолетовый
-    const s = game.storm;
-    if (s && s.state === 'shrink') {
-      ctx.fillStyle = 'rgba(120,86,214,0.10)';
+    // 4. шторм: фиолетовая дымка только по краям кадра
+    const st = game.storm;
+    if (st && st.state === 'shrink') {
+      const storm = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35,
+        w / 2, h / 2, Math.max(w, h) * 0.8);
+      storm.addColorStop(0, 'rgba(120, 86, 214, 0)');
+      storm.addColorStop(1, `rgba(120, 86, 214, ${0.26 * k})`);
+      ctx.fillStyle = storm;
       ctx.fillRect(0, 0, w, h);
     }
     ctx.restore();
+  }
+
+  /** Мягкое свечение — только там, где действительно светло (вспышки, взрывы). */
+  _glow(ctx, x, y, r, color, alpha = 0.5) {
+    if (alpha <= 0 || r <= 0) return;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, rgba(color, alpha));
+    g.addColorStop(0.45, rgba(color, alpha * 0.35));
+    g.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.fill();
   }
 
   _drawMapBorder(ctx, view) {
@@ -719,13 +806,42 @@ export class Renderer {
       ctx.translate(p.x, p.y);
       if (p.kind === 'tree') {
         const sway = Math.sin(t * 1.4 + (p.sway || 0)) * 0.05;
-        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        // мягкая тень под кроной (радиальная, а не эллипс-плашка)
+        ctx.save();
+        ctx.translate(p.r * 0.35, p.r * 0.9);
+        ctx.scale(1, 0.5);
+        const tsh = ctx.createRadialGradient(0, 0, 2, 0, 0, p.r * 1.5);
+        tsh.addColorStop(0, 'rgba(6,16,10,0.34)');
+        tsh.addColorStop(0.7, 'rgba(6,16,10,0.14)');
+        tsh.addColorStop(1, 'rgba(6,16,10,0)');
+        ctx.fillStyle = tsh;
         ctx.beginPath();
-        ctx.ellipse(6, 10, p.r * 1.05, p.r * 0.6, 0, 0, TAU);
+        ctx.arc(0, 0, p.r * 1.5, 0, TAU);
         ctx.fill();
-        // trunk
-        ctx.fillStyle = '#6b4a2b';
-        ctx.fillRect(-p.r * 0.18, p.r * 0.1, p.r * 0.36, p.r * 0.75);
+        ctx.restore();
+        // ствол с корой: два тона и корни
+        const bark = '#6b4a2b';
+        ctx.fillStyle = shade(bark, -0.25);
+        ctx.beginPath();
+        ctx.moveTo(-p.r * 0.3, p.r * 0.9);
+        ctx.lineTo(-p.r * 0.14, p.r * 0.06);
+        ctx.lineTo(p.r * 0.14, p.r * 0.06);
+        ctx.lineTo(p.r * 0.3, p.r * 0.9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = bark;
+        ctx.fillRect(-p.r * 0.16, p.r * 0.05, p.r * 0.32, p.r * 0.8);
+        ctx.fillStyle = 'rgba(255,236,204,0.18)';
+        ctx.fillRect(-p.r * 0.14, p.r * 0.05, p.r * 0.1, p.r * 0.78);
+        ctx.strokeStyle = shade(bark, -0.4);
+        ctx.lineWidth = 1.2;
+        for (let i = 0; i < 3; i++) {
+          const yy = p.r * (0.18 + i * 0.2);
+          ctx.beginPath();
+          ctx.moveTo(-p.r * 0.12, yy);
+          ctx.lineTo(p.r * 0.12, yy + p.r * 0.04);
+          ctx.stroke();
+        }
         ctx.rotate(sway);
         // крона: тёмная подложка, основной объём, свет с левого верха и блики листвы
         const c = p.c;
@@ -741,14 +857,26 @@ export class Renderer {
                   p.r * 0.6, 0, TAU);
           ctx.fill();
         }
-        const body = ctx.createRadialGradient(-p.r * 0.3, -p.r * 0.4, p.r * 0.15, 0, 0, p.r * 1.05);
-        body.addColorStop(0, lit);
-        body.addColorStop(0.55, c);
-        body.addColorStop(1, deep);
+        const body = ctx.createRadialGradient(-p.r * 0.34, -p.r * 0.44, p.r * 0.12, 0, 0, p.r * 1.08);
+        body.addColorStop(0, bright);
+        body.addColorStop(0.28, lit);
+        body.addColorStop(0.7, c);
+        body.addColorStop(1, shade(c, -0.46));
         ctx.fillStyle = body;
         ctx.beginPath();
         ctx.arc(0, 0, p.r * 0.96, 0, TAU);
         ctx.fill();
+        // тёмный низ кроны: под листвой глубокая тень, объём читается сразу
+        ctx.save();
+        ctx.globalAlpha = 0.5;
+        const under = ctx.createRadialGradient(p.r * 0.2, p.r * 0.5, p.r * 0.1, p.r * 0.15, p.r * 0.45, p.r * 0.95);
+        under.addColorStop(0, shade(c, -0.6));
+        under.addColorStop(1, rgba(c, 0));
+        ctx.fillStyle = under;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.r * 0.96, 0, TAU);
+        ctx.fill();
+        ctx.restore();
         // листва: короткие светлые мазки-«листики» в верхней левой части
         ctx.save();
         ctx.globalAlpha = 0.55;
@@ -1065,14 +1193,36 @@ export class Renderer {
 
       ctx.restore();
 
-      // body
+      // тело: костюм с капюшоном, поясом и наплечниками — читается даже мелко
       const grd = ctx.createRadialGradient(-5, -6, 2, 0, 0, p.r + 3);
-      grd.addColorStop(0, shade(p.skin[0], 0.35));
-      grd.addColorStop(0.7, p.skin[0]);
-      grd.addColorStop(1, shade(p.skin[0], -0.25));
+      grd.addColorStop(0, shade(p.skin[0], 0.38));
+      grd.addColorStop(0.62, p.skin[0]);
+      grd.addColorStop(1, shade(p.skin[0], -0.32));
       ctx.fillStyle = grd;
       ctx.beginPath();
       ctx.arc(0, 0, p.r, 0, TAU);
+      ctx.fill();
+      // наплечники: тёмные сегменты по бокам корпуса
+      ctx.fillStyle = shade(p.skin[0], -0.42);
+      ctx.beginPath();
+      ctx.ellipse(0, -p.r * 0.72, p.r * 0.62, p.r * 0.26, 0, 0, TAU);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0, p.r * 0.72, p.r * 0.56, p.r * 0.22, 0, 0, TAU);
+      ctx.fill();
+      // пояс с пряжкой
+      ctx.strokeStyle = shade(p.skin[1] || p.skin[0], -0.25);
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-p.r * 0.9, p.r * 0.18);
+      ctx.lineTo(p.r * 0.9, p.r * 0.18);
+      ctx.stroke();
+      ctx.fillStyle = isYou ? '#ffd166' : '#c8d0da';
+      ctx.fillRect(-1.8, p.r * 0.05, 3.6, 5.6);
+      // капюшон: тёмная дуга у затылка
+      ctx.fillStyle = shade(p.skin[1] || p.skin[0], -0.15);
+      ctx.beginPath();
+      ctx.arc(-p.r * 0.42, 0, p.r * 0.6, Math.PI * 0.62, Math.PI * 1.38);
       ctx.fill();
       ctx.lineWidth = 2.4;
       ctx.strokeStyle = isYou ? '#ffffff' : shade(p.skin[0], -0.45);
@@ -1276,16 +1426,22 @@ export class Renderer {
     const s = game.storm;
     const phase = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
     const timerText = formatTime(Math.ceil(s.timer));
-    ctx.font = '900 13px system-ui, sans-serif';
     const label = s.state === 'wait'
       ? `ШТОРМ ЧЕРЕЗ ${timerText}`
       : `СЖИМАЕТСЯ ${timerText}`;
-    ctx.fillStyle = s.state === 'wait' ? '#c6b3ff' : '#ffb3f0';
-    ctx.fillText(label, cx, 84);
+    // подпись на тёмной плашке: фиолетовый текст на траве больше не «плавает»
+    ctx.font = '900 12px system-ui, sans-serif';
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = 'rgba(10,12,20,0.66)';
+    roundRect(ctx, cx - tw / 2 - 10, 84, tw + 20, 21, 10);
+    ctx.fill();
+    ctx.fillStyle = s.state === 'wait' ? '#d3c4ff' : '#ffb3f0';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, cx, 99);
     if (s.dmg > 0) {
       ctx.fillStyle = 'rgba(220,190,255,0.85)';
       ctx.font = '800 11px system-ui, sans-serif';
-      ctx.fillText(`Урон шторма: ${s.dmg} в секунду`, cx, 100);
+      ctx.fillText(`Урон шторма: ${s.dmg} в секунду`, cx, 116);
     }
     ctx.restore();
   }
@@ -1302,7 +1458,7 @@ export class Renderer {
     // уровень и полоса опыта
     const need = 120 * Math.max(1, p.level || 1);
     const xp = p.xp || 0;
-    const bw = 208, bx = cx - bw / 2, by = 104;
+    const bw = 208, bx = cx - bw / 2, by = 120;
     this._pill(bx - 9, by, bw + 18, 24, 'rgba(10,14,24,0.62)');
     ctx.fillStyle = 'rgba(26,34,48,1)';
     roundRect(ctx, bx, by + 15, bw, 6, 3);
@@ -1319,7 +1475,7 @@ export class Renderer {
     ctx.fillText(`${Math.round(xp)} / ${Math.round(need)}`, bx + bw, by + 9);
 
     // рывок
-    const dashW = 74, dx = cx - dashW / 2, dy = 136;
+    const dashW = 74, dx = cx - dashW / 2, dy = 150;
     this._pill(dx - 26, dy - 4, dashW + 52, 26, 'rgba(10,14,24,0.58)');
     const cd = p.dashCd || 0;
     const ready = 1 - clamp(cd / 1.6, 0, 1);
@@ -1350,9 +1506,9 @@ export class Renderer {
     if (goal) {
       ctx.font = '800 11px system-ui, sans-serif';
       const w = ctx.measureText(goal).width + 26;
-      this._pill(cx - w / 2, 166, w, 24, 'rgba(12,16,26,0.66)');
+      this._pill(cx - w / 2, 172, w, 24, 'rgba(12,16,26,0.66)');
       ctx.fillStyle = '#ffd98a';
-      ctx.fillText(goal, cx, 178);
+      ctx.fillText(goal, cx, 184);
     }
 
     // материал и аптечки у тача — в нижней полосе, для мыши — в хотбаре
@@ -1362,10 +1518,12 @@ export class Renderer {
   _drawStormBar(ctx, game) {
     const s = game.storm;
     const w = 260, h = 6;
-    const x = this.vw / 2 - w / 2, y = 68;
+    const cx = this.vw / 2;
+    // центр верхней панели: полоса шторма едет по нему, а не набивается на текст
+    const x = cx - w / 2, y = 74;
     ctx.save();
-    ctx.fillStyle = 'rgba(10,12,20,0.55)';
-    roundRect(ctx, x, y - 1, w, h + 2, 4);
+    ctx.fillStyle = 'rgba(10,12,20,0.72)';
+    roundRect(ctx, x - 2, y - 2, w + 4, h + 4, 5);
     ctx.fill();
     const k = s.state === 'wait'
       ? 1 - s.timer / Math.max(0.001, STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)].wait)
@@ -1699,6 +1857,7 @@ export class Renderer {
   _drawCrosshair(ctx, game) {
     const p = game.player;
     if (!p || !p.alive) return;
+    if (this.crosshairEnabled === false) return;
     let mx = game.input?.mouse.x ?? this.vw / 2;
     let my = game.input?.mouse.y ?? this.vh / 2;
     if (game.touchAimAngle != null) {

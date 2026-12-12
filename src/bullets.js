@@ -66,7 +66,7 @@ export class Bullets {
     this.marks.length = 0;
   }
 
-  draw(ctx, camera) {
+  draw(ctx, camera, opts = {}) {
     ctx.save();
     ctx.lineCap = 'round';
     for (const b of this.list) {
@@ -93,6 +93,7 @@ export class Bullets {
       ctx.arc(b.x, b.y, b.big ? 2.4 : 1.5, 0, TAU);
       ctx.fill();
     }
+    if (opts.hitMarkers === false) { ctx.restore(); return; }
     for (const m of this.marks) {
       const k = m.life / m.max;
       ctx.globalAlpha = k * 0.8;
