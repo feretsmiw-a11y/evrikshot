@@ -1318,8 +1318,14 @@ export class Game {
       if (!this._freeAhead(b.x, b.y, wish, 40)) {
         const offsets = [0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.8, -1.8, 2.3, -2.3];
         let found = null;
-        for (const o of offsets) {
-          if (this._freeAhead(b.x, b.y, wish + o, 40)) { found = wish + o; break; }
+        // В узком проёме проба на 40 px не проходит ни под каким углом, и бот
+        // замирал на месте (vx = vy = 0). Пробуем всё более короткий шаг:
+        // лучше проехать 15 px, чем стоять.
+        for (const len of [40, 26, 16]) {
+          for (const o of offsets) {
+            if (this._freeAhead(b.x, b.y, wish + o, len)) { found = wish + o; break; }
+          }
+          if (found !== null) break;
         }
         if (found === null) { moveX = 0; moveY = 0; } else { moveX = Math.cos(found); moveY = Math.sin(found); }
       }
