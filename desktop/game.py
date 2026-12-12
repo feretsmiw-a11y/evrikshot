@@ -7122,6 +7122,102 @@ def make_icon(size=64):
 # --------------------------------------------------------------------------
 # Main loop
 # --------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------
+# Графика следующего уровня: пост-обработка кадра
+# Одинаково включается на всех платформах (настройка «качество» = низкое отключает),
+# поэтому картинка на ПК, сайте и телефоне выглядит одинаково.
+# --------------------------------------------------------------------------
+_EDGE_MASK: dict = {}
+
+
+def _edge_mask(size):
+    """Маска краёв экрана: мягкая виньетка. Кэшируется по размеру кадра."""
+    surf = _EDGE_MASK.get(size)
+    if surf is not None:
+        return surf
+    w, h = size
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    steps = 46
+    for i in range(steps):
+        q = i / steps
+        a = int(96 * (q ** 1.7))
+        inset = int(i * min(w, h) * 0.008)
+        pygame.draw.rect(surf, (4, 8, 14, a), (inset, inset, w - inset * 2, h - inset * 2),
+                         max(2, int(min(w, h) * 0.011)))
+    _EDGE_MASK[size] = surf
+    return surf
+
+
+def _grade_surface(size):
+    """Цветокоррекция: тёплые света и холодные тени. Кэш по размеру кадра."""
+    key = ("grade", size)
+    surf = _EDGE_MASK.get(key)
+    if surf is not None:
+        return surf
+    w, h = size
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    surf.fill((34, 16, 0, 10))          # тёплая подмешка по всему кадру
+    top = pygame.Surface((w, h // 3), pygame.SRCALPHA)
+    for i in range(h // 3):
+        a = int(16 * (1 - i / (h / 3)))
+        pygame.draw.line(top, (70, 120, 210, a), (0, i), (w, i))
+    surf.blit(top, (0, 0))
+    bottom = pygame.Surface((w, h // 4), pygame.SRCALPHA)
+    for i in range(h // 4):
+        a = int(26 * (i / (h / 4)))
+        pygame.draw.line(bottom, (10, 24, 16, a), (0, i), (w, i))
+    surf.blit(bottom, (0, h - h // 4))
+    _EDGE_MASK[key] = surf
+    return surf
+
+
+def _bloom(screen, src, strength=1.0):
+    """Мягкое свечение ярких мест (дульные вспышки, взрывы, вода).
+
+    Кадр уменьшается в 8 раз, поэтому яркие пиксели размываются и складываются
+    аддитивно — получается «блум» без тяжёлых шейдеров.
+    """
+    if strength <= 0.02:
+        return
+    w, h = screen.get_size()
+    small = pygame.transform.smoothscale(src, (max(1, w // 8), max(1, h // 8)))
+    # поднимаем только яркое: квадрат яркости работает как порог,
+    # тьма остаётся чёрной и в кадр ничего не «подмешивается»
+    try:
+        arr = pygame.surfarray.array3d(small).astype("int32")
+        arr = (arr * arr) // 255
+        np_ = pygame.surfarray.make_surface(arr.astype("uint8").swapaxes(0, 1))
+        small = np_
+    except Exception:
+        pass
+    glow = pygame.transform.smoothscale(small, (w, h))
+    glow.set_alpha(int(150 * strength))
+    screen.blit(glow, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+
+def _post_process(screen, game, strength=1.0):
+    """Финальный проход кадра: блум, тёплая цветокоррекция и виньетка.
+
+    Порядок важен: сначала свечение (оно аддитивное), затем цветокоррекция и
+    затемнение краёв — так картинка остаётся контрастной, а края не «горят».
+    """
+    if strength <= 0.02:
+        return
+    try:
+        _bloom(screen, screen, 0.42 * strength)
+        screen.blit(_grade_surface(screen.get_size()), (0, 0))
+        screen.blit(_edge_mask(screen.get_size()), (0, 0))
+        # тёплая дымка в шторме
+        s = getattr(game, "storm", None)
+        if s and s.get("state") == "shrink":
+            veil = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+            veil.fill((116, 84, 210, 26))
+            screen.blit(veil, (0, 0))
+    except Exception:
+        pass
+
+
 def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     global _sfx, _view
     pygame.init()
@@ -7530,96 +7626,3 @@ if __name__ == "__main__":
         run()
 
 
-# --------------------------------------------------------------------------
-# Графика следующего уровня: пост-обработка кадра
-# Одинаково включается на всех платформах (настройка «качество» = низкое отключает),
-# поэтому картинка на ПК, сайте и телефоне выглядит одинаково.
-# --------------------------------------------------------------------------
-_EDGE_MASK: dict = {}
-
-
-def _edge_mask(size):
-    """Маска краёв экрана: мягкая виньетка. Кэшируется по размеру кадра."""
-    surf = _EDGE_MASK.get(size)
-    if surf is not None:
-        return surf
-    w, h = size
-    surf = pygame.Surface((w, h), pygame.SRCALPHA)
-    steps = 46
-    for i in range(steps):
-        q = i / steps
-        a = int(96 * (q ** 1.7))
-        inset = int(i * min(w, h) * 0.008)
-        pygame.draw.rect(surf, (4, 8, 14, a), (inset, inset, w - inset * 2, h - inset * 2),
-                         max(2, int(min(w, h) * 0.011)))
-    _EDGE_MASK[size] = surf
-    return surf
-
-
-def _grade_surface(size):
-    """Цветокоррекция: тёплые света и холодные тени. Кэш по размеру кадра."""
-    key = ("grade", size)
-    surf = _EDGE_MASK.get(key)
-    if surf is not None:
-        return surf
-    w, h = size
-    surf = pygame.Surface((w, h), pygame.SRCALPHA)
-    surf.fill((34, 16, 0, 10))          # тёплая подмешка по всему кадру
-    top = pygame.Surface((w, h // 3), pygame.SRCALPHA)
-    for i in range(h // 3):
-        a = int(16 * (1 - i / (h / 3)))
-        pygame.draw.line(top, (70, 120, 210, a), (0, i), (w, i))
-    surf.blit(top, (0, 0))
-    bottom = pygame.Surface((w, h // 4), pygame.SRCALPHA)
-    for i in range(h // 4):
-        a = int(26 * (i / (h / 4)))
-        pygame.draw.line(bottom, (10, 24, 16, a), (0, i), (w, i))
-    surf.blit(bottom, (0, h - h // 4))
-    _EDGE_MASK[key] = surf
-    return surf
-
-
-def _bloom(screen, src, strength=1.0):
-    """Мягкое свечение ярких мест (дульные вспышки, взрывы, вода).
-
-    Кадр уменьшается в 8 раз, поэтому яркие пиксели размываются и складываются
-    аддитивно — получается «блум» без тяжёлых шейдеров.
-    """
-    if strength <= 0.02:
-        return
-    w, h = screen.get_size()
-    small = pygame.transform.smoothscale(src, (max(1, w // 8), max(1, h // 8)))
-    # поднимаем только яркое: квадрат яркости работает как порог,
-    # тьма остаётся чёрной и в кадр ничего не «подмешивается»
-    try:
-        arr = pygame.surfarray.array3d(small).astype("int32")
-        arr = (arr * arr) // 255
-        np_ = pygame.surfarray.make_surface(arr.astype("uint8").swapaxes(0, 1))
-        small = np_
-    except Exception:
-        pass
-    glow = pygame.transform.smoothscale(small, (w, h))
-    glow.set_alpha(int(150 * strength))
-    screen.blit(glow, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
-
-
-def _post_process(screen, game, strength=1.0):
-    """Финальный проход кадра: блум, тёплая цветокоррекция и виньетка.
-
-    Порядок важен: сначала свечение (оно аддитивное), затем цветокоррекция и
-    затемнение краёв — так картинка остаётся контрастной, а края не «горят».
-    """
-    if strength <= 0.02:
-        return
-    try:
-        _bloom(screen, screen, 0.42 * strength)
-        screen.blit(_grade_surface(screen.get_size()), (0, 0))
-        screen.blit(_edge_mask(screen.get_size()), (0, 0))
-        # тёплая дымка в шторме
-        s = getattr(game, "storm", None)
-        if s and s.get("state") == "shrink":
-            veil = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
-            veil.fill((116, 84, 210, 26))
-            screen.blit(veil, (0, 0))
-    except Exception:
-        pass
