@@ -6,7 +6,7 @@ import { TAU } from './utils.js';
 const BTN = {
   build: { label: 'СТРОЙ', key: 'B' },
   pick: { label: 'КИРКА', key: '1' },
-  gun: { label: 'ОРУЖ', key: '2' },
+  gun: { label: 'ОРУЖИЕ', key: '2' },
   reload: { label: 'ПЕРЕЗ', key: 'R' },
   pickup: { label: 'ЛУТ', key: 'F' },
   wall: { label: 'СТЕНА', key: 'Q' },
@@ -308,7 +308,14 @@ export class TouchControls {
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.fillStyle = highlight ? '#241a03' : '#eef4fb';
-      ctx.font = `900 ${Math.round(b.r * 0.44)}px system-ui, sans-serif`;
+      // подпись не должна вылезать за круг: у длинных слов («ОРУЖИЕ») кегль меньше
+      let size = Math.round(b.r * 0.44);
+      ctx.font = `900 ${size}px system-ui, sans-serif`;
+      const maxW = b.r * 1.62;
+      while (size > 6 && ctx.measureText(b.label).width > maxW) {
+        size -= 1;
+        ctx.font = `900 ${size}px system-ui, sans-serif`;
+      }
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(b.label, b.x, b.y + 1);

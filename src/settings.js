@@ -5,6 +5,7 @@
 // новая настройка в коде не ломает сохранённый профиль старых версий.
 
 import { sfx } from './audio.js';
+import gamedata from '../shared/gamedata.json' with { type: 'json' };
 
 // Ключ localStorage; вынесен, чтобы тесты могли проверить миграцию профиля.
 
@@ -46,6 +47,21 @@ export const DIFFICULTIES = {
     startShield: 25,
     storm: 1.25,
   },
+};
+
+// Карты и сезоны берутся из shared/gamedata.json: тот же список читает
+// настольная версия, поэтому зима появляется везде одновременно.
+export const MAPS = Object.fromEntries(
+  (gamedata.maps || []).map((m) => [m.id, {
+    id: m.id, label: m.label, short: m.short, desc: m.desc,
+    season: m.season, icon: m.icon, weed: m.weed ?? 1,
+  }]),
+);
+
+export const SEASONS = {
+  summer: { id: 'summer', label: 'лето', ground: ['#7cc06a', '#74b862', '#6aac59'], night: false },
+  winter: { id: 'winter', label: 'зима', ground: ['#e6eef8', '#dbe6f4', '#cfdcee'], night: false },
+  winter_night: { id: 'winter_night', label: 'зимняя ночь', ground: ['#8fa6c8', '#7d95ba', '#6d84ac'], night: true },
 };
 
 export const MODES = {
@@ -120,6 +136,7 @@ export const DEFAULTS = {
   sensitivity: 1,       // множитель чувствительности мыши и правого стика
   quality: 'high',
   mode: 'classic',
+  map: 'green',          // карта из MAPS: зелёный остров / снежный / метель
   difficulty: 'normal',
   showFps: false,
   aimAssist: true,      // мягкая доводка прицела на тач-экране
@@ -170,6 +187,7 @@ export class Settings {
     this.values.sensitivity = clampNum(this.values.sensitivity, 0.3, 2.5, 1);
     if (!QUALITY[this.values.quality]) this.values.quality = DEFAULTS.quality;
     if (!MODES[this.values.mode]) this.values.mode = DEFAULTS.mode;
+    if (!MAPS[this.values.map]) this.values.map = DEFAULTS.map;
     if (!DIFFICULTIES[this.values.difficulty]) this.values.difficulty = DEFAULTS.difficulty;
     if (!FPS_LIMITS.some((f) => f.id === this.values.fpsLimit)) this.values.fpsLimit = DEFAULTS.fpsLimit;
     this.values.targetFps = clampNum(this.values.targetFps, 30, 144, DEFAULTS.targetFps);
@@ -219,6 +237,14 @@ export class Settings {
     return (FPS_LIMITS.find((f) => f.id === this.values.fpsLimit) || FPS_LIMITS[0]).fps;
   }
 
+  get mapPreset() {
+    return MAPS[this.values.map] || MAPS[DEFAULTS.map] || { id: 'green', season: 'summer', weed: 1 };
+  }
+
+  get seasonPreset() {
+    return SEASONS[this.mapPreset.season] || SEASONS.summer;
+  }
+
   get modePreset() {
     return MODES[this.values.mode] || MODES.classic;
   }
@@ -235,6 +261,8 @@ export class Settings {
     return {
       mode: this.values.mode,
       difficulty: this.values.difficulty,
+      map: this.values.map,
+      mapPreset: { ...this.mapPreset },
       modePreset: { ...this.modePreset },
       difficultyPreset: { ...this.difficultyPreset },
       aimAssist: this.values.aimAssist,
@@ -260,6 +288,8 @@ export class Settings {
       game.difficulty = this.values.difficulty;
       game.modePreset = this.modePreset;
       game.difficultyPreset = this.difficultyPreset;
+      game.mapPreset = this.mapPreset;
+      game.season = this.mapPreset.season;
       game.aimAssist = this.values.aimAssist;
       game.invertSticks = this.values.invertSticks;
     }

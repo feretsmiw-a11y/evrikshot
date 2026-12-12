@@ -120,25 +120,37 @@ export class Renderer {
   }
 
   _buildGround(map) {
-    if (this.ground && this.groundSeed === map.seed) return;
+    const seasonKey = `${map.seed}:${map.season || 'summer'}`;
+    if (this.ground && this.groundSeed === seasonKey) return;
     const c = document.createElement('canvas');
     c.width = Math.floor(MAP_W * GROUND_SCALE);
     c.height = Math.floor(MAP_H * GROUND_SCALE);
     const g = c.getContext('2d');
     const s = GROUND_SCALE;
 
-    // base gradient grass
+    const winter = map.season === 'winter' || map.season === 'winter_night';
+    const night = map.season === 'winter_night';
+    const palette = winter
+      ? (night
+        ? ['#93a9c9', '#889fc2', '#7d95b9']
+        : ['#e9f1fb', '#dfe9f6', '#d3e0f0'])
+      : ['#7cc06a', '#74b862', '#6aac59'];
+
+    // base gradient grass (зимой — снег)
     const bg = g.createLinearGradient(0, 0, c.width, c.height);
-    bg.addColorStop(0, '#7cc06a');
-    bg.addColorStop(0.5, '#74b862');
-    bg.addColorStop(1, '#6aac59');
+    bg.addColorStop(0, palette[0]);
+    bg.addColorStop(0.5, palette[1]);
+    bg.addColorStop(1, palette[2]);
     g.fillStyle = bg;
     g.fillRect(0, 0, c.width, c.height);
 
     // zone tints
     for (const z of map.zones) {
       const grd = g.createRadialGradient(z.x * s, z.y * s, 0, z.x * s, z.y * s, z.r * s * 1.1);
-      const hues = ['#8ecf78', '#a8cf6c', '#79c98c', '#9bd07a', '#87c76f', '#a3d17a'];
+      const hues = winter
+        ? (night ? ['#a8bcd8', '#9cb2d2', '#b3c6de', '#a2b8d6', '#adc0da', '#9ab0d0']
+          : ['#f6faff', '#eef5fe', '#f2f8ff', '#e9f1fb', '#f8fbff', '#edf4fd'])
+        : ['#8ecf78', '#a8cf6c', '#79c98c', '#9bd07a', '#87c76f', '#a3d17a'];
       grd.addColorStop(0, hues[z.name.length % hues.length]);
       grd.addColorStop(1, 'rgba(255,255,255,0)');
       g.fillStyle = grd;
@@ -152,21 +164,38 @@ export class Renderer {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-    // мелкая текстура травы по всей карте: без неё крупные планы выглядят «пластиком»
-    for (let i = 0; i < 42000; i++) {
-      const x = rnd() * c.width;
-      const y = rnd() * c.height;
-      const dark = rnd() < 0.55;
-      g.fillStyle = dark ? 'rgba(48,102,54,0.30)' : 'rgba(158,214,124,0.26)';
-      const len = (1.4 + rnd() * 1.8) * s;
-      g.fillRect(x, y, Math.max(1, 1.1 * s), len);
+    // мелкая текстура по всей карте: без неё крупные планы выглядят «пластиком»
+    if (winter) {
+      // наст: короткие светлые штрихи и голубые тени в ложбинках
+      for (let i = 0; i < 30000; i++) {
+        const x = rnd() * c.width;
+        const y = rnd() * c.height;
+        const dark = rnd() < 0.45;
+        g.fillStyle = night
+          ? (dark ? 'rgba(96,120,156,0.34)' : 'rgba(206,222,244,0.32)')
+          : (dark ? 'rgba(186,206,232,0.34)' : 'rgba(255,255,255,0.62)');
+        const len = (1.2 + rnd() * 1.6) * s;
+        g.fillRect(x, y, Math.max(1, 1.4 * s), len);
+      }
+    } else {
+      for (let i = 0; i < 42000; i++) {
+        const x = rnd() * c.width;
+        const y = rnd() * c.height;
+        const dark = rnd() < 0.55;
+        g.fillStyle = dark ? 'rgba(48,102,54,0.30)' : 'rgba(158,214,124,0.26)';
+        const len = (1.4 + rnd() * 1.8) * s;
+        g.fillRect(x, y, Math.max(1, 1.1 * s), len);
+      }
     }
     // крупные пятна биома: мягкие переливы зелёного, чтобы поле не было плоским
     for (let i = 0; i < 220; i++) {
       const x = rnd() * c.width;
       const y = rnd() * c.height;
       const r = (80 + rnd() * 220) * s;
-      const tone = ['72,138,70', '104,174,96', '66,126,74', '118,180,92', '92,158,78'][(rnd() * 5) | 0];
+      const tone = winter
+        ? (night ? ['120,146,186', '150,172,208', '104,128,168', '168,188,220', '132,156,194']
+          : ['206,222,242', '255,255,255', '186,206,232', '240,246,255', '222,234,248'])[(rnd() * 5) | 0]
+        : ['72,138,70', '104,174,96', '66,126,74', '118,180,92', '92,158,78'][(rnd() * 5) | 0];
       const grd = g.createRadialGradient(x, y, 0, x, y, r);
       grd.addColorStop(0, `rgba(${tone},0.10)`);
       grd.addColorStop(1, `rgba(${tone},0)`);
@@ -216,11 +245,11 @@ export class Renderer {
         g.fillRect(bx + ox - 0.6 * s, by + oy - h - 1, 1.4 * s, 1.4 * s);
       }
     }
-    // цветы и камешки
-    for (let i = 0; i < 900; i++) {
+    // цветы и камешки (зимой — только редкие камни в снегу)
+    for (let i = 0; i < (winter ? 260 : 900); i++) {
       const x = rnd() * c.width;
       const y = rnd() * c.height;
-      const k = rnd();
+      const k = winter ? 0.6 + rnd() * 0.4 : rnd();
       if (k < 0.55) {
         const petal = ['#f4e2a0', '#f6c2d0', '#ced6f0', '#f7d98e'][(rnd() * 4) | 0];
         g.fillStyle = petal;
@@ -254,14 +283,21 @@ export class Renderer {
     // lakes
     for (const l of map.lakes) {
       // shore
-      g.fillStyle = '#cbbd93';
+      g.fillStyle = winter ? (night ? '#b6c6dc' : '#f4f9ff') : '#cbbd93';
       g.beginPath();
       g.arc(l.x * s, l.y * s, l.r * s + 5, 0, TAU);
       g.fill();
       const wg = g.createRadialGradient(l.x * s, l.y * s, 0, l.x * s, l.y * s, l.r * s);
-      wg.addColorStop(0, '#2f7fae');
-      wg.addColorStop(0.7, '#3a90bd');
-      wg.addColorStop(1, '#63b3d6');
+      if (winter) {
+        // замерзшее озеро: матовый лёд с голубым центром
+        wg.addColorStop(0, night ? '#9dbcd8' : '#cfe6f5');
+        wg.addColorStop(0.7, night ? '#8fb0cf' : '#bfdcef');
+        wg.addColorStop(1, night ? '#a6c2dc' : '#e4f2fb');
+      } else {
+        wg.addColorStop(0, '#2f7fae');
+        wg.addColorStop(0.7, '#3a90bd');
+        wg.addColorStop(1, '#63b3d6');
+      }
       g.fillStyle = wg;
       g.beginPath();
       g.arc(l.x * s, l.y * s, l.r * s, 0, TAU);
@@ -279,14 +315,14 @@ export class Renderer {
     for (const road of map.roads) {
       g.lineJoin = 'round';
       g.lineCap = 'round';
-      g.strokeStyle = '#a98d63';
+      g.strokeStyle = winter ? (night ? '#7c92b6' : '#c2d4e8') : '#a98d63';
       g.lineWidth = (road.w + 14) * s;
       g.globalAlpha = 0.55;
       g.beginPath();
       road.pts.forEach((p, i) => (i ? g.lineTo(p.x * s, p.y * s) : g.moveTo(p.x * s, p.y * s)));
       g.stroke();
       g.globalAlpha = 1;
-      g.strokeStyle = '#d8c9a8';
+      g.strokeStyle = winter ? (night ? '#a8bcd6' : '#eef5fe') : '#d8c9a8';
       g.lineWidth = road.w * s;
       g.beginPath();
       road.pts.forEach((p, i) => (i ? g.lineTo(p.x * s, p.y * s) : g.moveTo(p.x * s, p.y * s)));
@@ -330,7 +366,7 @@ export class Renderer {
     }
 
     this.ground = c;
-    this.groundSeed = map.seed;
+    this.groundSeed = seasonKey;
   }
 
   draw(game, dt, touch) {
@@ -368,8 +404,11 @@ export class Renderer {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.ground, 0, 0, MAP_W, MAP_H);
 
-    // мелкая трава и камешки в полном разрешении — только в видимой части карты
-    const detailOff = this.quality?.detail === 0.6 ? 0.55 : 1;
+    // мелкая трава и камешки в полном разрешении — только в видимой части карты.
+    // На снегу трава не растёт: детальный слой там выключен, иначе посреди
+    // сугробов торчала бы зелёная щетина.
+    const winterMap = game.map.season === 'winter' || game.map.season === 'winter_night';
+    const detailOff = winterMap ? 0 : (this.quality?.detail === 0.6 ? 0.55 : 1);
     if (detailOff > 0) {
       if (!this.detailPattern) {
         this.detailPattern = ctx.createPattern(this._buildDetailTile(), 'repeat');
@@ -430,6 +469,12 @@ export class Renderer {
 
     // пост-обработка кадра — та же, что на компьютере: блум, тёплый свет, виньетка
     this._postProcess(ctx, game);
+
+    // зима: снегопад поверх кадра (в экранных координатах — дешево и не зависит
+    // от зума), чтобы карта сразу читалась как новогодняя
+    if (game.map.season === 'winter' || game.map.season === 'winter_night') {
+      this._drawSnowfall(ctx, game);
+    }
 
     if (touch?.enabled && (game.state === 'playing' || game.state === 'paused')) {
       touch.draw(ctx, game, this.vw, this.vh);
@@ -495,6 +540,30 @@ export class Renderer {
     ctx.restore();
   }
 
+  /** Снегопад: 90 медленных хлопьев, на «Метели» — вдвое плотнее и с ветром. */
+  _drawSnowfall(ctx, game) {
+    const night = game.map.season === 'winter_night';
+    const w = this.vw;
+    const h = this.vh;
+    const count = night ? 130 : 80;
+    const t = this.time;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < count; i++) {
+      const seed = i * 12.9898;
+      const drift = (t * (26 + (i % 5) * 9) + seed * 40) % (h + 120);
+      const x = ((Math.sin(seed) * 0.5 + 0.5) * w + Math.sin(t * 0.5 + i) * 22 + drift * 0.24) % w;
+      const y = drift - 60;
+      const size = 1 + (i % 3) * 0.7;
+      const alpha = (night ? 0.5 : 0.75) * (0.5 + ((i % 4) / 4));
+      ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, size, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   /** Мягкое свечение — только там, где действительно светло (вспышки, взрывы). */
   _glow(ctx, x, y, r, color, alpha = 0.5) {
     if (alpha <= 0 || r <= 0) return;
@@ -520,6 +589,7 @@ export class Renderer {
   }
 
   _drawWaterShimmer(ctx, game, view) {
+    if (game.map.season === 'winter' || game.map.season === 'winter_night') return; // лёд не блестит
     ctx.save();
     for (const l of game.map.lakes) {
       if (l.x + l.r < view.x || l.x - l.r > view.x + view.w) continue;
@@ -544,11 +614,13 @@ export class Renderer {
     for (const z of game.map.zones) {
       if (z.x < view.x - 300 || z.x > view.x + view.w + 300) continue;
       if (z.y < view.y - 300 || z.y > view.y + view.h + 300) continue;
+      // на снегу зелёная подпись не читается — берём холодный тёмно-синий
+      const winterZone = game.map.season === 'winter' || game.map.season === 'winter_night';
       ctx.font = '900 34px system-ui, sans-serif';
-      ctx.fillStyle = 'rgba(38,74,50,0.30)';
+      ctx.fillStyle = winterZone ? 'rgba(58,78,110,0.32)' : 'rgba(38,74,50,0.30)';
       ctx.fillText(z.name.toUpperCase(), z.x, z.y - 10);
       ctx.font = '800 15px system-ui, sans-serif';
-      ctx.fillStyle = 'rgba(38,74,50,0.22)';
+      ctx.fillStyle = winterZone ? 'rgba(58,78,110,0.24)' : 'rgba(38,74,50,0.22)';
       ctx.fillText('— ' + z.name.toUpperCase() + ' —', z.x, z.y + 20);
     }
     ctx.restore();
@@ -893,6 +965,24 @@ export class Renderer {
         ctx.beginPath();
         ctx.arc(-p.r * 0.34, -p.r * 0.46, p.r * 0.3, 0, TAU);
         ctx.fill();
+        // снежные шапки на ёлке: зимняя карта читается сразу, коллайдер тот же
+        if (p.snow) {
+          ctx.save();
+          ctx.globalAlpha = 0.92;
+          ctx.fillStyle = '#f4f9ff';
+          for (let i = 0; i < 5; i++) {
+            const a = -2.5 + i * 0.62;
+            const rr = p.r * (0.56 + (i % 2) * 0.16);
+            ctx.beginPath();
+            ctx.ellipse(Math.cos(a) * rr, Math.sin(a) * rr - p.r * 0.12,
+              p.r * 0.3, p.r * 0.16, a + 0.4, 0, TAU);
+            ctx.fill();
+          }
+          ctx.beginPath();
+          ctx.ellipse(0, -p.r * 0.72, p.r * 0.44, p.r * 0.2, 0, 0, TAU);
+          ctx.fill();
+          ctx.restore();
+        }
         // hit dust
         if (p.hp < p.maxHp) {
           ctx.fillStyle = 'rgba(255,255,255,0.22)';
@@ -923,6 +1013,16 @@ export class Renderer {
         ctx.lineTo(-p.r * 0.2, 0);
         ctx.closePath();
         ctx.fill();
+        if (game.map.season === 'winter' || game.map.season === 'winter_night') {
+          ctx.fillStyle = 'rgba(244, 249, 255, 0.9)';
+          ctx.beginPath();
+          ctx.moveTo(-p.r * 0.5, -p.r * 0.42);
+          ctx.lineTo(p.r * 0.08, -p.r * 0.86);
+          ctx.lineTo(p.r * 0.5, -p.r * 0.2);
+          ctx.lineTo(-p.r * 0.1, -p.r * 0.14);
+          ctx.closePath();
+          ctx.fill();
+        }
       } else if (p.kind === 'crate') {
         ctx.fillStyle = 'rgba(0,0,0,0.24)';
         ctx.fillRect(-p.r + 4, -p.r + 6, p.r * 2, p.r * 2);
@@ -1422,76 +1522,16 @@ export class Renderer {
     ctx.moveTo(cx + 17, 36); ctx.lineTo(cx + 20, 36);
     ctx.stroke();
 
-    // storm timer
-    const s = game.storm;
-    const phase = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
-    const timerText = formatTime(Math.ceil(s.timer));
-    const label = s.state === 'wait'
-      ? `ШТОРМ ЧЕРЕЗ ${timerText}`
-      : `СЖИМАЕТСЯ ${timerText}`;
-    // подпись на тёмной плашке: фиолетовый текст на траве больше не «плавает»
-    ctx.font = '900 12px system-ui, sans-serif';
-    const tw = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(10,12,20,0.66)';
-    roundRect(ctx, cx - tw / 2 - 10, 84, tw + 20, 21, 10);
-    ctx.fill();
-    ctx.fillStyle = s.state === 'wait' ? '#d3c4ff' : '#ffb3f0';
-    ctx.textAlign = 'center';
-    ctx.fillText(label, cx, 99);
-    if (s.dmg > 0) {
-      ctx.fillStyle = 'rgba(220,190,255,0.85)';
-      ctx.font = '800 11px system-ui, sans-serif';
-      ctx.fillText(`Урон шторма: ${s.dmg} в секунду`, cx, 116);
-    }
+    // Таймер и полоса шторма живут в центральной карточке (_drawStormBar):
+    // здесь только плашка «живых / убийств», чтобы HUD не дублировался.
     ctx.restore();
   }
 
-  // -------------------------------------------------- уровень, рывок, цель (как на ПК)
+  // ---------------------------------------------------------- подсказка-цель
   _drawLevelDash(ctx, game) {
     const p = game.player;
     if (!p) return;
     const cx = this.vw / 2;
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    // уровень и полоса опыта
-    const need = 120 * Math.max(1, p.level || 1);
-    const xp = p.xp || 0;
-    const bw = 208, bx = cx - bw / 2, by = 120;
-    this._pill(bx - 9, by, bw + 18, 24, 'rgba(10,14,24,0.62)');
-    ctx.fillStyle = 'rgba(26,34,48,1)';
-    roundRect(ctx, bx, by + 15, bw, 6, 3);
-    ctx.fill();
-    ctx.fillStyle = '#ffd166';
-    roundRect(ctx, bx, by + 15, bw * clamp(xp / need, 0, 1), 6, 3);
-    ctx.fill();
-    ctx.fillStyle = '#ffd166';
-    ctx.font = '900 10px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText(`УР ${p.level || 1}`, bx, by + 9);
-    ctx.fillStyle = 'rgba(150,168,190,1)';
-    ctx.textAlign = 'right';
-    ctx.fillText(`${Math.round(xp)} / ${Math.round(need)}`, bx + bw, by + 9);
-
-    // рывок
-    const dashW = 74, dx = cx - dashW / 2, dy = 150;
-    this._pill(dx - 26, dy - 4, dashW + 52, 26, 'rgba(10,14,24,0.58)');
-    const cd = p.dashCd || 0;
-    const ready = 1 - clamp(cd / 1.6, 0, 1);
-    ctx.fillStyle = 'rgba(26,34,48,1)';
-    roundRect(ctx, dx + 2, dy + 2, dashW - 4, 4, 2);
-    ctx.fill();
-    ctx.fillStyle = ready >= 1 ? '#78d2ff' : '#5a82aa';
-    roundRect(ctx, dx + 2, dy + 2, (dashW - 4) * ready, 4, 2);
-    ctx.fill();
-    ctx.textAlign = 'center';
-    ctx.font = '800 9px system-ui, sans-serif';
-    ctx.fillStyle = ready >= 1 ? '#96dcff' : '#96a6b6';
-    ctx.fillText(ready >= 1 ? 'РЫВОК ГОТОВ' : `РЫВОК ${cd.toFixed(1)}`,
-                 cx, dy + 12);
-
-    // подсказка-цель, та же логика, что в настольной версии
     const st = game.stats || {};
     let goal = null;
     if (!p.buildMode && p.mats >= 10 && (st.built || 0) === 0 && game.time > 12) {
@@ -1503,34 +1543,109 @@ export class Renderer {
     } else if (p.inStorm && game.storm.state === 'shrink') {
       goal = 'ты в шторме — беги к центру';
     }
-    if (goal) {
-      ctx.font = '800 11px system-ui, sans-serif';
-      const w = ctx.measureText(goal).width + 26;
-      this._pill(cx - w / 2, 172, w, 24, 'rgba(12,16,26,0.66)');
-      ctx.fillStyle = '#ffd98a';
-      ctx.fillText(goal, cx, 184);
-    }
-
-    // материал и аптечки у тача — в нижней полосе, для мыши — в хотбаре
+    if (!goal) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '800 11px system-ui, sans-serif';
+    const w = ctx.measureText(goal).width + 26;
+    const y = 188;
+    ctx.fillStyle = 'rgba(10,14,24,0.62)';
+    roundRect(ctx, cx - w / 2, y - 12, w, 24, 12);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,209,102,0.22)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#ffd98a';
+    ctx.fillText(goal, cx, y);
     ctx.restore();
   }
 
   _drawStormBar(ctx, game) {
     const s = game.storm;
-    const w = 260, h = 6;
+    const p = game.player;
     const cx = this.vw / 2;
-    // центр верхней панели: полоса шторма едет по нему, а не набивается на текст
-    const x = cx - w / 2, y = 74;
+    const cardW = 236;
+    const x0 = cx - cardW / 2;
+    const y0 = 66;
+    const inStorm = s.state === 'shrink';
+    const phase = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
+    const k = inStorm
+      ? 1 - s.timer / Math.max(0.001, s.shrinkDur)
+      : 1 - s.timer / Math.max(0.001, phase.wait);
+
     ctx.save();
-    ctx.fillStyle = 'rgba(10,12,20,0.72)';
-    roundRect(ctx, x - 2, y - 2, w + 4, h + 4, 5);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // сама карточка: мягкая тень, полупрозрачный фон и тонкая рамка
+    ctx.fillStyle = 'rgba(6,10,18,0.22)';
+    roundRect(ctx, x0 + 2, y0 + 4, cardW, 104, 16);
     ctx.fill();
-    const k = s.state === 'wait'
-      ? 1 - s.timer / Math.max(0.001, STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)].wait)
-      : 1 - s.timer / Math.max(0.001, s.shrinkDur);
-    ctx.fillStyle = s.state === 'wait' ? '#9f7cff' : '#ff7ce0';
-    roundRect(ctx, x, y, w * clamp(k, 0, 1), h, 3);
+    const bg = ctx.createLinearGradient(0, y0, 0, y0 + 104);
+    bg.addColorStop(0, 'rgba(13,18,30,0.74)');
+    bg.addColorStop(1, 'rgba(9,13,22,0.62)');
+    ctx.fillStyle = bg;
+    roundRect(ctx, x0, y0, cardW, 104, 16);
     ctx.fill();
+    ctx.strokeStyle = inStorm ? 'rgba(255,124,224,0.34)' : 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // шторм
+    const timerText = formatTime(Math.ceil(s.timer));
+    const label = inStorm ? `СЖИМАЕТСЯ ${timerText}` : `ШТОРМ ЧЕРЕЗ ${timerText}`;
+    ctx.font = '900 11px system-ui, sans-serif';
+    ctx.fillStyle = inStorm ? '#ffb3f0' : '#d3c4ff';
+    ctx.fillText(label, cx, y0 + 17);
+    const sbw = cardW - 44;
+    ctx.fillStyle = 'rgba(30,26,48,0.85)';
+    roundRect(ctx, cx - sbw / 2, y0 + 29, sbw, 4, 2);
+    ctx.fill();
+    ctx.fillStyle = inStorm ? '#ff7ce0' : '#9f7cff';
+    roundRect(ctx, cx - sbw / 2, y0 + 29, sbw * clamp(k, 0, 1), 4, 2);
+    ctx.fill();
+
+    // разделитель
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.beginPath();
+    ctx.moveTo(x0 + 14, y0 + 43);
+    ctx.lineTo(x0 + cardW - 14, y0 + 43);
+    ctx.stroke();
+
+    // уровень и опыт
+    if (p) {
+      const need = 120 * Math.max(1, p.level || 1);
+      const xp = p.xp || 0;
+      ctx.font = '900 10px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText(`УР ${p.level || 1}`, x0 + 16, y0 + 55);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'rgba(150,168,190,0.95)';
+      ctx.fillText(`${Math.round(xp)} / ${Math.round(need)}`, x0 + cardW - 16, y0 + 55);
+      ctx.fillStyle = 'rgba(26,34,48,0.95)';
+      roundRect(ctx, x0 + 16, y0 + 64, cardW - 32, 4, 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffd166';
+      roundRect(ctx, x0 + 16, y0 + 64, (cardW - 32) * clamp(xp / need, 0, 1), 4, 2);
+      ctx.fill();
+
+      // рывок
+      const ready = 1 - clamp((p.dashCd || 0) / 1.6, 0, 1);
+      const dbw = 118;
+      ctx.fillStyle = 'rgba(26,34,48,0.95)';
+      roundRect(ctx, cx - dbw / 2, y0 + 80, dbw, 3, 1.5);
+      ctx.fill();
+      ctx.fillStyle = ready >= 1 ? '#78d2ff' : '#5a82aa';
+      roundRect(ctx, cx - dbw / 2, y0 + 80, dbw * ready, 3, 1.5);
+      ctx.fill();
+      ctx.textAlign = 'center';
+      ctx.font = '800 9px system-ui, sans-serif';
+      ctx.fillStyle = ready >= 1 ? '#96dcff' : '#8ea0b2';
+      ctx.fillText(ready >= 1 ? 'РЫВОК ГОТОВ' : `РЫВОК ${(p.dashCd || 0).toFixed(1)}`,
+        cx, y0 + 93);
+    }
     ctx.restore();
   }
 
@@ -1555,16 +1670,18 @@ export class Renderer {
     ctx.save();
     roundRect(ctx, x, y, size, size, 8);
     ctx.clip();
-    ctx.fillStyle = '#4f8f5f';
+    const winterMini = game.map.season === 'winter' || game.map.season === 'winter_night';
+    const nightMini = game.map.season === 'winter_night';
+    ctx.fillStyle = winterMini ? (nightMini ? '#8ea6c6' : '#dfe9f6') : '#4f8f5f';
     ctx.fillRect(x, y, size, size);
     for (const z of game.map.zones) {
-      ctx.fillStyle = 'rgba(150,210,140,0.28)';
+      ctx.fillStyle = winterMini ? 'rgba(255,255,255,0.30)' : 'rgba(150,210,140,0.28)';
       ctx.beginPath();
       ctx.arc(x + z.x * scale, y + z.y * scale, z.r * scale, 0, TAU);
       ctx.fill();
     }
     for (const l of game.map.lakes) {
-      ctx.fillStyle = '#3a90bd';
+      ctx.fillStyle = winterMini ? (nightMini ? '#a8c4e0' : '#cfe6f5') : '#3a90bd';
       ctx.beginPath();
       ctx.arc(x + l.x * scale, y + l.y * scale, l.r * scale, 0, TAU);
       ctx.fill();

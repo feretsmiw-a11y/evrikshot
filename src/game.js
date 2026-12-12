@@ -56,6 +56,8 @@ export class Game {
     this.difficulty = 'normal';
     this.modePreset = null;
     this.difficultyPreset = null;
+    this.mapPreset = null;      // карта и сезон из настроек (зелёный / снег / метель)
+    this.season = 'summer';
     this.aimAssist = true;
     this.invertSticks = false;
     this.screenShake = true;
@@ -65,7 +67,8 @@ export class Game {
   reset() {
     this.state = 'menu';
     this.time = 0;
-    this.map = generateMap((this.rngSeed = (Math.random() * 1e9) >>> 0));
+    this.map = generateMap((this.rngSeed = (Math.random() * 1e9) >>> 0), this.mapPreset || undefined);
+    this.season = this.map.season || 'summer';
     this.builds = new BuildGrid(MAP_W, MAP_H);
     this.bullets = new Bullets();
     this.particles = new Particles(900);
@@ -321,6 +324,8 @@ export class Game {
     if (!cfg) return;
     if (cfg.mode) this.mode = cfg.mode;
     if (cfg.difficulty) this.difficulty = cfg.difficulty;
+    this.mapPreset = cfg.mapPreset || null;
+    if (cfg.map) this.mapId = cfg.map;
     this.modePreset = cfg.modePreset || null;
     this.difficultyPreset = cfg.difficultyPreset || null;
     if (cfg.aimAssist != null) this.aimAssist = !!cfg.aimAssist;
@@ -1162,9 +1167,9 @@ export class Game {
         if (dist(b.x, b.y, goal.x, goal.y) < 46) {
           ai.retreatTo = null;
           const g2 = this._botEscapeSpot(b, 260, e);
-          moveAng = this._steer(angleTo(b.x, b.y, g2.x, g2.y), b.x, b.y, 80);
+          moveAng = this._steer(angleTo(b.x, b.y, g2.x, g2.y), b.x, b.y, 80, g2.x, g2.y, b);
         } else {
-          moveAng = this._steer(angleTo(b.x, b.y, goal.x, goal.y), b.x, b.y, 80);
+          moveAng = this._steer(angleTo(b.x, b.y, goal.x, goal.y), b.x, b.y, 80, goal.x, goal.y, b);
         }
         desiredSpeed = 300;
         if (empty) this._startReload(b);
@@ -1172,7 +1177,7 @@ export class Game {
         const strafe = 0.55 * ai.strafeDir * (0.6 + ai.aggression * 0.8);
         const dx = Math.cos(ang) * toward + Math.cos(ang + Math.PI / 2) * strafe;
         const dy = Math.sin(ang) * toward + Math.sin(ang + Math.PI / 2) * strafe;
-        moveAng = this._steer(Math.atan2(dy, dx), b.x, b.y, 60);
+        moveAng = this._steer(Math.atan2(dy, dx), b.x, b.y, 60, e.x, e.y, b);
         desiredSpeed = d > ideal + 200 ? 236 : 200;
       } else {
         // кружим вокруг цели, чуть сближаясь или отходя до комфортной дистанции
@@ -1210,7 +1215,7 @@ export class Game {
           const off = b.id % 2 ? 1.15 : -1.15;
           const px = e.x + Math.cos(ang + off) * 190;
           const py = e.y + Math.sin(ang + off) * 190;
-          const ma = this._steer(angleTo(b.x, b.y, px, py), b.x, b.y, 80);
+          const ma = this._steer(angleTo(b.x, b.y, px, py), b.x, b.y, 80, px, py, b);
           moveX = Math.cos(ma);
           moveY = Math.sin(ma);
           desiredSpeed = 250;
@@ -1286,7 +1291,7 @@ export class Game {
       }
       if (goal) {
         const rawAng = angleTo(b.x, b.y, goal.x, goal.y);
-        const ang = this._steer(rawAng, b.x, b.y, 80);
+        const ang = this._steer(rawAng, b.x, b.y, 80, goal.x, goal.y, b);
         moveX = Math.cos(ang);
         moveY = Math.sin(ang);
         b.angle = angleLerp(b.angle, rawAng, 6 * dt);
@@ -1346,12 +1351,117 @@ export class Game {
     }
   }
 
+  /**
+   * Сетка проходимости для A*: та же коллизия, что и в движении.
+   * Кэш живёт до изменения построек/сундуков — тогда его сбрасывает
+   * `this._navDirty` (см. placeBuild / ломание стен).
+   */
+  _navGrid() {
+    if (this._navCache && this._navCacheVersion === this.builds.version) return this._navCache;
+    const cell = 56;
+    const cols = Math.ceil(MAP_W / cell);
+    const rows = Math.ceil(MAP_H / cell);
+    const blocked = new Uint8Array(cols * rows);
+    const solid = (x, y, r) => this._blocked(x, y, r);
+    for (let cy = 0; cy < rows; cy++) {
+      for (let cx = 0; cx < cols; cx++) {
+        // 5 проб: клетка шире бойца, проход по краю — норма
+        const px = cx * cell, py = cy * cell;
+        let free = false;
+        for (const [fx, fy] of [[0.5, 0.5], [0.2, 0.5], [0.8, 0.5], [0.5, 0.2], [0.5, 0.8]]) {
+          if (!solid(px + cell * fx, py + cell * fy, 15)) { free = true; break; }
+        }
+        if (!free) blocked[cy * cols + cx] = 1;
+      }
+    }
+    this._navCache = { cell, cols, rows, blocked };
+    this._navCacheVersion = this.builds.version;
+    return this._navCache;
+  }
+
+  /** A* по сетке 56 px: бот обходит дом или рощу, а не тычется в стену. */
+  _navPath(ax, ay, tx, ty, maxNodes = 2200) {
+    const g = this._navGrid();
+    const { cell, cols, rows, blocked } = g;
+    const idx = (cx, cy) => cy * cols + cx;
+    const cellOf = (x, y) => [clamp(Math.floor(x / cell), 0, cols - 1), clamp(Math.floor(y / cell), 0, rows - 1)];
+    let [sx, sy] = cellOf(ax, ay);
+    let [gx, gy] = cellOf(tx, ty);
+    if (blocked[idx(sx, sy)]) {
+      // стартовая клетка «занята» — ищем ближайшую свободную
+      let best = null, bd = Infinity;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const cx = sx + dx, cy = sy + dy;
+        if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || blocked[idx(cx, cy)]) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; best = [cx, cy]; }
+      }
+      if (!best) return null;
+      [sx, sy] = best;
+    }
+    if (blocked[idx(gx, gy)]) {
+      let best = null, bd = Infinity;
+      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+        const cx = gx + dx, cy = gy + dy;
+        if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || blocked[idx(cx, cy)]) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; best = [cx, cy]; }
+      }
+      if (!best) return null;
+      [gx, gy] = best;
+    }
+    if (sx === gx && sy === gy) return [];
+    const open = [idx(sx, sy)];
+    const came = new Map();
+    const gScore = new Map([[idx(sx, sy), 0]]);
+    const h = (cx, cy) => Math.hypot(cx - gx, cy - gy);
+    const fScore = new Map([[idx(sx, sy), h(sx, sy)]]);
+    const closed = new Set();
+    let expanded = 0;
+    while (open.length && expanded < maxNodes) {
+      open.sort((a, b) => (fScore.get(a) ?? Infinity) - (fScore.get(b) ?? Infinity));
+      const cur = open.shift();
+      if (cur === idx(gx, gy)) {
+        const out = [];
+        let k = cur;
+        while (came.has(k)) { k = came.get(k); out.push({ x: (k % cols) * cell + cell / 2, y: Math.floor(k / cols) * cell + cell / 2 }); }
+        out.reverse();
+        return out;
+      }
+      if (closed.has(cur)) continue;
+      closed.add(cur);
+      expanded++;
+      const cx = cur % cols, cy = Math.floor(cur / cols);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = cx + dx, ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+        const ni = idx(nx, ny);
+        if (blocked[ni] || closed.has(ni)) continue;
+        const step = dx && dy ? 1.42 : 1;
+        const ng = (gScore.get(cur) ?? Infinity) + step;
+        if (ng < (gScore.get(ni) ?? Infinity)) {
+          gScore.set(ni, ng);
+          fScore.set(ni, ng + h(nx, ny));
+          came.set(ni, cur);
+          if (!open.includes(ni)) open.push(ni);
+        }
+      }
+    }
+    return null;
+  }
+
   // Is the straight path from (x,y) along `angle` for `len` clear of walls?
-  _freeAhead(x, y, angle, len) {
+  //
+  // Раньше здесь были только стены домов и постройки игрока, а сундуки,
+  // деревья и ящики — нет. Бот считал путь свободным, упирался в сундук
+  // (он маленький и «невидимый» для ИИ) и застревал. Теперь проверяем те же
+  // препятствия, что и реальная коллизия.
+  _freeAhead(x, y, angle, len, radius = 16) {
     const dx = Math.cos(angle), dy = Math.sin(angle);
     const ex = x + dx * len, ey = y + dy * len;
     for (const w of this.buildingWalls) {
-      if (segmentHitsRect(x, y, ex, ey, w)) return false;
+      if (segmentHitsRect(x, y, ex, ey, { x: w.x - radius, y: w.y - radius, w: w.w + radius * 2, h: w.h + radius * 2 })) return false;
     }
     // coarse check for player builds
     const step = this.builds.cell;
@@ -1361,18 +1471,72 @@ export class Game {
       const c = this.builds.cellOf(px, py);
       if (this.builds.get(c.cx, c.cy, 'wall')) return false;
     }
+    // сундуки и крупные препятствия: они тоже физически не пропускают бойца
+    const rr = radius + 14;
+    for (const c of this.chests) {
+      if (segmentHitsRect(x, y, ex, ey, { x: c.rect.x - rr, y: c.rect.y - rr, w: c.rect.w + rr * 2, h: c.rect.h + rr * 2 })) return false;
+    }
+    for (const pr of this.props) {
+      if (pr.hp <= 0) continue;
+      const min = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + radius + 6;
+      // расстояние от центра до отрезка
+      const vx = ex - x, vy = ey - y;
+      const L2 = vx * vx + vy * vy || 1;
+      const t = clamp(((pr.x - x) * vx + (pr.y - y) * vy) / L2, 0, 1);
+      const ddx = pr.x - (x + vx * t), ddy = pr.y - (y + vy * t);
+      if (ddx * ddx + ddy * ddy < min * min) return false;
+    }
     return true;
   }
 
+
+
   // Pick a direction that is not blocked, preferring `angle`.
-  _steer(rawAngle, x, y, len = 90) {
+  /**
+   * Направление движения. Если прямой путь свободен — идём прямо.
+   * Если нет: сначала пробуем маршрут A* до цели (обход дома/рощи по проёмам),
+   * и только потом — «веер» углов. Раньше здесь был только веер, и боец
+   * упирался в стенку ровно у цели: свободных углов рядом нет, он уходил вбок
+   * на полшага и снова возвращался в ту же стену.
+   */
+  _steer(rawAngle, x, y, len = 90, tx = null, ty = null, agent = null) {
     if (this._freeAhead(x, y, rawAngle, len)) return rawAngle;
+    if (tx != null && ty != null) {
+      const route = this._navRoute(agent || { id: 0, x, y, r: 16 }, tx, ty);
+      if (route != null && Number.isFinite(route)) return route;
+    }
     const offsets = [0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1, 2.8, -2.8];
     for (const o of offsets) {
       const a = rawAngle + o;
       if (this._freeAhead(x, y, a, len)) return a;
     }
     return rawAngle + Math.PI;
+  }
+
+  /** Угол к следующей точке A*-маршрута (кэш 0.9 с на бойца). */
+  _navRoute(a, tx, ty) {
+    const now = this.time;
+    a.nav = a.nav || { path: null, i: 0, t: -99, goal: null };
+    const nav = a.nav;
+    const stale = !nav.path || now - nav.t > 1.1
+      || (nav.goal && dist(tx, ty, nav.goal.x, nav.goal.y) > 150);
+    if (stale) {
+      nav.path = this._navPath(a.x, a.y, tx, ty);
+      nav.i = 0;
+      nav.t = now;
+      nav.goal = { x: tx, y: ty };
+    }
+    if (!nav.path || !nav.path.length) return null;
+    while (nav.i < nav.path.length && dist(a.x, a.y, nav.path[nav.i].x, nav.path[nav.i].y) < 44) nav.i++;
+    if (nav.i >= nav.path.length) return null;
+    const p = nav.path[nav.i];
+    const ang = Math.atan2(p.y - a.y, p.x - a.x);
+    // точка маршрута за преградой по габариту — берём свободный угол рядом
+    if (this._freeAhead(a.x, a.y, ang, 26)) return ang;
+    for (const o of [0.45, -0.45, 0.9, -0.9, 1.4, -1.4]) {
+      if (this._freeAhead(a.x, a.y, ang + o, 26)) return ang + o;
+    }
+    return null;
   }
 
   _gearScore(p) {
