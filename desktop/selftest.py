@@ -633,6 +633,81 @@ print("RESULT", game.state, round(game.result_t or 0, 2), seen["banner"], seen["
     check("после 10 секунд показана статистика", result > 0, str(result))
 
 
+def test_bot_brain() -> None:
+    """Боты: умное поведение — лечение, отход, память о цели, укрытие, сундуки."""
+    print("мозг ботов:")
+    g = G.Game(seed=13)
+    g.start()
+    bots = [a for a in g.players if a.is_bot]
+    check("боты стартуют с медикаментами", any(b.items["medkit"] + b.items["shield"] > 0 for b in bots),
+          str(sum(b.items["medkit"] + b.items["shield"] for b in bots)))
+    b = bots[0]
+    # 1. боец с низким HP лечится, а не бросается в бой
+    b.hp = b.max_hp * 0.3
+    b.items["medkit"] = 2
+    b.enemy = None
+    b.mode = "roam"
+    g.bot_decide(b, 1 / 60)
+    check("раненый бот уходит лечиться", b.mode == "heal" or b.use_t > 0, b.mode)
+    # 2. лечение действительно тратит аптечку
+    before = b.items["medkit"]
+    b.use_t = 0.01
+    g.bot_act(b, 0.02)
+    check("лечение тратит аптечку", b.items["medkit"] == before - 1, f"{before} → {b.items['medkit']}")
+    # 3. память о враге: потеряв цель, бот идёт проверять последнюю позицию
+    b.items["medkit"] = 0
+    b.hp = b.max_hp
+    b.mode = "roam"
+    b.enemy = None
+    b.last_seen = (b.x + 400, b.y)
+    b.last_seen_t = 0.0
+    far = [a for a in g.players if a is not b and a.alive]
+    for a in far:                       # уводим остальных, чтобы бот не нашёл новую цель
+        a.x, a.y = 200, 200
+    b.x, b.y = G.MAP_W - 300, G.MAP_H - 300
+    saved_storm = dict(g.storm)
+    g.storm = {**saved_storm, "x": b.x, "y": b.y, "r": 2000}
+    g.bot_decide(b, 1 / 60)
+    check("бот проверяет последнюю позицию врага", b.mode in ("hunt", "fight"), b.mode)
+    # 4. укрытие ищется так, что враг оттуда не виден
+    foe = bots[1]
+    foe.x, foe.y = b.x + 120, b.y
+    spot = g.bot_cover_spot(b, foe)
+    check("бот находит укрытие", spot is not None, str(spot))
+    if spot:
+        check("из укрытия врага не видно", not g.can_see_point(foe, spot[0], spot[1]),
+              f"{spot[0]:.0f},{spot[1]:.0f}")
+    # 5. лут оценивается по пользе: с пустым магазином бот идёт за патронами
+    #    (кладём патроны рядом и убираем прочий лут, чтобы выбор был однозначным)
+    b.ammo = 0
+    b.weapon.ammo = 0
+    b.hp = b.max_hp
+    b.shield = b.max_shield
+    saved_loot = g.world.loot
+    g.world.loot = [G.GroundItem(b.x + 120, b.y, "ammo")]
+    pick = g.bot_loot_need(b)
+    check("с пустым магазином бот идёт за патронами", pick is not None and pick.kind == "ammo",
+          str(pick.kind if pick else None))
+    g.world.loot = saved_loot
+    # 6. вскрытие сундука
+    chest = next(c for c in g.world.chests if not c.opened)
+    b.x, b.y = chest.x + 20, chest.y + 10
+    b.chest_cd = 0.0
+    opened = g.bot_open_chest(b)
+    check("бот вскрывает сундук", opened and chest.opened, str(opened))
+    # 7. бот не идёт в стену: направление последнего фильтра свободно
+    bad = 0
+    for b2 in bots[:8]:
+        for k in range(20):
+            ang = k / 20 * math.tau
+            if g.dir_clear(b2, ang, 40, step=8):
+                continue
+            turn = g.best_turn(b2, ang, 40, options=(0.35, 0.7, 1.05, 1.4, 1.8, 2.3, 2.8))
+            if turn is not None and not g.dir_clear(b2, turn, 40, step=8):
+                bad += 1
+    check("запасной угол бота свободен", bad == 0, str(bad))
+
+
 def test_menu_layout() -> None:
     print("меню и выбор режима:")
     layout = G.menu_layout()
@@ -1047,6 +1122,7 @@ TESTS = [
     ("звук", test_audio_gain),
     ("пауза и победа", test_pause_and_victory),
     ("победа в реальном цикле", test_victory_in_real_loop),
+    ("мозг ботов", test_bot_brain),
     ("навигация ботов", test_bots_navigation),
     ("визуальные эффекты", test_visual_effects),
     ("нижняя панель", test_bottom_bar),

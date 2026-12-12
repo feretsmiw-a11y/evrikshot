@@ -261,6 +261,7 @@ export class Game {
       b.weapon = makeWeapon(choice(['pistol', 'smg', 'rifle', 'shotgun', 'rifle']), choice(['common', 'uncommon', 'rare']));
       b.ai.target = { x: z.x + randRange(-z.r, z.r), y: z.y + randRange(-z.r, z.r) };
       b.ai.mode = 'roam';
+      b.ai.meds = randInt(0, 2);
       // Сложность тянет меткость и агрессию к одному значению, не убирая разброс
       // между ботами: на «лёгкой» все мажут, на «сложной» все злые.
       if (diff) {
@@ -810,6 +811,7 @@ export class Game {
         return false;
       }
       p.hp = Math.min(p.maxHp, p.hp + item.amount);
+      if (p.isBot && p.ai) p.ai.meds = (p.ai.meds || 0) + 1;
       item.taken = true;
       if (!p.isBot) {
         sfx.pickup();
@@ -835,158 +837,393 @@ export class Game {
     }
   }
 
+  // ------------------------------------------------------------------ боты
+  // «Мозг» бота: восприятие → решение → движение → огонь. Отличия от прежней
+  // версии: оружие задаёт дистанцию боя, есть память о последней позиции врага,
+  // лечение, отступление за укрытие, вскрытие сундуков и оценка лута по пользе.
   _updateBots(dt) {
-    const s = this.storm;
     for (const b of this.players) {
-      if (!b.isBot) continue;
-      if (!b.alive) continue;
+      if (!b.isBot || !b.alive) continue;
       const ai = b.ai;
-      if (!ai.lootCd) ai.lootCd = 0;
-
-      // Perception
-      const enemy = this._findEnemy(b, 620, dt);
-      if (enemy) {
-        if (ai.enemy !== enemy) ai.acquireT = randRange(0.5, 1.6);
-        ai.acquireT = Math.max(0, (ai.acquireT || 0) - dt);
-        ai.enemy = enemy;
-        ai.seenT = 0;
-        ai.mode = 'fight';
-      } else {
-        ai.seenT += dt;
-        if (ai.seenT > 1.4) { ai.enemy = null; if (ai.mode === 'fight') ai.mode = 'roam'; }
+      ai.thinkT = (ai.thinkT || 0) - dt;
+      if (ai.thinkT <= 0) {
+        // тяжёлые решения — 5 раз в секунду, а не каждый кадр
+        ai.thinkT = 0.2 + (b.id % 4) * 0.01;
+        this._botDecide(b, dt);
       }
+      this._botAct(b, dt);
+    }
+  }
 
-      // Late game: actively hunt the nearest survivor
-      if (this.aliveCount <= 6 && ai.mode !== 'fight') {
-        let nearest = null, nd = Infinity;
-        for (const p of this.players) {
-          if (!p.alive || p.id === b.id) continue;
-          const dd = dist2(b.x, b.y, p.x, p.y);
-          if (dd < nd) { nd = dd; nearest = p; }
-        }
-        if (nearest) {
-          ai.mode = 'hunt';
-          ai.target = { x: nearest.x, y: nearest.y };
-        }
+  _botIdealRange(w) {
+    if (!w) return 220;
+    return { shotgun: 120, smg: 175, sniper: 620, deagle: 300 }[w.id] || 330;
+  }
+
+  _botDps(w) {
+    if (!w) return 0;
+    const tier = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4 }[w.rarity] || 0;
+    return (w.damage * (w.pellets || 1)) / Math.max(0.08, w.fireDelay) * (1 + tier * 0.18);
+  }
+
+  _botFindTarget(b) {
+    const ai = b.ai;
+    let best = null;
+    let bestScore = Infinity;
+    for (const other of this.players) {
+      if (other === b || !other.alive) continue;
+      const d = dist(b.x, b.y, other.x, other.y);
+      if (d > 700) continue;
+      // игрок, который только что стрелял, слышен даже за стеной
+      const heard = other === this.player && (other.alertT || 0) > 0;
+      const visible = this._canSee(b, other);
+      if (!visible && !heard && other !== ai.enemy) continue;
+      let score = d - (other === ai.enemy ? 140 : 0) - (heard ? 260 : 0);
+      if (score < bestScore) { bestScore = score; best = other; }
+    }
+    return best;
+  }
+
+  _botCover(b, enemy, radius = 260) {
+    let best = null;
+    let bestD = Infinity;
+    for (let i = 0; i < 16; i++) {
+      const a = randRange(0, TAU);
+      const d = randRange(60, radius);
+      const x = clamp(b.x + Math.cos(a) * d, 140, MAP_W - 140);
+      const y = clamp(b.y + Math.sin(a) * d, 140, MAP_H - 140);
+      if (this._blocked(x, y, b.r + 6)) continue;
+      if (this._canSeePoint(enemy, x, y)) continue;
+      let dd = dist(b.x, b.y, x, y) + Math.abs(dist(x, y, enemy.x, enemy.y) - 320) * 0.4;
+      if (dd < bestD) { bestD = dd; best = { x, y }; }
+    }
+    return best;
+  }
+
+  // Видит ли боец из позиции a точку (x, y)? Те же преграды, что в _canSee.
+  _canSeePoint(a, x, y) {
+    const len = dist(a.x, a.y, x, y);
+    if (len < 1) return true;
+    const nx = (x - a.x) / len;
+    const ny = (y - a.y) / len;
+    for (const w of this.buildingWalls) {
+      if (segmentHitsRect(a.x, a.y, a.x + nx * len, a.y + ny * len, w)) return false;
+    }
+    const step = this.builds.cell;
+    const steps = Math.ceil(len / step);
+    for (let i = 1; i <= steps; i++) {
+      const c = this.builds.cellOf(a.x + nx * step * i, a.y + ny * step * i);
+      if (this.builds.get(c.cx, c.cy, 'wall')) return false;
+    }
+    return true;
+  }
+
+  _botEscapeSpot(b, radius = 700, awayFrom = null) {
+    const s = this.storm;
+    let best = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < 12; i++) {
+      const a = randRange(0, TAU);
+      const d = randRange(120, radius);
+      const x = clamp(b.x + Math.cos(a) * d, 140, MAP_W - 140);
+      const y = clamp(b.y + Math.sin(a) * d, 140, MAP_H - 140);
+      if (dist(x, y, s.x, s.y) > s.r * 0.82) continue;
+      if (this._blocked(x, y, b.r + 6)) continue;
+      let score = 0;
+      if (awayFrom) score += dist(x, y, awayFrom.x, awayFrom.y) / 100;
+      for (const m of this.players) {
+        if (m === b || !m.alive) continue;
+        score += Math.max(0, 520 - dist(x, y, m.x, m.y)) / 40;
       }
+      if (score > bestScore) { bestScore = score; best = { x, y }; }
+    }
+    return best || { x: s.x + randRange(-s.r * 0.3, s.r * 0.3), y: s.y + randRange(-s.r * 0.3, s.r * 0.3) };
+  }
 
-      // Storm pressure: if outside or near the edge, run for the centre
-      const dToStorm = dist(b.x, b.y, s.x, s.y);
-      if (dToStorm > s.r * 0.8) {
-        ai.mode = 'storm';
-        ai.target = { x: s.x + randRange(-s.r * 0.25, s.r * 0.25), y: s.y + randRange(-s.r * 0.25, s.r * 0.25) };
-      } else if (ai.mode === 'storm' && dToStorm < s.r * 0.55) {
-        ai.mode = 'roam';
+  _botWantsLoot(b) {
+    const item = b.ai.lootTarget;
+    return item && !item.taken ? item : null;
+  }
+
+  _botChooseLoot(b) {
+    const needWeapon = this._botDps(b.weapon) < 150;
+    let best = null;
+    let bestScore = Infinity;
+    for (const l of this.loot) {
+      if (l.taken) continue;
+      const d = dist(b.x, b.y, l.x, l.y);
+      if (d > 900) continue;
+      let value = 0;
+      if (l.type === 'weapon' && needWeapon) {
+        value = 380 + this._botDps(l.weapon) * 0.9;
+      } else if (l.type === 'item') {
+        if (l.itemId === 'medkit' && b.hp < 82) value = 320;
+        else if (l.itemId === 'shield' && b.shield < 62) value = 300;
+      } else if (l.type === 'ammo') {
+        value = b.weapon && b.weapon.ammo <= 3 ? 340 : 120;
       }
+      if (value <= 0) continue;
+      const score = d - value;
+      if (score < bestScore) { bestScore = score; best = l; }
+    }
+    return best;
+  }
 
-      let moveX = 0, moveY = 0;
-      let desiredSpeed = 200;
+  _botOpenChest(b) {
+    const ai = b.ai;
+    if ((ai.chestCd || 0) > 0) return false;
+    for (const c of this.chests) {
+      if (c.opened) continue;
+      if (dist(b.x, b.y, c.x, c.y) > 70) continue;
+      if (!this._canSeePoint(b, c.x, c.y)) continue;
+      c.opened = true;
+      sfx.chest();
+      const drops = rollChestLoot();
+      drops.forEach((d, i) => {
+        const a = (i / drops.length) * TAU;
+        this.loot.push(this._makeGroundItem(c.x + Math.cos(a) * 34, c.y + Math.sin(a) * 34 + 10, d));
+      });
+      this.particles.burst(c.x, c.y, 18, { color: '#ffe066', life: 0.7, size: 3, glow: true, speed: 180, grav: -40 });
+      ai.chestCd = 3;
+      return true;
+    }
+    return false;
+  }
 
-      if (ai.mode === 'fight' && ai.enemy) {
-        const e = ai.enemy;
-        if (!e.alive) { ai.enemy = null; ai.mode = 'roam'; }
-        else {
-          const d = dist(b.x, b.y, e.x, e.y);
-          const ang = angleTo(b.x, b.y, e.x, e.y);
-          const w = b.weapon;
-          const ideal = w ? (w.id === 'shotgun' ? 110 : w.id === 'sniper' ? 620 : w.id === 'smg' ? 150 : 330) : 220;
-          const toward = d > ideal + 30 ? 1 : d < ideal - 50 ? -1 : 0;
-          ai.strafeT -= dt;
-          if (ai.strafeT <= 0) {
-            ai.strafeT = randRange(0.7, 1.9);
-            ai.strafeDir *= -1;
-          }
-          const strafe = Math.sin(this.time * 2 + b.id) * 0.9 * ai.aggression;
-          const moveAng0 = angleTo(0, 0, Math.cos(ang) * toward + Math.cos(ang + Math.PI / 2) * strafe, Math.sin(ang) * toward + Math.sin(ang + Math.PI / 2) * strafe);
-          const moveAng = toward !== 0 ? this._steer(moveAng0, b.x, b.y, 70) : moveAng0;
-          moveX = Math.cos(moveAng);
-          moveY = Math.sin(moveAng);
-          const ml = Math.hypot(moveX, moveY) || 1;
-          moveX /= ml; moveY /= ml;
+  _botDecide(b, dt) {
+    const ai = b.ai;
+    const s = this.storm;
 
-          // aim with human-ish error
-          ai.aimError = damp(ai.aimError, randRange(-0.09, 0.09) * (1.4 - ai.accuracy), 5, dt);
-          const aimAt = this._predictAim(b, e, w);
-          const aimOffset = (1 - ai.accuracy) * 0.55 * Math.sin(this.time * 2.3 + b.id * 1.7);
-          b.angle = angleLerp(b.angle, aimAt + ai.aimError + aimOffset, (3 + ai.accuracy * 6) * dt);
+    const enemy = this._botFindTarget(b);
+    if (enemy) {
+      if (ai.enemy !== enemy) ai.acquireT = Math.max(0.15, (1.2 - ai.accuracy * 0.7) * randRange(0.7, 1.25));
+      ai.enemy = enemy;
+      ai.seenT = 0;
+      ai.lastSeen = { x: enemy.x, y: enemy.y };
+      ai.lastSeenT = 0;
+      // В бой идём, только если враг в пределах рабочей дистанции оружия или
+      // он сам в нас стреляет. Иначе дальний «случайно увиденный» силуэт не
+      // повод бросать лут: бот запоминает позицию и идёт собирать снаряжение.
+      const dd = dist(b.x, b.y, enemy.x, enemy.y);
+      const range = (b.weapon ? b.weapon.range : 480) * 1.15;
+      const provoked = (enemy.alertT || 0) > 0 || (b.hurtT || 0) > 0.2;
+      const armed = !!b.weapon && b.weapon.ammo > 0;
+      // схватку выбираем по силам: с пустым магазином и половиной здоровья
+      // бот сначала отходит и лечится, а не бросается в мясорубку
+      const weak = b.hp < b.maxHp * 0.45 || (ai.meds || 0) > 0 && b.hp < b.maxHp * 0.7 || !armed;
+      if (!weak && (dd < Math.min(range, 560) || provoked)) ai.mode = 'fight';
+    } else {
+      ai.seenT = (ai.seenT || 0) + 0.2;
+      if (ai.mode === 'fight' && ai.seenT > 2.6) { ai.enemy = null; ai.mode = 'roam'; }
+    }
 
-          const sees = d < (w ? w.range : 500) && this._canSee(b, e);
-          if (sees) ai.aimTime = (ai.aimTime || 0) + dt;
-          else ai.aimTime = 0;
-          if (sees && ai.aimTime > ai.reactT && (ai.acquireT || 0) <= 0) {
-            b.fireCd -= dt;
-            if (b.fireCd <= 0 && !b.reloading) {
-              if (w && w.ammo > 0) this._botShoot(b, ai);
-              else this._startReload(b);
-            }
-            // build cover under pressure
-            ai.buildT = (ai.buildT || 0) - dt;
-            if (b.hp < 62 && b.mats >= 10 && ai.buildT <= 0 && chance(dt * 0.8 * ai.aggression) && this.builds.canPlace(
-              this.builds.cellOf(b.x + Math.cos(ang) * 40, b.y + Math.sin(ang) * 40).cx,
-              this.builds.cellOf(b.x + Math.cos(ang) * 40, b.y + Math.sin(ang) * 40).cy, 'wall')) {
-              const c = this.builds.cellOf(b.x + Math.cos(ang) * 40, b.y + Math.sin(ang) * 40);
-              this._placeBuild(b, c.cx, c.cy, 'wall');
-              ai.buildT = randRange(5, 9);
-            }
-          }
-          if (b.reloading) {
-            b.reloadT -= dt;
-            if (b.reloadT <= 0) {
-              b.reloading = false;
-              if (b.weapon) b.weapon.ammo = b.weapon.magSize;
-            }
-          }
-        }
-      } else {
-        // roam / storm / heal
-        if (b.hp < 42 && this.time - ai.healT > 8) {
-          ai.healT = this.time;
-          b.hp = Math.min(b.maxHp, b.hp + 22);
-          this.particles.burst(b.x, b.y, 8, { color: '#5ee07a', life: 0.5, size: 3, glow: true, speed: 80 });
-        }
-        // go grab a better weapon if one lies nearby
-        if (!ai.lootTarget || ai.lootTarget.taken) {
-          ai.lootTarget = null;
-          if (!b.weapon || b.weapon.id === 'pistol' || b.weapon.rarity === 'common') {
-            let best = null, bd = 520 * 520;
-            for (const l of this.loot) {
-              if (l.taken || l.type !== 'weapon') continue;
-              const dd = dist2(b.x, b.y, l.x, l.y);
-              if (dd < bd && this._gearScore({ weapon: l.weapon }) > this._gearScore(b) * 1.02) { bd = dd; best = l; }
-            }
-            if (best) ai.lootTarget = best;
-          }
-          if (!ai.lootTarget) {
-            for (const l of this.loot) {
-              if (l.taken || l.type !== 'item') continue;
-              const need = l.itemId === 'shield' ? b.shield < 70 : b.hp < 70;
-              if (need && dist2(b.x, b.y, l.x, l.y) < 260 * 260) { ai.lootTarget = l; break; }
-            }
-          }
-        }
-        const t = ai.lootTarget || ai.target;
-        const d = dist(b.x, b.y, t.x, t.y);
-        if (d < 60 && ai.lootTarget) {
-          ai.lootTarget = null;
-        } else if (d < 60) {
-          ai.timer -= dt;
-          if (ai.timer <= 0) {
-            ai.timer = randRange(2, 6);
-            const near = choice(this.map.zones);
-            const off = this.storm.r * 0.6;
-            ai.target = {
-              x: clamp(this.storm.x + randRange(-off, off), 120, MAP_W - 120),
-              y: clamp(this.storm.y + randRange(-off, off), 120, MAP_H - 120),
-            };
-          }
+    // память: идём проверять, где врага видели последний раз
+    if (ai.lastSeen && ai.mode !== 'fight') {
+      ai.lastSeenT = (ai.lastSeenT || 0) + 0.2;
+      if (ai.lastSeenT < 7 && ai.mode !== 'storm') {
+        ai.mode = 'hunt';
+        ai.target = { x: ai.lastSeen.x, y: ai.lastSeen.y };
+      } else if (ai.lastSeenT >= 7) {
+        ai.lastSeen = null;
+      }
+    }
+
+    // лечимся, если бой не в упор
+    const pressed = ai.enemy && ai.enemy.alive && dist(b.x, b.y, ai.enemy.x, ai.enemy.y) < 260
+      && this._canSeePoint(b, ai.enemy.x, ai.enemy.y);
+    if ((b.hp < b.maxHp * 0.6 || (b.shield <= 0 && b.hp < b.maxHp * 0.85)) && (!pressed || b.hp < b.maxHp * 0.35)) {
+      ai.wantHeal = true;
+      if (ai.mode !== 'heal') {
+        ai.mode = 'heal';
+        ai.healTarget = ai.enemy ? (this._botCover(b, ai.enemy) || this._botEscapeSpot(b, 340, ai.enemy))
+          : this._botEscapeSpot(b, 260);
+      }
+    }
+
+    // лут — только когда не в бою вплотную
+    if (!ai.enemy || dist(b.x, b.y, ai.enemy.x, ai.enemy.y) > 520) {
+      if (!this._botWantsLoot(b)) ai.lootTarget = this._botChooseLoot(b);
+    }
+
+    const aliveFoes = this.players.filter((p) => p.alive && p !== b);
+    if (aliveFoes.length <= 6 && ai.mode !== 'fight' && ai.mode !== 'storm') {
+      const near = aliveFoes.reduce((acc, p) => (acc && dist2(b.x, b.y, acc.x, acc.y) < dist2(b.x, b.y, p.x, p.y) ? acc : p), null);
+      if (near) { ai.mode = 'hunt'; ai.target = { x: near.x, y: near.y }; }
+    }
+
+    // шторм важнее всего
+    const dToStorm = dist(b.x, b.y, s.x, s.y);
+    if (dToStorm > s.r * 0.78) {
+      ai.mode = 'storm';
+      const a = randRange(0, TAU);
+      ai.target = {
+        x: clamp(s.x + Math.cos(a) * s.r * 0.45, 140, MAP_W - 140),
+        y: clamp(s.y + Math.sin(a) * s.r * 0.45, 140, MAP_H - 140),
+      };
+    } else if (ai.mode === 'storm' && dToStorm < s.r * 0.55) {
+      ai.mode = 'roam';
+      ai.target = this._botRoamTarget(b);
+    }
+
+    if ((ai.mode === 'roam' || ai.mode === 'hunt')
+      && (!ai.target || dist(b.x, b.y, ai.target.x, ai.target.y) < 70)) {
+      ai.target = this._botRoamTarget(b);
+    }
+  }
+
+  _botRoamTarget(b) {
+    const s = this.storm;
+    for (let i = 0; i < 12; i++) {
+      const a = randRange(0, TAU);
+      const d = randRange(180, 760);
+      const x = clamp(b.x + Math.cos(a) * d, 140, MAP_W - 140);
+      const y = clamp(b.y + Math.sin(a) * d, 140, MAP_H - 140);
+      if (!this._blocked(x, y, b.r + 6) && dist(x, y, s.x, s.y) < s.r * 0.9) return { x, y };
+    }
+    return { x: s.x, y: s.y };
+  }
+
+  _botAct(b, dt) {
+    const ai = b.ai;
+    const s = this.storm;
+    const w = b.weapon;
+    let moveX = 0;
+    let moveY = 0;
+    let desiredSpeed = 200;
+
+    if (ai.mode === 'fight' && ai.enemy && ai.enemy.alive) {
+      const e = ai.enemy;
+      const d = dist(b.x, b.y, e.x, e.y);
+      const ang = angleTo(b.x, b.y, e.x, e.y);
+      const ideal = this._botIdealRange(w);
+      const toward = d > ideal + 40 ? 1 : d < ideal - 60 ? -1 : 0;
+      const empty = !w || w.ammo <= 0;
+      const hurt = b.hp < b.maxHp * 0.32 && b.shield <= 0;
+      if ((empty || hurt) && !ai.retreatTo) ai.retreatTo = this._botCover(b, e);
+
+      ai.strafeT -= dt;
+      if (ai.strafeT <= 0) { ai.strafeT = randRange(0.55, 1.5); ai.strafeDir *= -1; }
+
+      let moveAng;
+      if (ai.retreatTo || empty) {
+        const goal = ai.retreatTo || this._botEscapeSpot(b, 300, e);
+        if (dist(b.x, b.y, goal.x, goal.y) < 46) {
+          ai.retreatTo = null;
+          const g2 = this._botEscapeSpot(b, 260, e);
+          moveAng = this._steer(angleTo(b.x, b.y, g2.x, g2.y), b.x, b.y, 80);
         } else {
-          const rawAng = angleTo(b.x, b.y, t.x, t.y);
-          const ang = this._steer(rawAng, b.x, b.y, 80);
-          moveX = Math.cos(ang); moveY = Math.sin(ang);
-          b.angle = angleLerp(b.angle, rawAng, 5 * dt);
+          moveAng = this._steer(angleTo(b.x, b.y, goal.x, goal.y), b.x, b.y, 80);
         }
-        desiredSpeed = ai.mode === 'storm' ? 305 : ai.mode === 'hunt' ? 285 : 190;
-        if (b.weapon && b.weapon.ammo < b.weapon.magSize * 0.2) this._startReload(b);
+        desiredSpeed = 300;
+        if (empty) this._startReload(b);
+      } else if (toward) {
+        const strafe = 0.55 * ai.strafeDir * (0.6 + ai.aggression * 0.8);
+        const dx = Math.cos(ang) * toward + Math.cos(ang + Math.PI / 2) * strafe;
+        const dy = Math.sin(ang) * toward + Math.sin(ang + Math.PI / 2) * strafe;
+        moveAng = this._steer(Math.atan2(dy, dx), b.x, b.y, 60);
+        desiredSpeed = d > ideal + 200 ? 236 : 200;
+      } else {
+        // кружим вокруг цели, чуть сближаясь или отходя до комфортной дистанции
+        const ox = Math.cos(ang + Math.PI / 2) * ai.strafeDir;
+        const oy = Math.sin(ang + Math.PI / 2) * ai.strafeDir;
+        const inward = d > ideal ? 0.35 : -0.35;
+        moveAng = Math.atan2(oy + Math.sin(ang) * inward, ox + Math.cos(ang) * inward);
+        if (!this._freeAhead(b.x, b.y, moveAng, 55)) {
+          ai.strafeDir *= -1;
+          moveAng = Math.atan2(-oy, -ox);
+        }
+        desiredSpeed = 205;
+      }
+      moveX = Math.cos(moveAng);
+      moveY = Math.sin(moveAng);
+
+      // прицел: предсказание + человеческий «завихрь»
+      ai.aimError = damp(ai.aimError, randRange(-0.09, 0.09) * (1.4 - ai.accuracy), 5, dt);
+      const aimAt = this._predictAim(b, e, w);
+      const sway = (1 - ai.accuracy) * 0.42 * Math.sin(this.time * 2.1 + b.id * 1.7);
+      b.angle = angleLerp(b.angle, aimAt + ai.aimError + sway, (3.4 + ai.accuracy * 6.5) * dt);
+
+      const sees = d < (w ? w.range : 480) && this._canSee(b, e);
+      ai.aimTime = sees ? (ai.aimTime || 0) + dt : 0;
+      if (sees) { ai.lastSeen = { x: e.x, y: e.y }; ai.lastSeenT = 0; }
+      ai.acquireT = Math.max(0, (ai.acquireT || 0) - dt);
+      ai.blindT = (ai.blindT || 0) + (sees ? 0 : dt);
+      if (!sees && ai.blindT > 1.0) {
+        // враг спрятался — обходим укрытие, а не ждём на месте
+        if (ai.blindT > 3.4) {
+          ai.blindT = 0;
+          ai.mode = 'hunt';
+          ai.target = ai.lastSeen || { x: e.x, y: e.y };
+        } else {
+          const off = b.id % 2 ? 1.15 : -1.15;
+          const px = e.x + Math.cos(ang + off) * 190;
+          const py = e.y + Math.sin(ang + off) * 190;
+          const ma = this._steer(angleTo(b.x, b.y, px, py), b.x, b.y, 80);
+          moveX = Math.cos(ma);
+          moveY = Math.sin(ma);
+          desiredSpeed = 250;
+        }
+      }
+
+      if (sees && ai.aimTime > ai.reactT && ai.acquireT <= 0) {
+        b.fireCd -= dt;
+        if (b.fireCd <= 0 && !b.reloading) {
+          if (w && w.ammo > 0) this._botShoot(b, ai);
+          else this._startReload(b);
+        }
+        // стенка — только когда совсем прижало
+        ai.buildT = (ai.buildT || 0) - dt;
+        if (b.hp < 55 && b.mats >= 10 && ai.buildT <= 0 && chance(dt * 2.2 * ai.aggression)) {
+          const wx = b.x + Math.cos(ang) * 46;
+          const wy = b.y + Math.sin(ang) * 46;
+          const c = this.builds.cellOf(wx, wy);
+          if (this.builds.canPlace(c.cx, c.cy, 'wall') && !this._blocked(wx, wy, 6)) {
+            this._placeBuild(b, c.cx, c.cy, 'wall');
+            ai.buildT = randRange(6, 11);
+          }
+        }
+      }
+      if (b.reloading) {
+        b.reloadT -= dt;
+        if (b.reloadT <= 0) {
+          b.reloading = false;
+          if (b.weapon) b.weapon.ammo = b.weapon.magSize;
+        }
+      }
+    } else {
+      // вне боя: лечение, лут, патруль
+      let goal = null;
+      if (ai.mode === 'heal') {
+        // прямое использование аптечки/щита, как у игрока
+        if (ai.useT === undefined) ai.useT = 0;
+        if (ai.useT > 0) {
+          ai.useT -= dt;
+          if (ai.useT <= 0) {
+            if ((ai.meds || 0) > 0) {
+              ai.meds -= 1;
+              if (b.hp < b.maxHp * 0.75) b.hp = Math.min(b.maxHp, b.hp + 65);
+              else b.shield = Math.min(b.maxShield, b.shield + 50);
+              this.particles.burst(b.x, b.y, 12, { color: '#6ee7a0', life: 0.6, size: 3, glow: true, speed: 110 });
+            }
+            ai.mode = 'roam';
+            ai.healTarget = null;
+          }
+        } else if ((ai.meds || 0) > 0) {
+          ai.useT = 1.5;
+        } else {
+          // лечиться нечем — идём искать аптечку, а не «регенерируем из воздуха»
+          ai.mode = 'roam';
+        }
+        goal = ai.healTarget;
+        if (!goal) { ai.mode = 'roam'; }
+      } else {
+        const item = this._botWantsLoot(b);
+        goal = item ? { x: item.x, y: item.y } : ai.target;
+        if (item && dist(b.x, b.y, item.x, item.y) < 70) ai.lootTarget = null;
+        this._botOpenChest(b);
+        if (b.weapon && (b.weapon.ammo <= 0 || (b.weapon.ammo < b.weapon.magSize * 0.3 && b.ammo > 0))) {
+          this._startReload(b);
+        }
         if (b.reloading) {
           b.reloadT -= dt;
           if (b.reloadT <= 0) {
@@ -995,41 +1232,65 @@ export class Game {
           }
         }
       }
-
-      // separation from other bots
-      for (const other of this.players) {
-        if (other === b || !other.alive) continue;
-        const d = dist(b.x, b.y, other.x, other.y);
-        if (d < 44 && d > 0.01) {
-          moveX += ((b.x - other.x) / d) * 0.7;
-          moveY += ((b.y - other.y) / d) * 0.7;
-        }
+      if (goal) {
+        const rawAng = angleTo(b.x, b.y, goal.x, goal.y);
+        const ang = this._steer(rawAng, b.x, b.y, 80);
+        moveX = Math.cos(ang);
+        moveY = Math.sin(ang);
+        b.angle = angleLerp(b.angle, rawAng, 6 * dt);
       }
-      const ml = Math.hypot(moveX, moveY);
-      if (ml > 1) { moveX /= ml; moveY /= ml; }
+      desiredSpeed = ai.mode === 'storm' ? 306 : ai.mode === 'hunt' ? 288 : 196;
+      if (ai.mode === 'heal') desiredSpeed = 290;
+    }
 
-      b.vx = damp(b.vx, moveX * desiredSpeed, 10, dt);
-      b.vy = damp(b.vy, moveY * desiredSpeed, 10, dt);
-      b.sprinting = desiredSpeed > 250;
-      b.moving = ml > 0.1;
-      this._moveEntity(b, dt);
-      // stuck detection: if we wanted to move but barely did, pick a new destination
-      if (!ai.lastPos) ai.lastPos = { x: b.x, y: b.y };
-      ai.stuckT = (ai.stuckT || 0) + dt;
-      if (ai.stuckT > 1.2) {
-        const moved = dist(b.x, b.y, ai.lastPos.x, ai.lastPos.y);
-        if (ml > 0.2 && moved < 12 && ai.mode !== 'fight') {
-          const a2 = randRange(0, TAU);
-          const off = this.storm.r * 0.55;
-          ai.target = {
-            x: clamp(this.storm.x + Math.cos(a2) * off * Math.random(), 120, MAP_W - 120),
-            y: clamp(this.storm.y + Math.sin(a2) * off * Math.random(), 120, MAP_H - 120),
-          };
-          ai.timer = randRange(1, 3);
-        }
-        ai.lastPos = { x: b.x, y: b.y };
-        ai.stuckT = 0;
+    // расталкивание
+    for (const other of this.players) {
+      if (other === b || !other.alive) continue;
+      const d = dist(b.x, b.y, other.x, other.y);
+      if (d < 44 && d > 0.01) {
+        moveX += ((b.x - other.x) / d) * 0.7;
+        moveY += ((b.y - other.y) / d) * 0.7;
       }
+    }
+    const ml = Math.hypot(moveX, moveY);
+    if (ml > 1) { moveX /= ml; moveY /= ml; }
+
+    // последний фильтр «как человек»: в преграду не идём, ищем свободный угол
+    if (Math.hypot(moveX, moveY) > 0.08) {
+      const wish = Math.atan2(moveY, moveX);
+      if (!this._freeAhead(b.x, b.y, wish, 40)) {
+        const offsets = [0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.8, -1.8, 2.3, -2.3];
+        let found = null;
+        for (const o of offsets) {
+          if (this._freeAhead(b.x, b.y, wish + o, 40)) { found = wish + o; break; }
+        }
+        if (found === null) { moveX = 0; moveY = 0; } else { moveX = Math.cos(found); moveY = Math.sin(found); }
+      }
+    }
+    const margin = 90;
+    if (b.x < margin && moveX < 0) moveX = 0;
+    else if (b.x > MAP_W - margin && moveX > 0) moveX = 0;
+    if (b.y < margin && moveY < 0) moveY = 0;
+    else if (b.y > MAP_H - margin && moveY > 0) moveY = 0;
+
+    b.vx = damp(b.vx, moveX * desiredSpeed, 10, dt);
+    b.vy = damp(b.vy, moveY * desiredSpeed, 10, dt);
+    b.sprinting = desiredSpeed > 250;
+    b.moving = Math.hypot(moveX, moveY) > 0.1;
+    this._moveEntity(b, dt);
+    // антизалипание
+    if (!ai.lastPos) ai.lastPos = { x: b.x, y: b.y };
+    ai.stuckT = (ai.stuckT || 0) + dt;
+    if (ai.stuckT > 1.2) {
+      const moved = dist(b.x, b.y, ai.lastPos.x, ai.lastPos.y);
+      if (ml > 0.2 && moved < 12) {
+        const escape = randRange(0, TAU);
+        ai.retreatTo = { x: clamp(b.x + Math.cos(escape) * 180, 120, MAP_W - 120), y: clamp(b.y + Math.sin(escape) * 180, 120, MAP_H - 120) };
+        ai.target = this._botRoamTarget(b);
+        ai.timer = randRange(1, 3);
+      }
+      ai.lastPos = { x: b.x, y: b.y };
+      ai.stuckT = 0;
     }
   }
 
@@ -1195,6 +1456,25 @@ export class Game {
     }
 
     p.stepPhase += Math.hypot(p.vx, p.vy) * dt * 0.06;
+  }
+
+  // Занято ли место: та же геометрия, что в _collideEntity (деревья, стены, сундуки).
+  _blocked(x, y, r) {
+    for (const pr of this.props) {
+      if (pr.hp <= 0) continue;
+      const min = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + r * 0.7;
+      if (dist(x, y, pr.x, pr.y) < min) return true;
+    }
+    for (const w of this.buildingWalls) {
+      if (circleHitsRect(x, y, r, w)) return true;
+    }
+    for (const c of this.chests) {
+      if (circleHitsRect(x, y, r, c.rect)) return true;
+    }
+    for (const bl of this.builds.blocksAt(x, y, r)) {
+      if (circleHitsRect(x, y, r, bl.rect)) return true;
+    }
+    return false;
   }
 
   _collideEntity(p) {

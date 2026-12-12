@@ -253,8 +253,21 @@
 
   <!-- ============================= RESULT ============================= -->
   <div id="result" class="overlay hidden">
+    <div class="result-fx" aria-hidden="true">
+      <div class="fx-flash"></div>
+      <div class="fx-rays"></div>
+      <div class="fx-rings"><i></i><i></i><i></i></div>
+      <div class="fx-fireworks"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="fx-confetti"></div>
+    </div>
     <div class="panel result-panel">
-      <div class="result-burst" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="result-podium" aria-hidden="true">
+        <div class="podium-beam"></div>
+        <div class="podium-disc"></div>
+        <div class="podium-medal"><span id="result-place">1</span><small>МЕСТО</small></div>
+        <div class="podium-bar"><b id="result-survived-bar"></b></div>
+        <div class="podium-cap" id="result-survived">1 из 30 выживших</div>
+      </div>
       <h2 id="result-title">Победа!</h2>
       <p id="result-sub" class="muted"></p>
       <div id="result-body" class="result-body">

@@ -76,12 +76,23 @@ export class UI {
   /** Победа: сначала взрыв и «ПОБЕДА!», статистика — через WIN_STATS_DELAY. */
   playVictorySequence(game) {
     const win = game.state === 'won';
-    this.els.resultPanel?.classList.toggle('win', win);
-    if (!win) return;
+    // класс снимаем и возвращаем, чтобы все CSS-анимации сцены проигрались заново
+    this.els.resultPanel?.classList.remove('win');
+    if (!win) {
+      this.els.result?.classList.remove('win');
+      return;
+    }
+    this.els.result?.classList.add('win');
+    const panel = this.els.resultPanel;
+    if (panel) {
+      void panel.offsetWidth;      // reflow: перезапуск анимаций
+      panel.classList.add('win');
+    }
     const body = this.els.resultBody;
     const count = this.els.resultCount;
     body?.classList.remove('shown');
     body?.classList.add('waiting');
+    this.els.resultPanel?.classList.remove('stats-shown');
     count?.classList.remove('hidden');
     clearInterval(this._winTimer);
     const started = performance.now();
@@ -105,6 +116,8 @@ export class UI {
     if (!body) return;
     body.classList.remove('waiting');
     body.classList.add('shown');
+    // на низком экране пьедестал уступает место статистике (место видно в карточках)
+    this.els.resultPanel?.classList.add('stats-shown');
     this.els.resultCount?.classList.add('hidden');
   }
 
@@ -128,6 +141,14 @@ export class UI {
       : `Место ${r.place} из ${this.game.players.length}${tag ? ` · ${tag}` : ''}.`;
     const m = Math.floor(r.time / 60);
     const s = Math.floor(r.time % 60).toString().padStart(2, '0');
+    const total = Math.max(1, this.game.players.length);
+    const survived = win ? total : Math.max(1, r.place);
+    const placeEl = document.getElementById('result-place');
+    if (placeEl) placeEl.textContent = String(r.place);
+    const capEl = document.getElementById('result-survived');
+    if (capEl) capEl.textContent = win ? `1 из ${total} выживших` : `место ${r.place} из ${total}`;
+    const barEl = document.getElementById('result-survived-bar');
+    if (barEl) barEl.style.width = win ? '100%' : `${Math.round(100 / survived)}%`;
     const st = game.stats || {};
     const acc = Math.round((100 * (st.hits || 0)) / Math.max(1, st.shots || 0));
     this.els.resultStats.innerHTML = `
