@@ -95,11 +95,11 @@ def main() -> int:
         if src.exists():
             shutil.copy2(src, fonts_dir / name)
     if any((fonts_dir / name).exists() for name in FONT_FILES):
-        args[-1:-1] = ["--add-data", f"{fonts_dir}{os.pathsep}fonts"]
-    args.append(str(ENTRY))
+        args += ["--add-data", f"{fonts_dir}{os.pathsep}fonts"]
     icon = HERE / ("icon.ico" if platform.system() == "Windows" else "icon.png")
     if icon.exists():
-        args[-1:-1] = ["--icon", str(icon)]
+        args += ["--icon", str(icon)]
+    args.append(str(ENTRY))
 
     print(" ".join(args))
     subprocess.run(args, check=True)
