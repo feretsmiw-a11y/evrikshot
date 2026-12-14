@@ -53,6 +53,25 @@ const webRar = RARITIES.map((r) => [r.id, r.label, r.color, r.mult, r.weight]);
 const dataRar = data.rarities.map((r) => [r.id, r.label, r.color, r.mult, r.weight]);
 check(JSON.stringify(webRar) === JSON.stringify(dataRar), 'редкости: цвет, множитель и шанс совпадают');
 
+// скины и герой лобби (2.7.2): блоки skins/hero в gamedata — источник для веба и ПК
+const { SKIN_LIST, SKIN_PAIRS, HERO, heroPalette, skinById } = await import(join(root, 'src', 'skins.js'));
+const dataSkins = data.skins.map((s) => [s.id, s.name, s.main, s.accent]);
+const webSkins = SKIN_LIST.map((s) => [s.id, s.name, s.main, s.accent]);
+check(data.skins.length === 12, 'в gamedata 12 скинов', String(data.skins.length));
+check(JSON.stringify(webSkins) === JSON.stringify(dataSkins), 'скины: id, имя и цвета совпадают');
+check(JSON.stringify(SKIN_PAIRS) === JSON.stringify(data.skins.map((s) => [s.main, s.accent])),
+  'скины: пары [основной, акцент] в том же порядке');
+check(HERO.cols === 24 && HERO.rows === 25 && HERO.grid.length === 25
+  && HERO.grid.every((r) => r.length === 24), 'герой лобби: сетка 24×25');
+check(HERO.grid.every((r) => [...r].every((ch) => ch === '.' || Object.hasOwn(HERO.palette, ch))),
+  'герой лобби: все символы сетки есть в палитре');
+{
+  const sk = skinById('crimson');
+  const pal = heroPalette(sk);
+  check(pal.M === sk.main && pal.A === sk.accent, 'герой: палитра раскрывает @main и @accent');
+  check(pal.K === HERO.palette.K && pal.V === HERO.palette.V, 'герой: постоянные цвета без замены');
+}
+
 // --------------------------------------------------------- 2. настольная
 console.log('паритет: настольная версия ↔ shared/gamedata.json');
 let pyOut = null;
@@ -67,6 +86,12 @@ print(json.dumps({
   "weapons": {k: {kk: vv for kk, vv in v.items() if kk != "length"} for k, v in m.WEAPONS.items()},
   "lengths": {k: v["length"] for k, v in m.WEAPONS.items()},
   "rarities": [[r[0], r[1], "#%02x%02x%02x" % r[2], r[3], r[4]] for r in m.RARITIES],
+  "skins": [{"id": s["id"], "name": s["name"],
+             "main": "#%02x%02x%02x" % s["main"], "accent": "#%02x%02x%02x" % s["accent"]}
+            for s in m.SKIN_LIST],
+  "hero_rows": len(m.HERO.get("grid") or []),
+  "hero_cols": len((m.HERO.get("grid") or [""])[0]),
+  "default_skin": m.DEFAULT_SKIN,
 }, ensure_ascii=False))
 `], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 } catch (err) {
@@ -94,6 +119,11 @@ if (pyOut) {
     check(py.lengths[id] === w.len, `десктоп ${id}: длина ствола ${w.len}`);
   }
   check(JSON.stringify(py.rarities) === JSON.stringify(dataRar), 'десктоп: редкости совпадают');
+  const pySkins = py.skins.map((s) => [s.id, s.name, s.main, s.accent]);
+  check(JSON.stringify(pySkins) === JSON.stringify(dataSkins), 'десктоп: скины совпадают с gamedata');
+  check(py.hero_rows === 25 && py.hero_cols === 24, 'десктоп: герой лобби той же сетки 24×25',
+    `${py.hero_cols}×${py.hero_rows}`);
+  check(py.default_skin === 'crimson', 'десктоп: скин по умолчанию совпадает', py.default_skin);
 }
 
 // ------------------------------------------------------------ 3. настройки

@@ -1,0 +1,78 @@
+// Скины (раскраски) и пиксельный герой лобби.
+//
+// Единый источник правды — shared/gamedata.json:
+//   • skins — 12 раскрасок: основной цвет костюма и акцент (пояс, капюшон,
+//     рюкзак);
+//   • hero  — пиксельная сетка 24×26: одна и та же фигура рисуется в лобби,
+//     в заставке и на настольной версии (desktop/menu_pixel.py).
+//
+// В игре скин игрока берётся из настроек (settings.skin), боты носят остальные
+// раскраски по кругу — как и раньше.
+
+import DATA from '../shared/gamedata.json' with { type: 'json' };
+import { shade } from './utils.js';
+
+export const SKIN_LIST = DATA.skins || [];
+export const HERO = DATA.hero || { cols: 24, rows: 26, grid: [], palette: {} };
+export const DEFAULT_SKIN = 'crimson';
+
+export const SKIN_BY_ID = Object.fromEntries(SKIN_LIST.map((s) => [s.id, s]));
+/** Пары [основной, акцент] — в том же порядке, что и в shared/gamedata.json. */
+export const SKIN_PAIRS = SKIN_LIST.map((s) => [s.main, s.accent]);
+
+export function skinById(id) {
+  return SKIN_BY_ID[id] || SKIN_BY_ID[DEFAULT_SKIN] || SKIN_LIST[0] || { id: 'crimson', name: 'АЛЫЙ', main: '#ff6b6b', accent: '#ffd93d' };
+}
+
+export function skinPair(id) {
+  const s = skinById(id);
+  return [s.main, s.accent];
+}
+
+/** Развернуть палитру героя под выбранную раскраску. */
+export function heroPalette(skin) {
+  const out = {};
+  for (const [k, v] of Object.entries(HERO.palette || {})) {
+    if (v === '@main') out[k] = skin.main;
+    else if (v === '@light') out[k] = shade(skin.main, 0.34);
+    else if (v === '@dark') out[k] = shade(skin.main, -0.34);
+    else if (v === '@accent') out[k] = skin.accent;
+    else if (v === '@accentDark') out[k] = shade(skin.accent, -0.3);
+    else out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * SVG пиксельного героя в выбранной раскраске.
+ * Каждая клетка сетки — квадрат 1×1, shape-rendering: crispEdges держит
+ * пиксели чёткими на любом размере.
+ */
+export function heroSVG(skinId, cls = '') {
+  const skin = skinById(skinId);
+  const pal = heroPalette(skin);
+  const cols = HERO.cols;
+  const rows = HERO.rows;
+  let cells = '';
+  (HERO.grid || []).forEach((row, y) => {
+    let x = 0;
+    while (x < row.length) {
+      const ch = row[x];
+      const col = pal[ch];
+      if (!col || ch === '.') { x++; continue; }
+      // одинаковые подряд клетки — одним прямоугольником
+      let run = 1;
+      while (row[x + run] === ch) run++;
+      cells += `<rect x="${x}" y="${y}" width="${run}" height="1" fill="${col}"/>`;
+      x += run;
+    }
+  });
+  return `<svg class="px-hero ${cls}" viewBox="0 0 ${cols} ${rows}" shape-rendering="crispEdges" `
+    + `role="img" aria-label="Персонаж: ${skin.name}">${cells}</svg>`;
+}
+
+/** Вставить героя в контейнер (лобби, заставка). */
+export function mountHero(host, skinId) {
+  if (!host) return;
+  host.innerHTML = heroSVG(skinId);
+}

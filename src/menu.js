@@ -6,6 +6,7 @@
 import {
   settings, MODES, DIFFICULTIES, QUALITY, FPS_LIMITS, MAPS, SEASONS,
 } from './settings.js';
+import { SKIN_LIST, skinById, heroSVG } from './skins.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -211,6 +212,7 @@ export class MenuUI {
     this.buildModeCards();
     this.buildDifficultyCards();
     this.buildMapCards();
+    this.buildSkinCards();
     this.buildQualityOptions();
     this.buildFpsOptions();
     this.applyFpsLabels();
@@ -307,6 +309,49 @@ export class MenuUI {
       card.addEventListener('click', () => this.pick('map', m.id));
       host.appendChild(card);
     });
+  }
+
+  /**
+   * Лобби 2.7.2: витрина раскрасок. Каждая плитка — мини-герой в своём цвете,
+   * имя и полоска акцента. Выбор хранится в настройках (settings.skin) и
+   * переживает перезапуск; в бою игрок получает ту же раскраску.
+   */
+  buildSkinCards() {
+    const host = $('skin-list');
+    if (!host) return;
+    host.innerHTML = '';
+    SKIN_LIST.forEach((s, i) => {
+      const card = el('button', 'pm-skin-card');
+      card.style.setProperty('--i', String(i));
+      card.dataset.skin = s.id;
+      card.type = 'button';
+      card.setAttribute('role', 'radio');
+      card.setAttribute('aria-checked', 'false');
+      card.setAttribute('aria-label', `Скин ${s.name}`);
+      card.title = s.name;
+      card.innerHTML = `
+        <span class="pm-skin-hero" aria-hidden="true">${heroSVG(s.id)}</span>
+        <span class="pm-skin-name">${s.name}</span>
+        <span class="pm-skin-bar" aria-hidden="true" style="background:${s.accent}"></span>`;
+      card.addEventListener('click', () => this.pick('skin', s.id));
+      host.appendChild(card);
+    });
+  }
+
+  /** Обновить витрину лобби: герой на подиуме, имя и подпись выбранного скина. */
+  refreshLobby(skinId) {
+    const skin = skinById(skinId);
+    const hero = $('lobby-hero');
+    if (hero) {
+      hero.innerHTML = heroSVG(skin.id, hero.dataset.born === skin.id ? 'px-hero-idle' : 'px-hero-in');
+      hero.dataset.born = skin.id;
+      hero.style.setProperty('--skin-main', skin.main);
+      hero.style.setProperty('--skin-accent', skin.accent);
+    }
+    const name = $('lobby-skin-name');
+    if (name) name.textContent = skin.name;
+    const tag = $('lobby-skin-tag');
+    if (tag) tag.textContent = skin.name;
   }
 
   buildQualityOptions() {
@@ -411,6 +456,13 @@ export class MenuUI {
         // Код функции в браузере — 'F1', а не 'KeyF1'.
         e.preventDefault();
         this.pick('difficulty', diffs[Number(e.code.slice(1)) - 1]);
+      } else if (e.code === 'BracketLeft' || e.code === 'BracketRight') {
+        // [ и ] листают скины в лобби, как и клик по плитке
+        if (this.tab !== 'play') return;
+        const ids = SKIN_LIST.map((sk) => sk.id);
+        const cur = ids.indexOf(settings.get('skin'));
+        const next = (cur + (e.code === 'BracketRight' ? 1 : -1) + ids.length) % ids.length;
+        this.pick('skin', ids[next]);
       }
     });
     const vol2 = $('volume-range-2');
@@ -528,6 +580,13 @@ export class MenuUI {
     for (const b of document.querySelectorAll('[data-quality]')) {
       b.classList.toggle('active', b.dataset.quality === v.quality);
     }
+    // лобби: выбранная раскраска подсвечивается, герой на подиуме меняет цвет
+    for (const c of document.querySelectorAll('[data-skin]')) {
+      const on = c.dataset.skin === v.skin;
+      markSel(c, on);
+      c.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    this.refreshLobby(v.skin);
     const vol = $('volume-range');
     if (vol && document.activeElement !== vol) vol.value = String(Math.round(v.volume * 100));
     for (const id of ['volume-out', 'volume-out-2']) {

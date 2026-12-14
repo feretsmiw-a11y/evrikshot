@@ -6,6 +6,7 @@
 
 import { sfx } from './audio.js';
 import gamedata from '../shared/gamedata.json' with { type: 'json' };
+import { DEFAULT_SKIN, SKIN_BY_ID } from './skins.js';
 
 // Ключ localStorage; вынесен, чтобы тесты могли проверить миграцию профиля.
 
@@ -154,6 +155,7 @@ export const DEFAULTS = {
   damageNumbers: true,  // всплывающие цифры урона
   hitMarkers: true,     // отметки попаданий
   autoQuality: false,   // авто-снижение детализации при просадке fps
+  skin: DEFAULT_SKIN,   // раскраска игрока из лобби (блок skins в gamedata)
 };
 
 function clampNum(v, lo, hi, fallback) {
@@ -194,6 +196,7 @@ export class Settings {
     if (!MAPS[this.values.map]) this.values.map = DEFAULTS.map;
     if (!DIFFICULTIES[this.values.difficulty]) this.values.difficulty = DEFAULTS.difficulty;
     if (!FPS_LIMITS.some((f) => f.id === this.values.fpsLimit)) this.values.fpsLimit = DEFAULTS.fpsLimit;
+    if (!SKIN_BY_ID[this.values.skin]) this.values.skin = DEFAULT_SKIN;
     this.values.targetFps = clampNum(this.values.targetFps, 30, 144, DEFAULTS.targetFps);
     return this.values;
   }
@@ -272,6 +275,7 @@ export class Settings {
       aimAssist: this.values.aimAssist,
       invertSticks: this.values.invertSticks,
       screenShake: this.values.screenShake,
+      skin: this.values.skin,
     };
   }
 
@@ -296,6 +300,7 @@ export class Settings {
       game.season = this.mapPreset.season;
       game.aimAssist = this.values.aimAssist;
       game.invertSticks = this.values.invertSticks;
+      game.skinId = this.values.skin;
     }
     return this.values;
   }
