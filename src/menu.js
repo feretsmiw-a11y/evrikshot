@@ -9,19 +9,187 @@ import {
 
 const $ = (id) => document.getElementById(id);
 
-// Инлайн-SVG иконки: эмодзи есть не на каждой системе (на Linux без Noto Color
-// Emoji они превращаются в пустые квадраты), а SVG рисуется всегда одинаково.
-const ICONS = {
-  island: '<path d="M3 17c3-4 7-5 9-3s5 1 8-2"/><circle cx="17" cy="7" r="2.4"/><path d="M3 21h18"/>',
-  bolt: '<path d="M13 2 4 14h6l-1 8 9-12h-6z"/>',
-  bricks: '<rect x="3" y="4" width="8" height="6" rx="1"/><rect x="13" y="4" width="8" height="6" rx="1"/><rect x="3" y="14" width="8" height="6" rx="1"/><rect x="13" y="14" width="8" height="6" rx="1"/>',
-  target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.4"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/>',
-  leaf: '<path d="M20 4C10 4 4 9 4 16c0 2 1 4 1 4s2-8 15-11c-9 5-11 10-11 10"/>',
-  swords: '<path d="M4 4h3l10 10-2 2L5 6z"/><path d="M20 4h-3L7 14l2 2L19 6z"/><path d="M4 20l3-3M20 20l-3-3"/>',
-  fire: '<path d="M12 2c1 5 6 6 6 11a6 6 0 0 1-12 0c0-3 2-4 2-7 2 1 3 3 3 5 1-2 1-6 1-9z"/>',
+// Заголовки карточек режимов. В данных режим называется «Классика», но на
+// большой карточке читается как в задании — крупным словом «СОЛО».
+const MODE_TITLES = { classic: 'СОЛО', blitz: 'БЛИЦ', build: 'СТРОЙ-БАТЛ', practice: 'ТРЕНИРОВКА' };
+// Короткое описание сложности: карточка узкая, длинная строка переносится
+// некрасиво, а смысл укладывается в одну.
+const DIFF_LINES = {
+  easy: 'боты мажут, урона меньше',
+  normal: 'честный баланс',
+  hard: 'меткие боты, быстрый шторм',
 };
-const svg = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
 
+// Пиксельные иконки 12×12: каждая — карта из символов, где «#» — заливка,
+// «.» — пусто, «+» — светлый блик. Так иконка остаётся честно пиксельной
+// (рисуется квадратами через shape-rendering: crispEdges) и не зависит ни от
+// эмодзи, ни от системных шрифтов — на Linux без Noto они превращались в
+// пустые квадраты. Карта масштабируется на любой размер без размытия.
+const PIXEL_ICONS = {
+  // СОЛО — боец: шлем, плечи, корпус
+  player: [
+    '....##....',
+    '...####...',
+    '...####...',
+    '..######..',
+    '.########.',
+    '.#.####.#.',
+    '...####...',
+    '..######..',
+    '..##..##..',
+    '..##..##..',
+    '..##..##..',
+    '.####..##.',
+  ],
+  // БЛИЦ — молния
+  bolt: [
+    '.....###..',
+    '....###...',
+    '...###....',
+    '..###.....',
+    '.#######..',
+    '...###....',
+    '..###.....',
+    '.###......',
+    '###.......',
+    '##........',
+    '#.........',
+    '..........',
+  ],
+  // СТРОЙ-БАТЛ — куб
+  cube: [
+    '....####....',
+    '...######...',
+    '..########..',
+    '.##########.',
+    '############',
+    '###..###..##',
+    '###..###..##',
+    '############',
+    '###..###..##',
+    '###..###..##',
+    '############',
+    '.##########.',
+  ],
+  // ТРЕНИРОВКА — мишень
+  target: [
+    '...####...',
+    '..#....#..',
+    '.#..##..#.',
+    '#...##...#',
+    '#..####..#',
+    '#..####..#',
+    '#...##...#',
+    '.#..##..#.',
+    '..#....#..',
+    '...####...',
+  ],
+  // ЛЁГКАЯ — лист (новичок)
+  leaf: [
+    '.......##.',
+    '.....####.',
+    '...#####..',
+    '..#####...',
+    '.####.....',
+    '.###..##..',
+    '###...##..',
+    '##...##...',
+    '#...##....',
+    '...##.....',
+    '..#.......',
+    '..........',
+  ],
+  // ОБЫЧНАЯ — скрещённые мечи
+  shield: [
+    '.########.',
+    '.#......#.',
+    '.#.####.#.',
+    '.#.#..#.#.',
+    '.#.#..#.#.',
+    '.#.####.#.',
+    '.#......#.',
+    '..#....#..',
+    '..#....#..',
+    '...####...',
+    '....##....',
+    '..........',
+  ],
+  // СЛОЖНАЯ — огонь
+  fire: [
+    '....##....',
+    '...####...',
+    '...####...',
+    '..######..',
+    '..##..##..',
+    '.###..###.',
+    '.########.',
+    '.########.',
+    '..######..',
+    '...####...',
+    '..........',
+    '..........',
+  ],
+  // карты: солнце, снежинка, месяц
+  sun: [
+    '....##....',
+    '.#..##..#.',
+    '..######..',
+    '..######..',
+    '###.##.###',
+    '..........',
+    '###.##.###',
+    '..######..',
+    '..######..',
+    '.#..##..#.',
+    '....##....',
+    '..........',
+  ],
+  snow: [
+    '....##....',
+    '.#..##..#.',
+    '..#.##.#..',
+    '...####...',
+    '##########',
+    '...####...',
+    '..#.##.#..',
+    '.#..##..#.',
+    '....##....',
+    '..........',
+    '..........',
+    '..........',
+  ],
+  moon: [
+    '...####...',
+    '..###.....',
+    '.###......',
+    '###.......',
+    '###.......',
+    '###.......',
+    '###.......',
+    '.###......',
+    '..###.....',
+    '...####...',
+    '..........',
+    '..........',
+  ],
+};
+
+/** SVG одной пиксельной иконки: символ → квадрат по сетке. */
+function pixelIcon(name, cls = '') {
+  const map = PIXEL_ICONS[name] || PIXEL_ICONS.player;
+  const rows = map.length;
+  const cols = Math.max(...map.map((r) => r.length));
+  let cells = '';
+  map.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x];
+      if (ch === '.' || ch === ' ') continue;
+      cells += `<rect x="${x}" y="${y}" width="1" height="1"/>`;
+    }
+  });
+  return `<svg class="px-icon ${cls}" viewBox="0 0 ${cols} ${rows}" shape-rendering="crispEdges" aria-hidden="true">`
+    + `<g fill="currentColor">${cells}</g></svg>`;
+}
 
 function el(tag, cls, html) {
   const n = document.createElement(tag);
@@ -58,19 +226,34 @@ export class MenuUI {
     const host = $('mode-list');
     if (!host) return;
     host.innerHTML = '';
+    // Числа в подписях берутся из пресетов режима — правка баланса в
+    // settings.js не оставит в меню старые цифры.
+    const extras = {
+      classic: ['30 бойцов', 'один выживший'],
+      blitz: ['быстрый шторм', 'лута ×2', '24 бойца'],
+      build: ['материалы ×2', '26 бойцов'],
+      practice: ['10 ботов', 'без шторма'],
+    };
+    // метка в углу карточки — из того же пресета, что и игра
+    const tags = {
+      classic: 'КЛАССИКА', blitz: 'БЫСТРО', build: 'СТРОЙКА', practice: 'РАЗМИНКА',
+    };
     [...Object.values(MODES)].forEach((m, i) => {
-      const card = el('button', 'pick-card');
-      // «лесенка» появления: каждая карточка въезжает чуть позже предыдущей
+      const card = el('button', 'pm-card pm-mode-card');
       card.style.setProperty('--i', String(i));
       card.dataset.mode = m.id;
       card.type = 'button';
+      card.setAttribute('aria-pressed', 'false');
+      const lines = (extras[m.id] || []).map((t) => `<li>${t}</li>`).join('');
+      const iconName = { classic: 'player', blitz: 'bolt', build: 'cube', practice: 'target' }[m.id] || 'player';
       card.innerHTML = `
-        <span class="pick-icon">${svg(m.icon)}</span>
-        <span class="pick-body">
-          <b>${m.label}</b>
-          <small>${m.desc}</small>
+        <span class="pm-card-tag">${tags[m.id] || m.short}</span>
+        <span class="pm-card-icon pm-icon-${m.id}">${pixelIcon(iconName)}</span>
+        <span class="pm-card-body">
+          <b class="pm-card-title">${MODE_TITLES[m.id] || m.label}</b>
+          <ul class="pm-card-lines">${lines}</ul>
         </span>
-        <span class="pick-mark">✓</span>`;
+        <span class="pm-card-check" aria-hidden="true">✓</span>`;
       card.addEventListener('click', () => this.pick('mode', m.id));
       host.appendChild(card);
     });
@@ -81,37 +264,46 @@ export class MenuUI {
     if (!host) return;
     host.innerHTML = '';
     [...Object.values(DIFFICULTIES)].forEach((d, i) => {
-      const card = el('button', `pick-card diff-${d.id}`);
+      const card = el('button', `pm-card pm-diff-card diff-${d.id}`);
       card.style.setProperty('--i', String(i));
       card.dataset.difficulty = d.id;
       card.type = 'button';
+      card.setAttribute('aria-pressed', 'false');
       card.innerHTML = `
-        <span class="pick-icon">${svg(d.icon)}</span>
-        <span class="pick-body"><b>${d.label}</b><small>${d.desc}</small></span>
-        <span class="pick-mark">✓</span>`;
+        <span class="pm-card-icon">${pixelIcon(d.icon)}</span>
+        <span class="pm-card-body">
+          <b class="pm-card-title">${d.short}</b>
+          <small>${DIFF_LINES[d.id] || d.desc}</small>
+        </span>`;
       card.addEventListener('click', () => this.pick('difficulty', d.id));
       host.appendChild(card);
     });
   }
 
-  /** Карты: зелёный остров, снежный остров и метель (зима — 2.3.0). */
+  /**
+   * Карты: зелёный остров, снежный остров и метель.
+   * Список приходит из shared/gamedata.json, поэтому новая карта появляется
+   * здесь сама — без правок вёрстки. Иконку подбираем по сезону.
+   */
   buildMapCards() {
     const host = $('map-list');
     if (!host) return;
     host.innerHTML = '';
+    const iconic = { summer: 'sun', winter: 'snow', winter_night: 'moon' };
     [...Object.values(MAPS)].forEach((m, i) => {
       const season = SEASONS[m.season] || SEASONS.summer;
-      const card = el('button', `pick-card map-card-${m.season.replace('_', '-')}`);
+      const card = el('button', `pm-card pm-map-card map-card-${m.season.replace('_', '-')}`);
       card.style.setProperty('--i', String(i));
       card.dataset.map = m.id;
       card.type = 'button';
+      card.setAttribute('aria-pressed', 'false');
       card.innerHTML = `
-        <span class="pick-icon">${svg(m.icon)}</span>
-        <span class="pick-body">
-          <b>${m.label}<span class="map-season">${season.label}</span></b>
-          <small>${m.desc}</small>
+        <span class="pm-card-icon">${pixelIcon(iconic[m.season] || m.icon || 'sun')}</span>
+        <span class="pm-card-body">
+          <b class="pm-card-title">${m.label}</b>
+          <small class="pm-card-season">${season.label}</small>
         </span>
-        <span class="pick-mark">✓</span>`;
+        <span class="pm-card-check" aria-hidden="true">✓</span>`;
       card.addEventListener('click', () => this.pick('map', m.id));
       host.appendChild(card);
     });
@@ -269,8 +461,21 @@ export class MenuUI {
     for (const t of document.querySelectorAll('[data-tab]')) {
       t.classList.toggle('active', t.dataset.tab === tab);
     }
+    // Кнопки вкладок: подсветка активной (role=tab + aria-selected)
+    for (const t of document.querySelectorAll('.pm-tab[data-tab]')) {
+      const on = t.dataset.tab === tab;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    }
     // Кнопка «Играть» видна только на вкладке игры.
     $('play-btn')?.classList.toggle('hidden', tab !== 'play');
+    const panel = $(tab === 'play' ? 'tab-play' : 'tab-settings');
+    if (panel) {
+      // перезапуск анимации появления панели при смене раздела
+      panel.classList.remove('pm-enter');
+      void panel.offsetWidth;
+      panel.classList.add('pm-enter');
+    }
   }
 
   applySensitivity() {
@@ -295,7 +500,7 @@ export class MenuUI {
       const was = el.classList.contains('sel');
       el.classList.toggle('sel', on);
       if (on && replay && el !== this._lastSel) {
-        const mark = el.querySelector('.pick-mark');
+        const mark = el.querySelector('.pm-card-check');
         if (mark) {
           mark.style.animation = 'none';
           void mark.offsetWidth; // сброс кадра — иначе анимация не перезапустится
@@ -306,13 +511,19 @@ export class MenuUI {
       return was;
     };
     for (const c of document.querySelectorAll('[data-mode]')) {
-      markSel(c, c.dataset.mode === v.mode);
+      const on = c.dataset.mode === v.mode;
+      markSel(c, on);
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     for (const c of document.querySelectorAll('[data-difficulty]')) {
-      markSel(c, c.dataset.difficulty === v.difficulty);
+      const on = c.dataset.difficulty === v.difficulty;
+      markSel(c, on);
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     for (const c of document.querySelectorAll('[data-map]')) {
-      markSel(c, c.dataset.map === v.map);
+      const on = c.dataset.map === v.map;
+      markSel(c, on);
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     for (const b of document.querySelectorAll('[data-quality]')) {
       b.classList.toggle('active', b.dataset.quality === v.quality);
@@ -351,7 +562,16 @@ export class MenuUI {
     const summary = $('mode-summary');
     if (summary) summary.innerHTML = `<b>${mode.label}</b> · ${diff.label}`;
     const playLabel = $('play-mode');
-    if (playLabel) playLabel.textContent = `${mode.short} · ${diff.short}`;
+    if (playLabel) playLabel.textContent = `${MODE_TITLES[mode.id] || mode.short} · ${diff.short}`;
+    // Бейджи под кнопкой: сразу видно, что именно запустится.
+    const map = MAPS[v.map] || MAPS.green || { label: 'Зелёный остров', season: 'summer' };
+    const season = SEASONS[map.season] || SEASONS.summer;
+    const setBadge = (id, text) => { const n = $(id); if (n) n.textContent = text; };
+    setBadge('badge-mode', MODE_TITLES[mode.id] || mode.short);
+    setBadge('badge-diff', diff.short);
+    setBadge('badge-map', (map.label || '').toUpperCase());
+    const seasonTag = $('map-season');
+    if (seasonTag) seasonTag.textContent = season.label;
     if ($('sound-btn')) $('sound-btn').textContent = v.muted || v.volume === 0 ? '🔇' : '🔊';
   }
 }

@@ -39,93 +39,106 @@
     <button id="intro-skip" class="intro-skip" type="button">Пропустить</button>
   </div>
 
-  <!-- ============================= MAIN MENU ============================= -->
-  <div id="menu" class="overlay menu">
-    <div class="menu-bg-glow"></div>
-    <div class="menu-veil"></div>
+  <!-- ============================= MAIN MENU =============================
+       2.7.0: меню в пиксельном стиле 16-bit. Фон — canvas-сцена (src/pixelbg.js),
+       панели — пиксельные рамки (style.css, блок «ПИКСЕЛЬНОЕ МЕНЮ»), шрифт —
+       Pixelify Sans с кириллицей (fonts.css). Разметка держит только каркас:
+       карточки режимов, сложностей и карт собирает src/menu.js. -->
+  <div id="menu" class="overlay menu pixel-menu">
+    <canvas id="menu-bg" class="menu-bg" aria-hidden="true"></canvas>
+    <div class="menu-frame" aria-hidden="true"></div>
     <div class="menu-inner">
-      <div class="menu-top">
-      <header class="brand">
-        <div class="logo-mark" data-flower></div>
-        <div class="brand-text">
-          <h1>ЭВРИК<span>ШОТ</span></h1>
-          <p class="tagline"><i></i> 30 бойцов · шторм · стройка</p>
+
+      <!-- ------------------------------------------------ шапка -->
+      <header class="pm-head">
+        <div class="pm-brand">
+          <div class="pm-logo">
+            <div class="pm-crown" aria-hidden="true">
+              <svg viewBox="0 0 56 22"><path d="M3 19 1 4l13 9L28 1l14 12 13-9-2 15Z" fill="currentColor"/><path d="M5 21h46" stroke="currentColor" stroke-width="3"/></svg>
+            </div>
+            <h1 class="pm-title" aria-label="ЭВРИКШОТ">ЭВРИКШОТ</h1>
+          </div>
+          <p class="pm-tagline">2D BATTLE ROYALE <span>•</span> ШТОРМ <span>•</span> СТРОЙКА</p>
+          <div class="pm-best-row">
+            <span class="pm-best-icon" aria-hidden="true">★</span>
+            <span id="best-score" class="pm-best">Пока без рекорда</span>
+          </div>
         </div>
-        <button id="settings-open" class="icon-btn menu-gear" type="button" data-tab="settings" title="Настройки (Tab)" aria-label="Настройки"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.6l1.5 2.4 2.8-.5.3 2.8 2.4 1.5-1.4 2.5 1.4 2.5-2.4 1.5-.3 2.8-2.8-.5L12 21.4l-1.5-2.4-2.8.5-.3-2.8-2.4-1.5L6.4 12 5 9.5l2.4-1.5.3-2.8 2.8.5z"/></g></svg></button>
+
+        <div class="pm-head-right">
+          <nav class="pm-tabs" role="tablist" aria-label="Разделы меню">
+            <button class="pm-tab active" type="button" data-tab="play" role="tab" aria-selected="true">ИГРАТЬ</button>
+            <button class="pm-tab" type="button" data-tab="settings" role="tab" aria-selected="false">НАСТРОЙКИ</button>
+          </nav>
+          <div class="pm-sound">
+            <button id="settings-open" class="pm-icon-btn" type="button" data-tab="settings" title="Настройки (Tab)" aria-label="Настройки">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4v2h2v2h2v4h-2v2h-2v2H6v-2H4v-2H2V6h2V4h2Z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7 7h2v2H7Z" fill="currentColor"/></svg>
+            </button>
+          </div>
+        </div>
       </header>
 
-      <nav class="tabs">
-        <button class="tab active" type="button" data-tab="play">Играть</button>
-        <button class="tab" type="button" data-tab="settings">Настройки</button>
-      </nav>
-      </div>
+      <!-- ------------------------------------------------ вкладка «играть» -->
+      <section id="tab-play" class="tab-panel pm-panel">
+        <div class="pm-main">
+          <div class="pm-col pm-modes">
+            <h3 class="pm-h">РЕЖИМ <span class="pm-keys">1–4</span></h3>
+            <div id="mode-list" class="pm-mode-grid"></div>
 
-      <section id="tab-play" class="tab-panel">
-        <div class="pick-columns">
-          <div class="pick-group">
-            <h3>Режим <span class="keys">1–4</span></h3>
-            <div id="mode-list" class="pick-list"></div>
-          </div>
-          <div class="pick-group">
-            <h3>Сложность <span class="keys">F1–F3</span></h3>
-            <div id="difficulty-list" class="pick-list"></div>
-          </div>
-          <div class="pick-group">
-            <h3>Карта <span class="keys">зима</span></h3>
-            <div id="map-list" class="pick-list map-list"></div>
-          </div>
-        </div>
-
-        <div class="play-row">
-          <button id="play-btn" class="btn btn-primary btn-play" type="button">
-            <span class="play-ico">▶</span>
-            <span class="play-text">
-              <b>ИГРАТЬ</b>
-              <small id="play-mode">КЛАССИКА · ОБЫЧНАЯ</small>
-            </span>
-            <small class="kbd-key">Enter</small>
-          </button>
-          <div class="side-actions">
-            <button id="install-btn" class="btn btn-small hidden" type="button">Установить</button>
-            <button id="touch-btn" class="btn btn-small hidden" type="button" title="Сенсорное управление">Сенсор</button>
-            <div id="best-score" class="best"></div>
-          </div>
-        </div>
-        <div id="ios-hint" class="ios-hint hidden">На iPhone: «Поделиться» → «На экран „Домой“»</div>
-
-        <div class="info-row">
-          <details class="info-card" open id="controls-card">
-            <summary>Управление</summary>
-            <div class="quick-controls">
-              <div><kbd>WASD</kbd> движение</div>
-              <div><kbd>ЛКМ</kbd> стрелять</div>
-              <div><kbd>ПКМ</kbd> кирка / сломать</div>
-              <div><kbd>B</kbd> строительство</div>
-              <div><kbd>Q</kbd><kbd>E</kbd><kbd>C</kbd> стена / пол / рампа</div>
-              <div><kbd>F</kbd> подобрать / сундук</div>
-              <div><kbd>R</kbd> перезарядка</div>
-              <div><kbd>Shift</kbd> бег</div>
-              <div><kbd>Esc</kbd> пауза</div>
-              <div><kbd>Tab</kbd> настройки</div>
+          <section class="pm-controls" aria-label="Управление">
+            <h3 class="pm-h">УПРАВЛЕНИЕ</h3>
+            <div class="pm-binds">
+              <div class="pm-bind"><span class="pm-kbd">W</span><span class="pm-kbd">A</span><span class="pm-kbd">S</span><span class="pm-kbd">D</span><em>движение</em></div>
+              <div class="pm-bind"><span class="pm-kbd">B</span><em>режим стройки</em></div>
+              <div class="pm-bind"><span class="pm-kbd">G</span><span class="pm-kbd">H</span><em>аптечка / щит</em></div>
+              <div class="pm-bind"><span class="pm-kbd pm-kbd-wide">ЛКМ</span><span class="pm-kbd pm-kbd-wide">ПКМ</span><em>стрельба / постройка</em></div>
+              <div class="pm-bind"><span class="pm-kbd">1</span><span class="pm-kbd">2</span><span class="pm-kbd">3</span><em>выбор предмета</em></div>
+              <div class="pm-bind"><span class="pm-kbd pm-kbd-wide">Shift</span><em>бег</em></div>
             </div>
-          </details>
-          <details class="info-card">
-            <summary>Строительство</summary>
-            <ul class="build-list">
-              <li><span class="mat mat-wall"></span><div><b>Стена</b><small>мгновенное укрытие</small></div></li>
-              <li><span class="mat mat-floor"></span><div><b>Пол</b><small>смена этажа</small></div></li>
-              <li><span class="mat mat-ramp"></span><div><b>Рампа</b><small>разгон и высота</small></div></li>
-            </ul>
-            <p class="hint">Ломай деревья и камни киркой — материал капает в счётчик <b>▤</b>. Строение = 10 материалов.</p>
-          </details>
-          <details class="info-card">
-            <summary>Редкости оружия</summary>
-            <div id="rarity-list" class="rarity-list"></div>
-          </details>
+            <p class="pm-tip">Стреляй, ломай и стройся. Побеждает один.</p>
+          </section>
+
+          </div>
+
+          <div class="pm-col pm-side">
+            <h3 class="pm-h">СЛОЖНОСТЬ <span class="pm-keys">F1–F3</span></h3>
+            <div id="difficulty-list" class="pm-diff-list"></div>
+
+            <h3 class="pm-h pm-h-map">КАРТА <span id="map-season" class="pm-keys pm-keys-on">лето</span></h3>
+            <div id="map-list" class="pm-map-list"></div>
+
+          <section class="pm-launch">
+            <div class="pm-pick-badges">
+              <span class="pm-badge" id="badge-mode">КЛАССИКА</span>
+              <span class="pm-badge pm-badge-gold" id="badge-diff">ОБЫЧНАЯ</span>
+              <span class="pm-badge pm-badge-blue" id="badge-map">ЗЕЛЁНЫЙ ОСТРОВ</span>
+            </div>
+            <button id="play-btn" class="pm-play" type="button">
+              <span class="pm-play-arrow" aria-hidden="true">▶</span>
+              <span class="pm-play-text">
+                <b>ИГРАТЬ</b>
+                <small id="play-mode">КЛАССИКА · ОБЫЧНАЯ</small>
+              </span>
+              <span class="pm-play-enter" aria-hidden="true">ENTER</span>
+            </button>
+            <div class="pm-launch-actions">
+              <button id="install-btn" class="pm-small hidden" type="button">УСТАНОВИТЬ</button>
+              <button id="touch-btn" class="pm-small hidden" type="button" title="Сенсорное управление">СЕНСОР</button>
+              <span class="pm-launch-hint">F11 — полный экран</span>
+            </div>
+            <div id="ios-hint" class="pm-ios hidden">На iPhone: «Поделиться» → «На экран „Домой“»</div>
+          </section>          </div>
         </div>
+
+        <footer class="pm-foot">
+          <span>ЭВРИКШОТ · ПРОТОТИП</span>
+          <span class="pm-foot-dots" aria-hidden="true">·</span>
+          <span>ПИКСЕЛЬНОЕ МЕНЮ 2.7.0</span>
+        </footer>
       </section>
 
-      <section id="tab-settings" class="tab-panel hidden">
+      <!-- ------------------------------------------------ вкладка «настройки» -->
+      <section id="tab-settings" class="tab-panel pm-panel pm-settings hidden">
         <div class="settings-grid">
           <div class="settings-card">
             <h3>Звук</h3>
@@ -241,13 +254,8 @@
             <p class="hint">Режим и сложность меняются на вкладке «Играть» — или прямо здесь стрелками.</p>
           </div>
         </div>
-        <button id="settings-done" class="btn btn-primary" type="button" data-tab="play">Назад к игре</button>
+        <button id="settings-done" class="btn btn-primary pm-done" type="button" data-tab="play">НАЗАД К ИГРЕ</button>
       </section>
-
-      <footer class="menu-foot">
-        <span>ЭВРИКШОТ · прототип</span>
-        <span>Canvas 2D · без внешних ассетов</span>
-      </footer>
     </div>
   </div>
 

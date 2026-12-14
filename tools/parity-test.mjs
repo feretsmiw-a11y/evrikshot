@@ -204,8 +204,15 @@ check(!iconTool.includes('шестиугольный щит') && !iconTool.inclu
 
 // в разметке логотип и заставка используют общий контур data-flower
 const htmlText = readText('index.html');
-check((htmlText.match(/data-flower/g) || []).length >= 2, 'index.html: цветок в меню и в заставке');
+// В 2.7.0 меню стало пиксельным: цветок остаётся на заставке, а в шапке меню
+// его заменили пиксельные буквы с короной. Проверяем то, что должно остаться.
+check((htmlText.match(/data-flower/g) || []).length >= 1, 'index.html: цветок на заставке');
+check(htmlText.includes('pm-crown'), 'index.html: корона над логотипом меню');
 check(!htmlText.includes('M32 4 58 17v30L32 60 6 47V17Z'), 'index.html: SVG-щит удалён');
+// Пиксельный шрифт с кириллицей должен лежать в репозитории (офлайн/APK)
+const fontsCss = readText('fonts.css');
+check(fontsCss.includes('pixelify-sans-cyrillic-400-normal.woff2'), 'шрифты: пиксельный шрифт в репозитории');
+check(fontsCss.includes('handjet-cyrillic-700-normal.woff2'), 'шрифты: пиксельный заголовочный шрифт');
 
 console.log('');
 if (failures) {

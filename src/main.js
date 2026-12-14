@@ -6,6 +6,7 @@ import { sfx } from './audio.js';
 import { TouchControls } from './touch.js';
 import { buildFavicons, iconPNG } from './icons.js';
 import { mountFlowerMarks } from './brand.js';
+import { PixelScene } from './pixelbg.js';
 import { registerServiceWorker, injectManifest, setupInstallPrompt, isIOS, isStandalone, isNativeApp } from './pwa.js';
 import { settings } from './settings.js';
 import { MenuUI } from './menu.js';
@@ -31,7 +32,7 @@ mountFlowerMarks();
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.6.0');
+registerServiceWorker('2.7.0');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');
@@ -198,6 +199,17 @@ window.addEventListener('unhandledrejection', (e) => {
 // переход получается бесшовным — заставка гаснет, меню на месте.
 playIntro().then(() => ui.showState('menu'));
 document.getElementById('menu').classList.add('hidden');
+
+// Пиксельное небо за меню (2.7.0): сцена на canvas, анимация включается только
+// когда меню на экране — в бою она не тратит ни одного кадра.
+const menuBgCanvas = document.getElementById('menu-bg');
+const menuScene = menuBgCanvas ? new PixelScene(menuBgCanvas) : null;
+function syncMenuScene(state) {
+  if (!menuScene) return;
+  if (state === 'menu') menuScene.start();
+  else menuScene.stop();
+}
+ui.onState = syncMenuScene;
 
 const menu = new MenuUI({
   game, renderer, sfx, touch,
