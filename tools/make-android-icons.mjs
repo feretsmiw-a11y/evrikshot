@@ -7,7 +7,7 @@
 // Куда пишет: android/app/src/main/res/mipmap-*/ic_launcher*.png
 // и values/ic_launcher_background.xml (адаптивная иконка).
 import { deflateSync } from 'node:zlib';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -94,64 +94,88 @@ class Canvas {
 
 const mix = (a, b, k) => a.map((v, i) => Math.round(v + (b[i] - v) * k));
 
-/** Эмблема игры: шестиугольный щит с золотыми полосами на тёмном фоне. */
+// --- логотип: минималистичный цветок --------------------------------------
+// Форма читается из shared/gamedata.json (блок brand) — ровно те же числа,
+// что видит веб-версия (src/brand.js) и настольная (desktop/game.py).
+const BRAND = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..',
+  'shared', 'gamedata.json'), 'utf8')).brand;
+
+const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const PETAL = hex2rgb(BRAND.petalColor);
+const PETAL_DEEP = hex2rgb(BRAND.petalColorDeep);
+const CORE = hex2rgb(BRAND.coreColor);
+
+/** Контур одного лепестка в координатах сетки 64×64 (эллипс, повёрнутый наружу). */
+function petalPoints(index, steps = 26) {
+  const { petals, petalInner, petalOuter, petalWidth } = BRAND;
+  const a = (petalOuter - petalInner) / 2;
+  const dc = (petalOuter + petalInner) / 2;
+  const ang = (Math.PI * 2 * index) / petals - Math.PI / 2;
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  const px = 32 + ca * dc, py = 32 + sa * dc;
+  const out = [];
+  for (let i = 0; i < steps; i++) {
+    const t = (Math.PI * 2 * i) / steps;
+    const lx = Math.cos(t) * a, ly = Math.sin(t) * petalWidth;
+    out.push([px + ca * lx - sa * ly, py + sa * lx + ca * ly]);
+  }
+  return out;
+}
+
+const FLOWER = Array.from({ length: BRAND.petals }, (_, i) => petalPoints(i));
+
+function inPolygon(pts, x, y) {
+  let hit = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i];
+    const [xj, yj] = pts[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
+}
+
+function inFlower(x, y) {
+  for (const p of FLOWER) if (inPolygon(p, x, y)) return true;
+  return false;
+}
+
+/**
+ * Иконка приложения: тот же цветок, что в меню.
+ * round — круглая маска лончера, maskable — адаптивная иконка (знак меньше и
+ * целиком в безопасной зоне 66 %).
+ */
 function emblem(size, { round = false, maskable = false } = {}) {
   const c = new Canvas(size, size);
-  const u = size / 128;
+  const u = size / 128;              // 128 «единиц» на иконку
   const cx = 64, cy = 64;
+  const scale = (maskable ? 0.70 : 0.82) * (128 / 64); // сетка 64 → единицы 128
 
-  const inRoundRect = (x, y, rad) => {
+  const inMask = (x, y) => {
     if (!round) return true;
-    const dx = Math.max(rad - x, 0, x - (size / u - rad));
-    const dy = Math.max(rad - y, 0, y - (size / u - rad));
-    return Math.hypot(dx, dy) <= rad;
+    const dx = Math.max(26 - x, 0, x - (128 - 26));
+    const dy = Math.max(26 - y, 0, y - (128 - 26));
+    return Math.hypot(dx, dy) <= 26;
   };
-
-  const hex = (R) => {
-    const pts = [];
-    for (let i = 0; i < 6; i++) {
-      const a = (Math.PI / 3) * i - Math.PI / 2;
-      pts.push([cx + Math.cos(a) * R, cy + Math.sin(a) * R * 1.05]);
-    }
-    return pts;
-  };
-
-  const inside = (pts, x, y) => {
-    let hit = false;
-    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-      const [xi, yi] = pts[i];
-      const [xj, yj] = pts[j];
-      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
-    }
-    return hit;
-  };
-
-  const ringPts = hex(44);
-  const innerPts = hex(30);
 
   c.paint((px, py) => {
     const x = px / u, y = py / u;
-    if (!inRoundRect(x, y, 26)) return null;
-    // фон: тёмно-синий градиент
+    if (!inMask(x, y)) return null;
+    // фон: тёмно-синий градиент + тёплое пятно сверху
     let col = mix([21, 34, 56], [10, 17, 28], Math.min(1, (x + y) / 256));
     if (maskable) col = mix([13, 23, 40], [8, 14, 24], Math.min(1, (x + y) / 256));
-    // тёплое свечение сверху
-    const glow = Math.max(0, 1 - Math.hypot(x - 46, y - 34) / 74);
-    col = mix(col, [58, 44, 20], glow * 0.5);
-    // щит: золотая обводка + полупрозрачная заливка
-    if (inside(ringPts, x, y)) {
-      const d = Math.hypot(x - cx, y - cy) / 46;
-      if (inside(innerPts, x, y)) {
-        col = mix(col, [255, 209, 102], 0.2 + 0.1 * (1 - d));
-      } else {
-        col = [255, 209, 102];
-      }
-    }
-    // три полосы внутри щита
-    for (const [yy, ww] of [[-12, 16], [0, 12], [12, 16]]) {
-      const by = cy + yy;
-      if (Math.abs(y - by) < 2.1 && Math.abs(x - cx) < ww / 2 + 2 && inside(innerPts, x, y)) {
-        col = [255, 226, 150];
+    const glow = Math.max(0, 1 - Math.hypot(x - 64, y - 58) / 76);
+    col = mix(col, [70, 52, 22], glow * 0.55);
+
+    // цветок: координаты сетки 64×64 → единицы иконки
+    const fx = 32 + (x - cx) / scale;
+    const fy = 32 + (y - cy) / scale;
+    if (inFlower(fx, fy)) {
+      // лёгкий вертикальный градиент: низ лепестка чуть темнее
+      const k = Math.min(1, Math.max(0, (fy - 14) / 36));
+      col = mix(PETAL, PETAL_DEEP, k * 0.55);
+      // сердцевина — тёплый светлый круг
+      if (Math.hypot(fx - 32, fy - 32) <= BRAND.core) {
+        col = mix(col, CORE, 0.75);
       }
     }
     return col;
@@ -186,27 +210,25 @@ if (invokedDirectly) console.log('иконки Android обновлены');
   };
   for (const [dir, [w, h]] of Object.entries(invokedDirectly ? SPLASH : {})) {
     const c = new Canvas(w, h);
-    const logo = 150;
-    const scale = logo / 128;
+    // Знак на сплэше — тот же цветок. Размер привязан к короткой стороне,
+    // чтобы на планшете и на телефоне он занимал одинаковую долю экрана.
+    const logo = Math.round(Math.min(w, h) * 0.26);
+    const scale = logo / 64;                    // сетка цветка 64×64
+    const ox = (w - logo) / 2;
+    const oy = (h - logo) / 2;
     c.paint((px, py) => {
-      const x = px - (w - logo) / 2;
-      const y = py - (h - logo) / 2;
       // фон: тот же градиент, что у приложения
-      let col = mix([12, 21, 34], [8, 14, 24], Math.min(1, (px / w + py / h) / 2));
-      if (x >= 0 && y >= 0 && x < logo && y < logo) {
-        const ex = x / scale, ey = y / scale;
-        // шестиугольный щит: радиус вдоль луча до грани
-        const ang = Math.atan2(ey - 64, ex - 64);
-        const hexR = (R) => (R * Math.cos(Math.PI / 6)) / Math.cos(((ang % (Math.PI / 3)) + Math.PI / 3) % (Math.PI / 3) - Math.PI / 6);
-        const d = Math.hypot(ex - 64, ey - 64);
-        if (d < hexR(44) - 3.2) {
-          col = mix(col, [255, 209, 102], 0.22 + 0.1 * (1 - d / 46));
-          for (const [yy, ww] of [[-12, 16], [0, 12], [12, 16]]) {
-            if (Math.abs(ey - (64 + yy)) < 2.2 && Math.abs(ex - 64) < ww / 2 + 2) col = [255, 226, 150];
-          }
-        } else if (d < hexR(44)) {
-          col = [255, 209, 102];
-        }
+      const t = Math.min(1, (px / w + py / h) / 2);
+      let col = mix([12, 21, 34], [8, 14, 24], t);
+      // мягкое тёплое пятно за знаком — как свечение в меню
+      const glow = Math.max(0, 1 - Math.hypot(px - w / 2, py - h / 2) / (logo * 1.5));
+      col = mix(col, [46, 36, 16], glow * glow * 0.9);
+      const fx = (px - ox) / scale;
+      const fy = (py - oy) / scale;
+      if (fx >= -8 && fy >= -8 && fx <= 72 && fy <= 72 && inFlower(fx, fy)) {
+        const k = Math.min(1, Math.max(0, (fy - 14) / 36));
+        col = mix(PETAL, PETAL_DEEP, k * 0.55);
+        if (Math.hypot(fx - 32, fy - 32) <= BRAND.core) col = mix(col, CORE, 0.75);
       }
       return col;
     });

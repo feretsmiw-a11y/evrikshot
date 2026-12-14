@@ -175,6 +175,13 @@ def lerp(a, b, t):
     return a + (b - a) * t
 
 
+def _ease_out_back(t):
+    """Пружинистое появление: чуть перелетает цель и возвращается."""
+    t = clamp(t, 0.0, 1.0)
+    c = 1.9
+    return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2
+
+
 def damp(a, b, rate, dt):
     return lerp(a, b, 1 - math.exp(-rate * dt))
 
@@ -5268,18 +5275,30 @@ class View:
                 self.screen.blit(ring, (sx - 36, sy - 30))
 
     def draw_bullets(self, game, cam):
+        # 2.6.0: длинный трассер с затуханием и светящаяся головка — то же,
+        # что в веб-версии (src/bullets.js). Хвост привязан к скорости пули.
         for b in game.bullets:
             sx, sy = cam.to_screen(b.x, b.y)
-            if not (-60 < sx < WIDTH + 60 and -60 < sy < HEIGHT + 60):
+            if not (-80 < sx < WIDTH + 80 and -80 < sy < HEIGHT + 80):
                 continue
-            tx, ty = sx - b.vx * 0.012, sy - b.vy * 0.012
-            halo = pygame.Surface((26, 26), pygame.SRCALPHA)
-            pygame.draw.circle(halo, (*b.color, 60), (13, 13), 11 if b.big else 8)
-            self.screen.blit(halo, (sx - 13, sy - 13))
-            pygame.draw.line(self.screen, shade(b.color, 0.55), (tx, ty), (sx, sy),
-                             5 if b.big else 3)
-            pygame.draw.line(self.screen, WHITE, ((tx + sx) / 2, (ty + sy) / 2), (sx, sy),
+            sp = math.hypot(b.vx, b.vy) or 1.0
+            length = min(46.0, max(12.0, sp * 0.028))
+            dx, dy = b.vx / sp, b.vy / sp
+            tail = (sx - dx * length, sy - dy * length)
+            halo = pygame.Surface((30, 30), pygame.SRCALPHA)
+            pygame.draw.circle(halo, (*b.color, 70), (15, 15), 13 if b.big else 9)
+            self.screen.blit(halo, (sx - 15, sy - 15))
+            # три отрезка с падающей прозрачностью вместо одного
+            for i in range(3):
+                f0, f1 = i / 3, (i + 1) / 3
+                p0 = (tail[0] + (sx - tail[0]) * f0, tail[1] + (sy - tail[1]) * f0)
+                p1 = (tail[0] + (sx - tail[0]) * f1, tail[1] + (sy - tail[1]) * f1)
+                col = shade(b.color, 0.35 + 0.22 * i)
+                pygame.draw.line(self.screen, col, p0, p1, 5 if b.big else 3)
+            pygame.draw.line(self.screen, WHITE, (sx - dx * 6, sy - dy * 6), (sx, sy),
                              2 if b.big else 1)
+            if b.big:
+                pygame.draw.circle(self.screen, WHITE, (int(sx), int(sy)), 2)
 
     def draw_particles(self, game, cam):
         parts = game.particles
@@ -5907,6 +5926,70 @@ MENU_MODE_KEYS = ("solo", "blitz", "build", "practice")
 MENU_DIFF_KEYS = ("easy", "normal", "hard")
 
 
+# --------------------------------------------------------------- логотип
+# Форма цветка описана в shared/gamedata.json (блок brand) — те же числа
+# использует веб-версия (src/brand.js), поэтому знак на экране один и тот же.
+BRAND = GAMEDATA["brand"]
+
+
+def brand_petals(size, cx=0.0, cy=0.0, rot=0.0):
+    """Полигоны лепестков цветка в пикселях; size — диаметр знака.
+
+    Лепесток — эллипс, повёрнутый наружу: (petalOuter - petalInner) / 2 — его
+    длинная полуось, petalWidth — короткая. Рисуется тем же кодом, что и в
+    браузере, поэтому силуэт совпадает до пикселя при любом масштабе.
+    """
+    view = 64.0
+    k = size / view
+    inner, outer, width = BRAND["petalInner"], BRAND["petalOuter"], BRAND["petalWidth"]
+    a = (outer - inner) / 2.0
+    dc = (outer + inner) / 2.0
+    out = []
+    for i in range(BRAND["petals"]):
+        ang = math.pi * 2 * i / BRAND["petals"] - math.pi / 2 + rot
+        ca, sa = math.cos(ang), math.sin(ang)
+        px, py = view / 2 + ca * dc, view / 2 + sa * dc
+        pts = []
+        for j in range(20):
+            t = math.pi * 2 * j / 20
+            lx, ly = math.cos(t) * a, math.sin(t) * width
+            pts.append((cx + (px + ca * lx - sa * ly) * k,
+                        cy + (py + sa * lx + ca * ly) * k))
+        out.append(pts)
+    return out
+
+
+def draw_brand_flower(screen, cx, cy, size, color, alpha=255, rot=0.0, core=True,
+                      core_color=(13, 23, 40)):
+    """Нарисовать логотип-цветок. Возвращает поверхность (для свечения и масок)."""
+    size = max(6, int(size))
+    pad = int(size * 0.35)
+    surf = pygame.Surface((size + pad * 2, size + pad * 2), pygame.SRCALPHA)
+    a = int(clamp(alpha, 0, 255))
+    if a <= 0:
+        return surf
+    col = (*color, a)
+    for pts in brand_petals(size, pad, pad, rot):
+        pygame.draw.polygon(surf, col, pts)
+        pygame.draw.polygon(surf, col, pts, 1)  # сглаживает «лесенку» краёв
+    if core:
+        c = max(2, int(size * BRAND["core"] / 64.0 * 1.0))
+        pygame.draw.circle(surf, (*core_color, int(a * 0.55)), (pad, pad), c)
+    return surf
+
+
+def blit_brand_flower(screen, cx, cy, size, color, alpha=255, rot=0.0, glow=0,
+                      core=True, core_color=(13, 23, 40)):
+    """Цветок со свечением — один вызов для меню и заставки."""
+    if glow > 0:
+        halo = draw_brand_flower(screen, 0, 0, size * 1.45, color,
+                                 alpha=alpha * 0.16, rot=rot, core=False)
+        screen.blit(halo, (int(cx - halo.get_width() / 2), int(cy - halo.get_height() / 2)))
+    surf = draw_brand_flower(screen, 0, 0, size, color, alpha=alpha, rot=rot,
+                             core=core, core_color=core_color)
+    screen.blit(surf, (int(cx - surf.get_width() / 2), int(cy - surf.get_height() / 2)))
+
+
 def menu_layout():
     """Геометрия меню 2.0: шапка, вкладки, сетка режимов 2×2, сложность, кнопка Играть.
 
@@ -6238,19 +6321,16 @@ def draw_intro(screen, fonts, t):
     # ---------- сцена: эмблема, название, линия, «представляет» -------------
     scene = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
     cx, cy = WIDTH / 2, HEIGHT / 2
-    # эмблема (тот же шестиугольник, что в меню)
+    # логотип-цветок: распускается из поворота, как и в веб-заставке
     mark_a = clamp(p / 0.18, 0, 1) * (1 - clamp((p - 0.72) / 0.14, 0, 1))
     if mark_a > 0.01:
-        ms = int(46 * (0.9 + 0.1 * clamp(p / 0.3, 0, 1)))
-        mx, my = int(cx), int(cy - 78 - (1 - clamp(p / 0.22, 0, 1)) * 16)
-        col = (255, 209, 102)
-        pts = [(mx, my - ms), (mx + ms * 0.87, my - ms * 0.5), (mx + ms * 0.87, my + ms * 0.5),
-               (mx, my + ms), (mx - ms * 0.87, my + ms * 0.5), (mx - ms * 0.87, my - ms * 0.5)]
-        pygame.draw.polygon(scene, (*col, int(235 * mark_a)), pts, 3)
-        for i, yy in enumerate((-0.34, 0, 0.34)):
-            ln = ms * (0.9 - i * 0.18)
-            pygame.draw.line(scene, (*col, int(215 * mark_a)),
-                             (int(mx - ln / 2), int(my + ms * yy)), (int(mx + ln / 2), int(my + ms * yy)), 3)
+        grow = _ease_out_back(clamp(p / 0.26, 0, 1))
+        ms = int(96 * (0.35 + 0.65 * grow))
+        rot = math.radians(-110 * (1 - grow))
+        mx = cx
+        my = cy - 78 - (1 - clamp(p / 0.22, 0, 1)) * 16
+        blit_brand_flower(scene, mx, my, ms, (255, 209, 102),
+                          alpha=255 * mark_a, rot=rot, glow=1.0)
 
     # название: ширина = наезд камеры, кегль пересчитывается, а не тянется
     base_w = min(WIDTH * 0.78, 900)
@@ -6418,6 +6498,28 @@ def _slider(surf, rect, value, font=None, label=None):
         surf.blit(txt, (rect.right + 14, rect.centery - txt.get_height() / 2))
 
 
+def _sel_glow(screen, r, t, color=GOLD):
+    """Мягкое пульсирующее свечение вокруг выбранной карточки (2.6.0).
+
+    Свечение строится из 7 тонких рамок с падающей прозрачностью — получается
+    градиент без размытия поверхности (оно стоило бы кадров на каждом кадре).
+    """
+    k = 0.5 + 0.5 * math.sin(t * 2.1)
+    reach = 3 + int(4 * k)
+    pad = reach + 4
+    halo = pygame.Surface((r.w + pad * 2, r.h + pad * 2), pygame.SRCALPHA)
+    base = int(10 + 16 * k)
+    for i in range(7):
+        f = 1.0 - i / 7.0            # 1 у карточки → 0 на краю свечения
+        a = int(base * f * f)
+        if a <= 0:
+            continue
+        grow = i
+        pygame.draw.rect(halo, (*color, a), (pad - grow, pad - grow, r.w + grow * 2, r.h + grow * 2),
+                         2, border_radius=16 + grow)
+    screen.blit(halo, (r.x - pad, r.y - pad), special_flags=pygame.BLEND_RGBA_ADD)
+
+
 def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo", settings=None, tab="play"):
     """Меню 2.0: ночной лес, вкладки «Играть / Настройки», карточки и золотая кнопка.
 
@@ -6450,7 +6552,12 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo", sett
     # ------------------------------------------------------------------ шапка
     title = fonts.big.render("ЭВРИКШОТ", True, (255, 246, 220))
     glow = fonts.big.render("ЭВРИКШОТ", True, (255, 188, 92))
-    tx, ty = 56, 22
+    # логотип в шапке: слева от названия, как в веб-версии; медленно «дышит»
+    bloom = 0.5 + 0.5 * math.sin(t * 0.9)
+    blit_brand_flower(screen, 86, 50, 52, (255, 209, 102),
+                      alpha=255, rot=math.radians(3 * math.sin(t * 0.5)),
+                      glow=0.3 + 0.3 * bloom)
+    tx, ty = 124, 22
     for off in ((4, 4), (-4, 4), (4, -4), (-4, -4)):
         sh = glow.copy()
         sh.set_alpha(70)
@@ -6473,6 +6580,14 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo", sett
         screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
 
     if tab == "play":
+        # живая подсветка выбранных карточек: тонкое «дыхание» рамки, одинаковое
+        # с веб-версией (там это CSS-анимация sel-glow)
+        for key, r in rects["modes"].items():
+            if key == mode:
+                _sel_glow(screen, r, t)
+        for key, r in rects["diffs"].items():
+            if key == difficulty:
+                _sel_glow(screen, r, t)
         _draw_menu_play(screen, fonts, rects, difficulty, mode, t, (settings or {}).get("map", "green"))
     else:
         _draw_menu_settings(screen, fonts, rects, settings or {})

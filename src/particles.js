@@ -9,6 +9,8 @@ export class Particles {
     this.active = [];
     for (let i = 0; i < max; i++) this.pool.push({});
     this.texts = [];
+    // волны (кольца) — отдельный список: их немного, рисовать их полотном дорого
+    this.waves = [];
   }
 
   spawn(x, y, opts = {}) {
@@ -59,6 +61,23 @@ export class Particles {
     }
   }
 
+  /**
+   * Расходящееся кольцо. Нужно там, где раньше хватало одной яркой точки:
+   * подбор лута, выстрел из дробовика, «поймал» щит. Одна волна — один
+   * дешёвый arc, поэтому в кадре их можно держать несколько.
+   */
+  wave(x, y, opts = {}) {
+    const life = opts.life ?? 0.38;
+    this.waves.push({
+      x, y, life, max: life,
+      r0: opts.r0 ?? 4,
+      r1: opts.r1 ?? 34,
+      width: opts.width ?? 2.4,
+      color: opts.color ?? '#ffd166',
+    });
+    if (this.waves.length > 24) this.waves.shift();
+  }
+
   text(x, y, str, color = '#fff', size = 14) {
     this.texts.push({ x, y, str, color, size, life: 0.9, max: 0.9, vy: -46 });
   }
@@ -81,6 +100,11 @@ export class Particles {
       p.y += p.vy * dt;
       p.rot += p.spin * dt;
     }
+    for (let i = this.waves.length - 1; i >= 0; i--) {
+      const w = this.waves[i];
+      w.life -= dt;
+      if (w.life <= 0) this.waves.splice(i, 1);
+    }
     for (let i = this.texts.length - 1; i >= 0; i--) {
       const t = this.texts[i];
       t.life -= dt;
@@ -88,6 +112,23 @@ export class Particles {
       t.vy *= Math.exp(-3 * dt);
       if (t.life <= 0) this.texts.splice(i, 1);
     }
+  }
+
+  /** Кольца рисуются до искр: искры летят поверх вспышки. */
+  drawWaves(ctx) {
+    if (!this.waves.length) return;
+    ctx.save();
+    for (const w of this.waves) {
+      const k = 1 - w.life / w.max;            // 0 → 1
+      const r = w.r0 + (w.r1 - w.r0) * (1 - (1 - k) ** 2); // быстро назад, мягко к концу
+      ctx.globalAlpha = (1 - k) ** 1.4;
+      ctx.strokeStyle = w.color;
+      ctx.lineWidth = Math.max(0.6, w.width * (1 - k));
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, r, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   draw(ctx) {
@@ -142,5 +183,6 @@ export class Particles {
   clear() {
     while (this.active.length) this.pool.push(this.active.pop());
     this.texts.length = 0;
+    this.waves.length = 0;
   }
 }

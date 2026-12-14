@@ -5,6 +5,7 @@ import { UI } from './ui.js';
 import { sfx } from './audio.js';
 import { TouchControls } from './touch.js';
 import { buildFavicons, iconPNG } from './icons.js';
+import { mountFlowerMarks } from './brand.js';
 import { registerServiceWorker, injectManifest, setupInstallPrompt, isIOS, isStandalone, isNativeApp } from './pwa.js';
 import { settings } from './settings.js';
 import { MenuUI } from './menu.js';
@@ -23,11 +24,14 @@ game.touchMode = false;
 settings.apply(game, renderer);
 game.particles.scale = renderer.particleScale ?? 1;
 
+// Логотип: цветок в меню и в заставке — один контур на все платформы.
+mountFlowerMarks();
+
 // ------------------------------------------------------------------ PWA
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.5.1');
+registerServiceWorker('2.6.0');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');

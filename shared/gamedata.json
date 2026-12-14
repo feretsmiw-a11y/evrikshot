@@ -219,5 +219,16 @@
       "icon": "fire",
       "weed": 1.25
     }
-  ]
+  ],
+  "brand": {
+    "_comment": "Логотип ЭВРИКШОТ — минималистичный цветок. Координаты в сетке 64×64, одинаковые на всех платформах: веб (SVG), ПК (pygame), иконки APK.",
+    "petals": 6,
+    "petalInner": 4.0,
+    "petalOuter": 26.0,
+    "petalWidth": 5.2,
+    "core": 5.5,
+    "petalColor": "#ffd166",
+    "petalColorDeep": "#f0a92e",
+    "coreColor": "#fff4d2"
+  }
 }
