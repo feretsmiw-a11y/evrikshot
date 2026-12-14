@@ -23,6 +23,13 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import pygame
 
+# Рядом с game.py лежат пиксельные модули (меню, пауза, итоги, заставка).
+# При запуске «как есть» каталог скрипта уже в sys.path, а при запуске из теста
+# (importlib.spec_from_file_location из другой папки) — нет, поэтому добавляем явно.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
 # --------------------------------------------------------------------------
 # Constants
 # --------------------------------------------------------------------------
@@ -3706,16 +3713,23 @@ def draw_build_icon(screen, piece, cx, cy, col):
 
 
 def draw_slot_badge(screen, rect, label, color=(232, 240, 250), dim=False, left=False):
-    """Бейдж клавиши в углу слота: тёмная плашка с тонкой обводкой."""
+    """Бейдж клавиши в углу слота — пиксельная клавиша 2.7.0 (как kbd в меню)."""
     f = _bar_font(11)
     txt = f.render(label, True, color if not dim else (128, 140, 158))
-    w = max(14, txt.get_width() + 8)
-    surf = pygame.Surface((w, 15), pygame.SRCALPHA)
-    pygame.draw.rect(surf, (8, 12, 20, 200), (0, 0, w, 15), border_radius=4)
-    pygame.draw.rect(surf, (255, 255, 255, 40), (0, 0, w, 15), 1, border_radius=4)
+    w = max(16, txt.get_width() + 10)
+    h = 16
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    # срез углов в 1 px, тёмная подложка, голубая рамка LINE и светлая верхняя грань
+    pygame.draw.rect(surf, (19, 31, 61, 235), (1, 0, w - 2, h))
+    pygame.draw.rect(surf, (19, 31, 61, 235), (0, 1, w, h - 2))
+    pygame.draw.rect(surf, (43, 66, 120, 255), (1, 0, w - 2, 1))
+    pygame.draw.rect(surf, (43, 66, 120, 255), (1, h - 1, w - 2, 1))
+    pygame.draw.rect(surf, (43, 66, 120, 255), (0, 1, 1, h - 2))
+    pygame.draw.rect(surf, (43, 66, 120, 255), (w - 1, 1, 1, h - 2))
+    pygame.draw.rect(surf, (4, 8, 18, 120), (2, h - 3, w - 4, 1))
     bx = rect.left + 3 if left else rect.right - w - 3
     screen.blit(surf, (bx, rect.top + 3))
-    screen.blit(txt, (bx + (w - txt.get_width()) / 2, rect.top + 4))
+    screen.blit(txt, (int(bx + (w - txt.get_width()) / 2), int(rect.top + 4)))
 
 
 _BAR_FONTS = {}
@@ -3740,19 +3754,35 @@ def _bar_underlay():
 
 
 def _bar_font(size, bold=True):
+    """Шрифт нижней панели: Handjet 2.7.0 (кегль HUD чуть крупнее системного)."""
     key = (size, bold)
     if key not in _BAR_FONTS:
-        _BAR_FONTS[key] = pygame.font.SysFont("dejavusans", size, bold=bold)
+        try:
+            import menu_pixel
+            _BAR_FONTS[key] = menu_pixel.font(max(11, int(round(size * 1.28))), 700 if bold else 500)
+        except Exception:      # noqa: BLE001
+            _BAR_FONTS[key] = pygame.font.SysFont("dejavusans", size, bold=bold)
     return _BAR_FONTS[key]
 
 
 class Fonts:
     def __init__(self):
-        self.big = pygame.font.SysFont("dejavusans", 54, bold=True)
-        self.title = pygame.font.SysFont("dejavusans", 34, bold=True)
-        self.mid = pygame.font.SysFont("dejavusans", 20, bold=True)
-        self.small = pygame.font.SysFont("dejavusans", 15, bold=True)
-        self.tiny = pygame.font.SysFont("dejavusans", 12, bold=True)
+        # Пиксельный Handjet 2.7.0 — тот же шрифт, что в меню и в вебе.
+        # Если объединённый TTF не нашёлся (старая сборка), тихо откатываемся
+        # на системный DejaVu, чтобы игра всё равно запустилась.
+        import menu_pixel
+        try:
+            self.big = menu_pixel.font(54, 700)
+            self.title = menu_pixel.font(42, 700)
+            self.mid = menu_pixel.font(24, 700)
+            self.small = menu_pixel.font(18, 500)
+            self.tiny = menu_pixel.font(15, 500)
+        except Exception:      # noqa: BLE001
+            self.big = pygame.font.SysFont("dejavusans", 54, bold=True)
+            self.title = pygame.font.SysFont("dejavusans", 34, bold=True)
+            self.mid = pygame.font.SysFont("dejavusans", 20, bold=True)
+            self.small = pygame.font.SysFont("dejavusans", 15, bold=True)
+            self.tiny = pygame.font.SysFont("dejavusans", 12, bold=True)
 
 
 class View:
@@ -5076,12 +5106,12 @@ class View:
         if surf.get_width() <= max_w:
             return surf
         for size in (14, 13, 12, 11, 10):
-            small = pygame.font.SysFont("dejavusans", size, bold=True)
+            small = _bar_font(size)
             surf = small.render(text, True, color)
             if surf.get_width() <= max_w:
                 return surf
         # обрезаем по символам и добавляем «…»
-        tiny = pygame.font.SysFont("dejavusans", 10, bold=True)
+        tiny = _bar_font(10)
         for cut in range(len(text) - 1, 0, -1):
             surf = tiny.render(text[:cut].rstrip() + "…", True, color)
             if surf.get_width() <= max_w:
@@ -5409,11 +5439,16 @@ class View:
             text = entry["text"]
             surf = self.fonts.small.render(text, True, entry["color"])
             surf.set_alpha(int(255 * min(1.0, k * 2)))
-            panel = pygame.Surface((surf.get_width() + 22, 26), pygame.SRCALPHA)
-            pygame.draw.rect(panel, (10, 16, 26, int(165 * min(1.0, k * 2))),
-                             (0, 0, panel.get_width(), 26), border_radius=7)
-            pygame.draw.rect(panel, (*entry["color"], int(90 * k)), (0, 0, panel.get_width(), 26), 1,
-                             border_radius=7)
+            # пиксельная плашка киллфида: срез углов в 2 px, рамка цвета события
+            pw = surf.get_width() + 22
+            pa = int(170 * min(1.0, k * 2))
+            panel = pygame.Surface((pw, 26), pygame.SRCALPHA)
+            rect_cut = lambda col, r: (
+                pygame.draw.rect(panel, col, (2, r[1], pw - 4, r[3])),
+                pygame.draw.rect(panel, col, (0, r[1] + 2, pw, r[3] - 4)))
+            rect_cut((10, 16, 32, pa), (0, 0, pw, 26))
+            for edge in ((2, 0, pw - 4, 2), (2, 24, pw - 4, 2), (0, 2, 2, 22), (pw - 2, 2, 2, 22)):
+                pygame.draw.rect(panel, (*entry["color"], int(110 * k)), edge)
             panel.blit(surf, (11, 5))
             self.screen.blit(panel, (WIDTH - panel.get_width() - 20, y))
             y += 30
@@ -5444,23 +5479,41 @@ class View:
         game.popups = [p for p in game.popups if now - p["t"] < p["life"]]
 
     def panel(self, rect, radius=12, color=(12, 18, 28, 190)):
-        surf = pygame.Surface((rect[2], rect[3]), pygame.SRCALPHA)
-        pygame.draw.rect(surf, color, (0, 0, rect[2], rect[3]), border_radius=radius)
-        pygame.draw.rect(surf, (255, 255, 255, 34), (0, 0, rect[2], rect[3]), 1, border_radius=radius)
-        self.screen.blit(surf, (rect[0], rect[1]))
+        """Пиксельная плашка HUD 2.7.0: тёмная заливка, двухслойная рамка, срез углов.
+
+        Сигнатура прежняя (rect, radius, rgba-цвет), но форма и цвета теперь из
+        палитры PixelScene: скругления заменены на срез в один «пиксель» (2 px),
+        рамка — LINE + светлая грань сверху, как у карточек меню.
+        """
+        import menu_pixel as MP
+        x, y, w, h = (int(round(v)) for v in rect)
+        if w <= 0 or h <= 0:
+            return
+        alpha = max(0, min(255, int(color[3]))) if len(color) > 3 else 255
+        fill = (10, 16, 32)
+        cut = 2 if radius >= 6 else 1
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        a_fill = min(alpha, 205)
+        # срез углов: центральный прямоугольник + две полосы
+        pygame.draw.rect(surf, (*fill, a_fill), (cut, 0, w - cut * 2, h))
+        pygame.draw.rect(surf, (*fill, a_fill), (0, cut, w, h - cut * 2))
+        a_sh = min(255, alpha + 60)
+        pygame.draw.rect(surf, (*MP.LINE, a_sh), (cut, 0, w - cut * 2, 2))
+        pygame.draw.rect(surf, (*MP.LINE, a_sh), (cut, h - 2, w - cut * 2, 2))
+        pygame.draw.rect(surf, (*MP.LINE, a_sh), (0, cut, 2, h - cut * 2))
+        pygame.draw.rect(surf, (*MP.LINE, a_sh), (w - 2, cut, 2, h - cut * 2))
+        pygame.draw.rect(surf, (255, 255, 255, 16), (cut + 2, 2, w - cut * 2 - 4, 1))
+        self.screen.blit(surf, (x, y))
 
     def draw_hotbar(self, game, p):
-        """Нижняя панель: шесть равных ячеек в ряд + полоса материалов."""
+        """Нижняя панель 2.7.0: шесть квадратных ячеек с пиксельной рамкой + материалы."""
         lay = bottom_bar_layout()
         cell, x0, y0 = lay["cell"], lay["x0"], lay["y"]
         u = _bar_underlay()
         self.screen.blit(u, (0, HEIGHT - 190))
 
         pr = lay["panel"]
-        pad = pygame.Surface((pr.width, pr.height), pygame.SRCALPHA)
-        pygame.draw.rect(pad, (10, 15, 24, 176), (0, 0, pr.width, pr.height), border_radius=16)
-        pygame.draw.rect(pad, (255, 255, 255, 26), (0, 0, pr.width, pr.height), 1, border_radius=16)
-        self.screen.blit(pad, pr.topleft)
+        self.panel((pr.x, pr.y, pr.width, pr.height), 10, (10, 15, 25, 190))
 
         kinds = [("pickaxe", None), ("weapon", p.weapons[0]), ("weapon", p.weapons[1]),
                  ("build", None), ("medkit", None), ("shield", None)]
@@ -5468,30 +5521,41 @@ class View:
                    p.picking == "weapon" and p.slot == 0 and not p.build_mode,
                    p.picking == "weapon" and p.slot == 1 and not p.build_mode,
                    p.build_mode, False, False]
+        mx, my = pygame.mouse.get_pos()
         for i, (kind, gun) in enumerate(kinds):
             r = pygame.Rect(lay["slots"][i]["x"], y0, cell, cell)
             active = actives[i]
-            accent = GOLD if active else (255, 255, 255, 34)
+            accent = GOLD if active else (56, 80, 132)
             if kind == "medkit":
-                accent = (*GREEN, 210) if p.items.get("medkit", 0) else (255, 255, 255, 26)
+                accent = GREEN if p.items.get("medkit", 0) else (44, 62, 104)
             elif kind == "shield":
-                accent = (*BLUE, 210) if p.items.get("shield", 0) else (255, 255, 255, 26)
+                accent = BLUE if p.items.get("shield", 0) else (44, 62, 104)
+            hovered = (not active) and r.collidepoint(mx, my)
             face = pygame.Surface((cell, cell), pygame.SRCALPHA)
-            pygame.draw.rect(face, (16, 22, 33, 246), (0, 0, cell, cell), border_radius=11)
+            base = (24, 38, 80, 244) if not active else (32, 50, 104, 244)
+            if hovered:
+                base = (30, 46, 94, 244)
+            pygame.draw.rect(face, base, (2, 0, cell - 4, cell))
+            pygame.draw.rect(face, base, (0, 2, cell, cell - 4))
             if gun:
-                tint = pygame.Surface((cell, cell), pygame.SRCALPHA)
-                pygame.draw.rect(tint, (*shade(gun.color, -0.35), 92), (0, 0, cell, cell),
-                                 border_radius=11)
-                face.blit(tint, (0, 0))
-            thick = 2 if (active or kind in ("medkit", "shield")) else 1
-            pygame.draw.rect(face, accent, (0, 0, cell, cell), thick, border_radius=11)
-            self.screen.blit(face, r.topleft)
+                # тонировка под цвет оружия — нижняя половина ячейки
+                tint = pygame.Surface((cell - 4, cell // 2), pygame.SRCALPHA)
+                tint.fill((*shade(gun.color, -0.35), 96))
+                face.blit(tint, (2, cell // 2))
             if active:
-                gl = pygame.Surface((cell, cell // 2), pygame.SRCALPHA)
-                pygame.draw.rect(gl, (*GOLD, 44), (0, 0, cell, cell // 2), border_radius=11)
-                self.screen.blit(gl, r.topleft)
+                pygame.draw.rect(face, (*GOLD, 52), (2, 2, cell - 4, 12))
+                pygame.draw.rect(face, (255, 244, 200, 120), (4, 2, cell - 8, 1))
+            thick = 2 if (active or kind in ("medkit", "shield")) else 2
+            fcol = (*accent, 255) if (active or kind in ("medkit", "shield") or hovered) else (43, 66, 120, 255)
+            pygame.draw.rect(face, fcol, (2, 0, cell - 4, thick))
+            pygame.draw.rect(face, fcol, (2, cell - thick, cell - 4, thick))
+            pygame.draw.rect(face, fcol, (0, 2, thick, cell - 4))
+            pygame.draw.rect(face, fcol, (cell - thick, 2, thick, cell - 4))
+            if hovered:
+                pygame.draw.rect(face, (255, 255, 255, 46), (4, 3, cell - 8, 1))
+            self.screen.blit(face, r.topleft)
 
-            icon_cy = r.top + 3 + 20
+            icon_cy = r.top + 23
             if kind == "pickaxe":
                 draw_pickaxe_icon(self.screen, r.centerx, icon_cy, 0.95)
                 _slot_label(self.screen, r, "КИРКА", (196, 208, 226))
@@ -5501,10 +5565,10 @@ class View:
                     icon_scale = min(1.02, 40 / max(1, natural))
                     draw_gun_icon(self.screen, gun.id, r.centerx, icon_cy, gun.color,
                                   scale=icon_scale)
-                    strip = pygame.Rect(r.x + 5, r.bottom - 22, cell - 10, 17)
+                    strip = pygame.Rect(r.x + 5, r.bottom - 23, cell - 10, 17)
                     sp = pygame.Surface((strip.width, strip.height), pygame.SRCALPHA)
-                    pygame.draw.rect(sp, (6, 9, 15, 205), (0, 0, strip.width, strip.height),
-                                     border_radius=5)
+                    pygame.draw.rect(sp, (7, 12, 24, 220), (0, 0, strip.width, strip.height))
+                    pygame.draw.rect(sp, (43, 66, 120, 255), (0, 0, strip.width, 1))
                     self.screen.blit(sp, strip.topleft)
                     mag_s, res_s = _ammo_pair(gun.mag, p.ammo, strip.width - 10,
                                               low=p.ammo <= 15)
@@ -5512,10 +5576,10 @@ class View:
                     self.screen.blit(res_s, (strip.right - res_s.get_width() - 4, strip.y + 3))
                     if p.reloading and p.weapon is gun:
                         k = clamp(1 - p.reload_t / max(0.01, gun.reload), 0, 1)
-                        pygame.draw.rect(self.screen, (28, 38, 54),
-                                         (r.x + 7, r.bottom - 5, cell - 14, 3), border_radius=2)
-                        pygame.draw.rect(self.screen, (154, 208, 255),
-                                         (r.x + 7, r.bottom - 5, (cell - 14) * k, 3), border_radius=2)
+                        pygame.draw.rect(self.screen, (26, 38, 70),
+                                         (r.x + 7, r.bottom - 5, cell - 14, 3))
+                        pygame.draw.rect(self.screen, (127, 212, 255),
+                                         (r.x + 7, r.bottom - 5, max(1, int((cell - 14) * k)), 3))
                 else:
                     empty = _bar_font(9).render("ПУСТО", True, (94, 106, 124))
                     self.screen.blit(empty, (r.centerx - empty.get_width() / 2, icon_cy - 5))
@@ -5537,20 +5601,14 @@ class View:
                         (kind == "shield" and p.use_kind == "shield")
                 if using and p.use_t > 0:
                     k = clamp(1 - p.use_t / 1.5, 0, 1)
-                    pygame.draw.rect(self.screen, (28, 38, 54),
-                                     (r.x + 7, r.bottom - 5, cell - 14, 3), border_radius=2)
-                    pygame.draw.rect(self.screen, col, (r.x + 7, r.bottom - 5, (cell - 14) * k, 3),
-                                     border_radius=2)
+                    pygame.draw.rect(self.screen, (26, 38, 70),
+                                     (r.x + 7, r.bottom - 5, cell - 14, 3))
+                    pygame.draw.rect(self.screen, col,
+                                     (r.x + 7, r.bottom - 5, max(1, int((cell - 14) * k)), 3))
 
             draw_slot_badge(self.screen, r, lay["slots"][i]["key"],
                             accent if kind in ("medkit", "shield") else
                             (GOLD if active else (232, 240, 250)))
-            mx, my = pygame.mouse.get_pos()
-            if not active and r.collidepoint(mx, my):
-                hover = pygame.Surface((cell, cell), pygame.SRCALPHA)
-                pygame.draw.rect(hover, (255, 255, 255, 26), (0, 0, cell, cell), border_radius=11)
-                pygame.draw.rect(hover, (255, 255, 255, 90), (0, 0, cell, cell), 1, border_radius=11)
-                self.screen.blit(hover, r.topleft)
 
         # материалы: полоса ровно под рядом ячеек
         self.draw_mats_block(p, lay["mats"])
@@ -5567,10 +5625,7 @@ class View:
     def draw_mats_block(self, p, m):
         """Полоса материалов: три равных сегмента с иконкой, числом и запасом."""
         box = pygame.Rect(m["x"], m["y"], m["w"], m["h"])
-        bg = pygame.Surface((box.width, box.height), pygame.SRCALPHA)
-        pygame.draw.rect(bg, (8, 12, 20, 140), (0, 0, box.width, box.height), border_radius=10)
-        pygame.draw.rect(bg, (255, 255, 255, 22), (0, 0, box.width, box.height), 1, border_radius=10)
-        self.screen.blit(bg, box.topleft)
+        self.panel((box.x, box.y, box.width, box.height), 8, (8, 12, 20, 150))
 
         tot_w = 64
         seg_w = (box.width - tot_w) / 3
@@ -5582,10 +5637,8 @@ class View:
             seg = pygame.Rect(round(box.x + i * seg_w), box.y, round(seg_w), box.height)
             if active:
                 hi = pygame.Surface((seg.width - 8, seg.height - 4), pygame.SRCALPHA)
-                pygame.draw.rect(hi, (*col, 26), (0, 0, seg.width - 8, seg.height - 4),
-                                 border_radius=8)
-                pygame.draw.rect(hi, (*col, 150), (0, 0, seg.width - 8, seg.height - 4), 1,
-                                 border_radius=8)
+                hi.fill((*col, 30))
+                pygame.draw.rect(hi, (*col, 190), hi.get_rect(), 1)
                 self.screen.blit(hi, (seg.x + 4, seg.y + 2))
             if i:
                 pygame.draw.line(self.screen, (255, 255, 255, 20), (seg.x, seg.y + 7),
@@ -5621,10 +5674,9 @@ class View:
             self.screen.blit(num, (gx + 18, seg.y + 2))
             self.screen.blit(lab, (gx + 18, seg.y + 15))
             bar = pygame.Rect(round(gx), seg.bottom - 6, round(group_w), 3)
-            pygame.draw.rect(self.screen, (26, 33, 45), bar, border_radius=2)
+            pygame.draw.rect(self.screen, (26, 38, 70), bar)
             if k > 0:
-                pygame.draw.rect(self.screen, col, (bar.x, bar.y, max(2, bar.width * k), bar.height),
-                                 border_radius=2)
+                pygame.draw.rect(self.screen, col, (bar.x, bar.y, max(2, int(bar.width * k)), bar.height))
 
         # итог справа: своей ячейкой, по центру
         tot = _bar_font(14).render(str(p.mats), True, GOLD)
@@ -5640,31 +5692,26 @@ class View:
         bw, bh = 236, 20
         bx, by = 18, HEIGHT - 2 * bh - 18
         box = pygame.Rect(bx, by, bw, bh * 2 + 12)
-        pl = pygame.Surface((box.width, box.height), pygame.SRCALPHA)
-        pygame.draw.rect(pl, (10, 15, 24, 172), (0, 0, box.width, box.height), border_radius=12)
-        pygame.draw.rect(pl, (255, 255, 255, 26), (0, 0, box.width, box.height), 1, border_radius=12)
-        self.screen.blit(pl, box.topleft)
-        rows = (("hp", p.hp, p.max_hp, (71, 209, 104), (94, 224, 122)),
-                ("shield", p.shield, p.max_shield, (47, 134, 246), (110, 186, 255)))
+        self.panel((box.x, box.y, box.width, box.height), 10, (10, 15, 24, 190))
+        rows = (("hp", p.hp, p.max_hp, (74, 222, 128), (134, 239, 172)),
+                (("shield"), p.shield, p.max_shield, (56, 189, 248), (127, 212, 255)))
         for i, (kind, val, mx, col, hi) in enumerate(rows):
-            ry = by + 7 + i * (bh + 5)
+            ry = by + 8 + i * (bh + 4)
             label = "ХП" if kind == "hp" else "ЩИТ"
-            lb = _bar_font(9).render(label, True, shade(hi, 0.3))
-            self.screen.blit(lb, (bx + 8, ry + 5))
-            tx0 = bx + 8 + lb.get_width() + 6
-            track_w = bx + bw - tx0 - 44
-            pygame.draw.rect(self.screen, (24, 32, 44), (tx0, ry + 5, track_w, 10), border_radius=5)
+            lb = _bar_font(10).render(label, True, shade(hi, 0.25))
+            self.screen.blit(lb, (bx + 9, ry + 4))
+            tx0 = bx + 9 + lb.get_width() + 6
+            track_w = bx + bw - tx0 - 46
+            # трек — плоский пиксельный, с рамкой LINE
+            pygame.draw.rect(self.screen, (22, 34, 74), (tx0, ry + 4, track_w, 12))
+            pygame.draw.rect(self.screen, (43, 66, 120), (tx0, ry + 4, track_w, 12), 1)
             k = clamp(val / max(1, mx), 0, 1)
             if k > 0:
-                fill = pygame.Surface((track_w, 10), pygame.SRCALPHA)
-                pygame.draw.rect(fill, col, (0, 0, track_w, 10), border_radius=5)
-                glow = pygame.Surface((track_w, 10), pygame.SRCALPHA)
-                pygame.draw.rect(glow, (*hi, 120), (0, 0, track_w, 4), border_radius=5)
-                fill.blit(glow, (0, 0))
-                sub = fill.subsurface(pygame.Rect(0, 0, max(3, int(track_w * k)), 10)).copy()
-                self.screen.blit(sub, (tx0, ry + 5))
-            num = _bar_font(13).render(str(int(val)), True, WHITE if k > 0 else (140, 152, 170))
-            self.screen.blit(num, (bx + bw - num.get_width() - 9, ry + 2))
+                wfill = max(4, int((track_w - 4) * k))
+                pygame.draw.rect(self.screen, col, (tx0 + 2, ry + 6, wfill, 8))
+                pygame.draw.rect(self.screen, hi, (tx0 + 2, ry + 6, wfill, 2))
+            num = _bar_font(14).render(str(int(val)), True, WHITE if k > 0 else (140, 152, 170))
+            self.screen.blit(num, (bx + bw - num.get_width() - 9, ry + 1))
 
     def draw_active_weapon_info(self, p, lay):
         """Название и редкость активного оружия над нижней панелью."""
@@ -5712,7 +5759,7 @@ class View:
         lbl2 = f.tiny.render("УБИЙСТВ", True, MUTED)
         self.screen.blit(lbl2, (col_r - lbl2.get_width() / 2, pill_y + 36))
         for sx in (pill_x + col_w, pill_x + col_w * 2):
-            pygame.draw.line(self.screen, (60, 74, 92), (sx, pill_y + 9), (sx, pill_y + pill_h - 9), 1)
+            pygame.draw.line(self.screen, (43, 66, 120), (sx, pill_y + 9), (sx, pill_y + pill_h - 9), 2)
 
         # правая часть: шторм + опыт + рывок
         rx0 = pill_x + col_w * 2 + 12
@@ -5730,14 +5777,16 @@ class View:
         self.screen.blit(lvl_txt, (rx1 - lvl_txt.get_width(), pill_y + 6))
         k = (1 - s["timer"] / phase["wait"] if s["state"] == "wait"
              else 1 - s["timer"] / max(0.01, s["shrink_dur"]))
-        pygame.draw.rect(self.screen, (26, 24, 40), (rx0, pill_y + 20, rw, 4), border_radius=2)
+        # полосы — плоские пиксельные, с тёмным треком и светлой гранью
+        pygame.draw.rect(self.screen, (26, 34, 74), (rx0, pill_y + 19, rw, 6))
         pygame.draw.rect(self.screen, (159, 124, 255) if s["state"] == "wait" else (255, 124, 224),
-                         (rx0, pill_y + 20, rw * clamp(k, 0, 1), 4), border_radius=2)
+                         (rx0, pill_y + 19, max(1, int(rw * clamp(k, 0, 1))), 6))
         need = self.xp_need(game, p)
-        pygame.draw.rect(self.screen, (26, 34, 48), (rx0, pill_y + 28, rw, 4), border_radius=2)
+        pygame.draw.rect(self.screen, (26, 34, 74), (rx0, pill_y + 28, rw, 6))
         pygame.draw.rect(self.screen, (255, 209, 102),
-                         (rx0, pill_y + 28, rw * clamp(p.xp / max(1.0, need), 0, 1), 4),
-                         border_radius=2)
+                         (rx0, pill_y + 28, max(1, int(rw * clamp(p.xp / max(1.0, need), 0, 1))), 6))
+        pygame.draw.rect(self.screen, (255, 240, 180),
+                         (rx0, pill_y + 28, max(1, int(rw * clamp(p.xp / max(1.0, need), 0, 1))), 2))
         xp_txt = _bar_font(9).render(f"{int(p.xp)} / {int(need)}", True, (150, 168, 190))
         self.screen.blit(xp_txt, (rx0, pill_y + 38))
         ready = 1 - clamp(p.dash_cd / 1.6, 0, 1)
@@ -5783,7 +5832,7 @@ class View:
         # minimap
         size = top["minimap"].width
         mx, my = top["minimap"].left, top["minimap"].top
-        self.panel((mx - 6, my - 6, size + 12, size + 12), 12, (10, 16, 24, 190))
+        self.panel((mx - 6, my - 6, size + 12, size + 12), 10, (10, 16, 24, 190))
         scale = size / MAP_W
         w_winter = getattr(game.world, "winter", False)
         w_night = getattr(game.world, "night", False)
@@ -5991,39 +6040,59 @@ def blit_brand_flower(screen, cx, cy, size, color, alpha=255, rot=0.0, glow=0,
 
 
 def menu_layout():
-    """Геометрия меню 2.0: шапка, вкладки, сетка режимов 2×2, сложность, кнопка Играть.
+    """Геометрия пиксельного меню 2.7.0 — та же раскладка, что в веб-версии.
 
-    Всё считается от WIDTH/HEIGHT, поэтому меню остаётся на месте при любом
-    размере окна и в полноэкранном режиме (pygame.SCALED масштабирует кадр).
+    Слева сверху — сетка режимов 2×2, под ней панель управления клавишами;
+    справа — сложность, карта и кнопка «ИГРАТЬ» с бейджами. Все числа считаются
+    от WIDTH/HEIGHT, поэтому меню стоит на месте в полноэкранном режиме
+    (pygame.SCALED масштабирует кадр целиком).
     """
-    left, right = 60, WIDTH - 60
-    tab_w, tab_h = 138, 40
+    left, right = 50, WIDTH - 50
+    tab_y, tab_h = 18, 36
     tabs = {
-        "play": pygame.Rect(right - tab_w * 2 - 10, 30, tab_w, tab_h),
-        "settings": pygame.Rect(right - tab_w, 30, tab_w, tab_h),
+        "play": pygame.Rect(right - 202 + 6, tab_y, 78, tab_h),
+        "settings": pygame.Rect(right - 202 + 6 + 84, tab_y, 108, tab_h),
     }
-    top = 184
-    col_w, col_h, gap = 320, 92, 14
+
+    # левая колонка: режимы + управление
+    mode_w, mode_h, gap = 337, 81, 14
+    mode_top = 149
     modes = {}
     for i, key in enumerate(MENU_MODE_KEYS):
         col, row = i % 2, i // 2
-        modes[key] = pygame.Rect(left + col * (col_w + 20), top + row * (col_h + gap), col_w, col_h)
-    diff_x = 760
+        modes[key] = pygame.Rect(left + col * (mode_w + 14),
+                                 mode_top + row * (mode_h + gap), mode_w,
+                                 mode_h if row == 0 else mode_h - 3)
+
+    controls = pygame.Rect(left, 507, right - 475 - 16 - left, 109)
+    controls.bottom = min(controls.bottom, HEIGHT - 76)
+    controls.height = max(90, controls.bottom - controls.y)
+
+    # правая колонка: сложность, карта, запуск
+    diff_x = 755
     diff_w = right - diff_x
     diffs = {}
     for i, key in enumerate(MENU_DIFF_KEYS):
-        diffs[key] = pygame.Rect(diff_x, top + 24 + i * 78, diff_w, 66)
-    play = pygame.Rect(diff_x, top + 24 + 3 * 78 + 8, diff_w, 96)
-    # карты (2.3.0): третья строка под режимами, ровно как в веб-версии
+        diffs[key] = pygame.Rect(diff_x, 147 + i * 69, diff_w, 62)
+
     maps = {}
-    map_top = top + 2 * (col_h + gap) + 26
-    map_w = (col_w * 2 + 20 - 2 * gap) // 3
-    for i, key in enumerate(MAP_SEASONS):
-        maps[key] = pygame.Rect(left + i * (map_w + gap), map_top, map_w, 86)
-    tips = pygame.Rect(left, map_top + 100, col_w * 2 + 20, HEIGHT - 96 - (map_top + 100) - 8)
-    done = pygame.Rect(right - 190, HEIGHT - 96, 190, 54)
-    return dict(tabs=tabs, modes=modes, diffs=diffs, play=play, tips=tips, maps=maps, done=done,
-                settings=pygame.Rect(left, top - 10, WIDTH - left * 2, HEIGHT - top - 90))
+    map_y = 400
+    map_ids = _map_ids()
+    n_maps = max(1, len(map_ids))
+    mgap = 8
+    map_w = (diff_w - (n_maps - 1) * mgap) // n_maps
+    for i, key in enumerate(map_ids):
+        maps[key] = pygame.Rect(diff_x + i * (map_w + mgap), map_y, map_w, 101)
+
+    play = pygame.Rect(diff_x, 541, diff_w, 69)
+    launch = pygame.Rect(diff_x, 505, diff_w, 105)
+    foot = pygame.Rect(left, HEIGHT - 88 + 62, right - left, 17)
+
+    return dict(tabs=tabs, modes=modes, diffs=diffs, play=play, maps=maps,
+                controls=controls, tips=controls, launch=launch, foot=foot,
+                done=pygame.Rect(right - 214, HEIGHT - 84, 214, 40),
+                settings=pygame.Rect(left, 104, right - left, 580))
+
 
 
 # --- настройки: строки и переключатели ---------------------------------------
@@ -6056,33 +6125,40 @@ def hud_top_geometry():
 
 
 def settings_rows():
-    """Интерактивные элементы вкладки «Настройки»: (id, rect, вид).
+    """Интерактивные элементы вкладки «Настройки» 2.7.0: (id, rect, вид).
 
-    Координаты — единственный источник истины: и отрисовка (_draw_menu_settings),
-    и попадание мышью, и перетаскивание ползунков берут прямоугольники отсюда.
+    Две колонки по 580 px: слева звук, графика и клавиши в бою; справа
+    управление, плавность и блок матча. Координаты — единственный источник
+    истины: отрисовка (menu_pixel.draw_settings), попадание мышью
+    (settings_hit) и перетаскивание ползунков (_slider_value) берут
+    прямоугольники отсюда.
     """
-    area = menu_layout()["settings"]
-    x0, y0 = area.x + 24, area.y + 20
-    return [
-        ("volume", pygame.Rect(x0 + 150, y0 + 34, 240, 18), "slider"),
-        ("muted", pygame.Rect(x0 + 150, y0 + 74, 64, 30), "switch"),
-        ("show_fps", pygame.Rect(x0 + 150, y0 + 118, 64, 30), "switch"),
-        ("sensitivity", pygame.Rect(x0 + 520 + 180, y0 + 34, 200, 18), "slider"),
-        ("aim_assist", pygame.Rect(x0 + 520 + 180, y0 + 74, 64, 30), "switch"),
-        ("screen_shake", pygame.Rect(x0 + 520 + 180, y0 + 118, 64, 30), "switch"),
-        ("quality:low", pygame.Rect(x0 + 110, y0 + 172, 88, 34), "seg"),
-        ("quality:medium", pygame.Rect(x0 + 110 + 96, y0 + 172, 88, 34), "seg"),
-        ("quality:high", pygame.Rect(x0 + 110 + 192, y0 + 172, 88, 34), "seg"),
-        ("post_fx", pygame.Rect(x0 + 110, y0 + 208, 64, 30), "switch"),
-        ("detail", pygame.Rect(x0 + 336, y0 + 208, 64, 30), "switch"),
-        # порядок и ширина совпадают с циклом отрисовки в _draw_menu_settings
-        ("fps:0", pygame.Rect(x0 + 110, y0 + 250, 88, 30), "seg"),
-        ("fps:30", pygame.Rect(x0 + 110 + 92, y0 + 250, 78, 30), "seg"),
-        ("fps:60", pygame.Rect(x0 + 110 + 170, y0 + 250, 78, 30), "seg"),
-        ("fps:120", pygame.Rect(x0 + 110 + 248, y0 + 250, 78, 30), "seg"),
-        ("reset", pygame.Rect(x0, y0 + 350, 214, 34), "button"),
-        ("done", pygame.Rect(area.right - 214, area.bottom - 58, 190, 40), "button"),
+    lx, rx = 66, 666
+    rows = [
+        # --- звук (лев. колонка, y 104..244)
+        ("volume", pygame.Rect(lx + 134, 138, 300, 18), "slider"),
+        ("muted", pygame.Rect(lx + 134, 170, 64, 30), "switch"),
+        ("show_fps", pygame.Rect(lx + 134, 206, 64, 30), "switch"),
+        # --- управление (прав. колонка, y 104..244)
+        ("sensitivity", pygame.Rect(rx + 194, 138, 220, 18), "slider"),
+        ("aim_assist", pygame.Rect(rx + 194, 170, 64, 30), "switch"),
+        ("screen_shake", pygame.Rect(rx + 194, 206, 64, 30), "switch"),
+        # --- графика (лев. колонка, y 254..474)
+        ("quality:low", pygame.Rect(lx + 134, 290, 100, 32), "seg"),
+        ("quality:medium", pygame.Rect(lx + 242, 290, 100, 32), "seg"),
+        ("quality:high", pygame.Rect(lx + 350, 290, 100, 32), "seg"),
+        ("post_fx", pygame.Rect(lx + 134, 336, 64, 30), "switch"),
+        ("detail", pygame.Rect(lx + 134, 378, 64, 30), "switch"),
+        ("fps:0", pygame.Rect(lx + 134, 418, 154, 30), "seg"),
+        ("fps:30", pygame.Rect(lx + 296, 418, 70, 30), "seg"),
+        ("fps:60", pygame.Rect(lx + 374, 418, 70, 30), "seg"),
+        ("fps:120", pygame.Rect(lx + 452, 418, 70, 30), "seg"),
+        # --- матч (прав. колонка, y 404..636)
+        ("reset", pygame.Rect(rx, 574, 250, 36), "button"),
+        # --- общая кнопка «Назад к игре»
+        ("done", pygame.Rect(50, 646, 1180, 38), "button"),
     ]
+    return rows
 
 
 def settings_hit(x, y):
@@ -6165,711 +6241,25 @@ def _apply_hotbar_click(game, hit):
 # --------------------------------------------------------------------------
 # Вступление: камера летит сквозь карту к сундуку, он открывается
 # --------------------------------------------------------------------------
-def _intro_cache():
-    """Фон вступления: ночная поляна, дорога в стороне, лес по краям.
-
-    Всё рисуется один раз и живёт в _MENU_CACHE — кадр вступления стоит
-    столько же, сколько обычный спрайт-блит.
-    """
-    cache = _MENU_CACHE.get("intro")
-    if cache is not None:
-        return cache
-    w, h = 1280, 960
-    far = pygame.Surface((w, h))
-    small = pygame.Surface((16, 12), pygame.SRCALPHA)
-    for y in range(12):
-        for x in range(16):
-            k = 1 - (abs(x - 7.5) / 11 + abs(y - 5.5) / 9) * 0.7
-            small.set_at((x, y), (int(20 + 34 * k), int(40 + 46 * k), int(44 + 34 * k)))
-    far.blit(pygame.transform.smoothscale(small, (w, h)), (0, 0))
-    rnd = random.Random(4242)
-    # трава: короткие штрихи, к центру поляны светлее
-    for _ in range(11000):
-        x, y = rnd.randrange(w), rnd.randrange(h)
-        k = 1 - (abs(x - w / 2) / (w / 2) + abs(y - h / 2) / (h / 2)) * 0.5
-        col = (int(22 + 30 * k), int(46 + 44 * k), int(46 + 30 * k))
-        pygame.draw.line(far, col, (x, y), (x + rnd.randint(-2, 2), y - rnd.randint(2, 6)), 1)
-    # дорога уходит влево-вверх, поляна остаётся чистой
-    pts = [(w * 0.26 + math.sin(i * 0.7) * 70, h + 40 - i * 120) for i in range(0, 12)]
-    road = pygame.Surface((w, h), pygame.SRCALPHA)
-    pygame.draw.lines(road, (86, 78, 62, 225), False, pts, 150)
-    pygame.draw.lines(road, (118, 106, 82, 245), False, pts, 104)
-    pygame.draw.lines(road, (142, 128, 98, 255), False, pts, 44)
-    far.blit(road, (0, 0))
-    # лес по краям: слои крон, уходящие в темноту
-    for depth in range(3):
-        k = 0.5 + depth * 0.3
-        for _ in range(40):
-            side = rnd.choice((-1, 1))
-            px = w / 2 + side * rnd.uniform(500, 860)
-            py = rnd.uniform(-90, h + 90)
-            rr = rnd.randint(90, 190)
-            col = (int(10 * k), int(26 * k), int(26 * k))
-            for g in range(4):
-                pygame.draw.circle(far, col, (int(px + g * 6), int(py + g * 4)), int(rr * (1 - g * 0.2)))
-    # у основания крон — тени на траве
-    for _ in range(26):
-        a0 = rnd.uniform(0, math.tau)
-        d0 = rnd.uniform(420, 660)
-        cx_ = w / 2 + math.cos(a0) * d0
-        cy_ = h / 2 + math.sin(a0) * d0 * 0.8
-        pygame.draw.ellipse(far, (14, 30, 28), (cx_ - 90, cy_ - 26, 180, 52))
-    # дымка сверху и снизу
-    for top in (True, False):
-        fog = pygame.Surface((w, 300), pygame.SRCALPHA)
-        for y in range(300):
-            al = int(180 * (1 - y / 300) ** 2)
-            pygame.draw.line(fog, (8, 16, 22, al), (0, y), (w, y))
-        if not top:
-            fog = pygame.transform.flip(fog, False, True)
-        far.blit(fog, (0, 0 if top else h - 300))
-    # мягкая радиальная виньетка
-    vig = pygame.Surface((64, 40), pygame.SRCALPHA)
-    for y in range(40):
-        for x in range(64):
-            d = min(1.0, math.hypot((x - 31.5) / 31.5, (y - 19.5) / 19.5) / 1.2)
-            vig.set_at((x, y), (4, 8, 14, int(210 * d ** 2.6)))
-    far.blit(pygame.transform.smoothscale(vig, (w, h)), (0, 0))
-    _MENU_CACHE["intro"] = {"far": far}
-    return _MENU_CACHE["intro"]
-
-
-def _draw_intro_title(screen, fonts, cx, cy, width, alpha):
-    """«EVRIK COMPANY»: золотое EVRIK + серебряное COMPANY с мягким свечением.
-
-    Рисуем напрямую в кадр (а не готовым спрайтом): под наезд камеры спрайт
-    пришлось бы тянуть smoothscale-ом до 5×, и буквы превращались бы в кашу.
-    """
-    if width < 8 or alpha <= 0:
-        return
-    size = int(clamp(width * 0.125, 22, 150))
-    font = _bar_font(size)
-    gold = font.render("EVRIK", True, (255, 236, 178))
-    silver = font.render("COMPANY", True, (226, 236, 250))
-    gap = int(size * 0.34)
-    total = gold.get_width() + gap + silver.get_width()
-    x0 = int(cx - total / 2)
-    y0 = int(cy - max(gold.get_height(), silver.get_height()) / 2)
-    # лёгкое свечение по буквам (четыре смещённые копии, без «блина» под текстом)
-    if alpha > 40:
-        ghost_alpha = int(alpha * 0.16)
-        for word, dx in ((gold, 0), (silver, gold.get_width() + gap)):
-            for ox, oy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
-                ghost = word.copy()
-                ghost.set_alpha(ghost_alpha)
-                screen.blit(ghost, (x0 + dx + ox, y0 + oy))
-    gold.set_alpha(alpha)
-    silver.set_alpha(alpha)
-    screen.blit(gold, (x0, y0))
-    screen.blit(silver, (x0 + gold.get_width() + gap, y0))
-
-
 def draw_intro(screen, fonts, t):
-    """Вход в приложение: камера наезжает на «EVRIK COMPANY» и влетает в буквы.
+    """Вход в приложение 2.7.0: пиксельная заставка «EVRIK COMPANY».
 
-    Сцена та же, что в веб-версии: студийный свет, сетка перспективы, эмблема,
-    название и «представляет» по буквам. К финалу — вспышка и меню на месте.
-    Кадр детерминирован: одинаково в игре, тестах и на скриншотах.
+    Кадр детерминирован (одинаково в игре, тестах и скриншотах) и зависит только
+    от t; возвращает True, когда заставка завершена и можно показать меню.
     """
-    p = clamp(t / INTRO_TOTAL, 0, 1)
-    # камера: медленный наезд до 58 %, затем разгон «сквозь» текст
-    if p < 0.58:
-        ease = (p / 0.58) ** 1.25
-        zoom = 0.52 + 0.51 * ease
-    else:
-        k = (p - 0.58) / 0.42
-        zoom = 1.03 + 3.6 * (k ** 2.1)
-    flash = clamp((p - 0.845) / 0.075, 0, 1) * (1 - clamp((p - 0.93) / 0.07, 0, 1))
-    fade = 1.0 - clamp((p - 0.9) / 0.1, 0, 1)
-
-    # ---------- фон: студийный свет и сетка перспективы ---------------------
-    screen.fill((5, 8, 15))
-    # наезд камеры на свет: пятно растёт и уходит за кадр вместе с текстом
-    for i in range(14):
-        k = i / 13
-        rad = int(min(WIDTH, HEIGHT) * (0.16 + k * 0.34) * (0.85 + zoom * 0.35))
-        a = int(7 * (1 - k) ** 1.3 * (1 - clamp((p - 0.55) / 0.45, 0, 1)))
-        if a > 0 and rad > 2:
-            ring = pygame.Surface((rad * 2, rad * 2), pygame.SRCALPHA)
-            pygame.draw.circle(ring, (96, 136, 200, a), (rad, rad), rad)
-            pygame.draw.circle(ring, (255, 200, 110, a // 2), (rad, rad), int(rad * 0.5))
-            screen.blit(ring, (int(WIDTH / 2 - rad), int(HEIGHT * 0.46 - rad)))
-
-    # сетка: масштаб = ощущение движения камеры
-    step = max(20, int(88 * (1.65 - 1.1 * clamp(p / 0.7, 0, 1))))
-    ga = int(20 * (1 - clamp((p - 0.62) / 0.32, 0, 1)))
-    if ga > 0:
-        grid = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        xx = WIDTH / 2 % step
-        while xx < WIDTH:
-            pygame.draw.line(grid, (255, 255, 255, ga), (int(xx), 0), (int(xx), HEIGHT))
-            xx += step
-        yy = HEIGHT / 2 % step
-        while yy < HEIGHT:
-            pygame.draw.line(grid, (255, 255, 255, ga), (0, int(yy)), (WIDTH, int(yy)))
-            yy += step
-        # мягкая маска: сетка тает к краям, центр остаётся чистым
-        mask = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        mask.fill((255, 255, 255, 255))
-        for i in range(22):
-            a = int(255 * (i / 22) ** 0.75)
-            pygame.draw.ellipse(mask, (255, 255, 255, 255 - a),
-                                pygame.Rect(-i * 46, -i * 30, WIDTH + i * 92, HEIGHT + i * 60))
-        grid.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
-        screen.blit(grid, (0, 0))
-
-    # ---------- сцена: эмблема, название, линия, «представляет» -------------
-    scene = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    cx, cy = WIDTH / 2, HEIGHT / 2
-    # логотип-цветок: распускается из поворота, как и в веб-заставке
-    mark_a = clamp(p / 0.18, 0, 1) * (1 - clamp((p - 0.72) / 0.14, 0, 1))
-    if mark_a > 0.01:
-        grow = _ease_out_back(clamp(p / 0.26, 0, 1))
-        ms = int(96 * (0.35 + 0.65 * grow))
-        rot = math.radians(-110 * (1 - grow))
-        mx = cx
-        my = cy - 78 - (1 - clamp(p / 0.22, 0, 1)) * 16
-        blit_brand_flower(scene, mx, my, ms, (255, 209, 102),
-                          alpha=255 * mark_a, rot=rot, glow=1.0)
-
-    # название: ширина = наезд камеры, кегль пересчитывается, а не тянется
-    base_w = min(WIDTH * 0.78, 900)
-    _draw_intro_title(screen, fonts, cx, cy, base_w * zoom,
-                      int(255 * clamp(p / 0.12, 0, 1) * fade) if p < 0.99 else 0)
-
-    # линия под названием: разъезжается в стороны
-    rule_a = clamp((p - 0.16) / 0.12, 0, 1) * (1 - clamp((p - 0.74) / 0.16, 0, 1))
-    if rule_a > 0.02:
-        rw = int(min(WIDTH * 0.52, 420) * (0.15 + 0.85 * clamp((p - 0.16) / 0.16, 0, 1)) * (1 + 0.9 * clamp((p - 0.7) / 0.2, 0, 1)))
-        ry = int(cy + 58)
-        for i in range(3):
-            a = int(90 * rule_a / (i + 1))
-            pygame.draw.line(scene, (255, 209, 102, a), (int(cx - rw / 2), ry + i), (int(cx + rw / 2), ry + i), 1)
-
-    # «представляет» печатается по буквам
-    word = "ПРЕДСТАВЛЯЕТ"
-    letter_font = fonts.mid
-    widths = [letter_font.size(ch)[0] for ch in word]
-    spacing = 10
-    total_w = sum(widths) + spacing * (len(word) - 1)
-    start_x = cx - total_w / 2
-    for i, ch in enumerate(word):
-        appear = clamp((t - 0.9 - i * 0.032) / 0.34, 0, 1)
-        if appear <= 0:
-            start_x += widths[i] + spacing
-            continue
-        srf = letter_font.render(ch, True, (226, 234, 246))
-        srf.set_alpha(int(200 * appear * (1 - clamp((p - 0.78) / 0.16, 0, 1))))
-        scene.blit(srf, (int(start_x), int(cy + 78 + (1 - appear) * 8)))
-        start_x += widths[i] + spacing
-
-    screen.blit(scene, (0, 0))
-
-    # сцена гаснет ДО вспышки: буквы уходят «за камеру», кадр не рвётся
-    scene_fade = 1.0 - clamp((p - 0.84) / 0.08, 0, 1)
-    if scene_fade < 1.0:
-        veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        veil.fill((5, 8, 15, int(235 * (1 - scene_fade))))
-        screen.blit(veil, (0, 0))
-
-    # ---------- финал: вспышка и растворение в меню -------------------------
-    if flash > 0:
-        fl = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        fl.fill((255, 244, 214, int(232 * flash)))
-        screen.blit(fl, (0, 0))
-    if p > 0.9:
-        veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        veil.fill((4, 7, 13, int(255 * clamp((p - 0.9) / 0.1, 0, 1))))
-        screen.blit(veil, (0, 0))
-    if t > INTRO_TOTAL * 0.72:
-        a = int(150 + 70 * math.sin(t * 5))
-        hint = fonts.mid.render("нажми любую клавишу", True, (250, 246, 232))
-        hint.set_alpha(a)
-        screen.blit(hint, (WIDTH / 2 - hint.get_width() / 2, HEIGHT - 42))
-    return t >= INTRO_TOTAL
-
-
-def _menu_backdrop():
-    """Фон меню: ночной лес, месяц, горы и дорога — один предрендеренный слой."""
-    far = _MENU_CACHE.get("far")
-    if far is not None:
-        return far
-    far = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    rnd = random.Random(11)
-    # небо: ночь с тёплым горизонтом
-    for y in range(HEIGHT):
-        k = y / HEIGHT
-        col = (int(10 + 40 * k ** 1.7), int(18 + 40 * k ** 1.6), int(36 + 26 * k))
-        pygame.draw.line(far, col, (0, y), (WIDTH, y))
-    # звёзды
-    for _ in range(220):
-        x, y = rnd.randrange(WIDTH), rnd.randrange(int(HEIGHT * 0.6))
-        b = rnd.randint(60, 190)
-        pygame.draw.circle(far, (b, b, int(b * 0.9)), (x, y), 1)
-    # месяц и ореол
-    mx_, my_ = WIDTH - 250, 150
-    halo = pygame.Surface((560, 560), pygame.SRCALPHA)
-    for i in range(34, 0, -1):
-        k = i / 34
-        halo.fill((0, 0, 0, 0))
-        pygame.draw.circle(halo, (255, 226, 168, int(5 + 30 * (1 - k) ** 2)), (280, 280), int(60 + 150 * k))
-        far.blit(halo, (mx_ - 280, my_ - 280))
-    pygame.draw.circle(far, (255, 238, 200), (mx_, my_), 52)
-    pygame.draw.circle(far, (255, 248, 226), (mx_ - 8, my_ - 8), 40)
-    for (dx, dy, rr) in ((-14, 10, 9), (12, -6, 7), (16, 18, 5), (-4, -18, 4)):
-        pygame.draw.circle(far, (238, 224, 190), (mx_ + dx, my_ + dy), rr)
-    # горы — три слоя
-    for col, base, amp in (((30, 44, 70), 320, 130), ((24, 36, 60), 260, 100), ((16, 26, 46), 210, 76)):
-        pts = [(0, HEIGHT)]
-        step = 240
-        hs = [HEIGHT - base + rnd.randint(-amp // 2, amp // 2) for _ in range(WIDTH // step + 3)]
-        for i, h in enumerate(hs):
-            x = -60 + i * step
-            pts.append((x, h))
-            pts.append((x + step / 2, h + rnd.randint(-26, 12)))
-        pts.append((WIDTH + 60, HEIGHT))
-        pygame.draw.polygon(far, col, pts)
-    # дымка у горизонта
-    fog = pygame.Surface((WIDTH, 150), pygame.SRCALPHA)
-    for y in range(150):
-        al = int(54 * (1 - y / 150) ** 1.8)
-        pygame.draw.line(fog, (148, 168, 206, al), (0, y), (WIDTH, y))
-    far.blit(fog, (0, HEIGHT - 320))
-    # лес: ели с подсвеченной правой кромкой
-    trees = pygame.Surface((WIDTH, 240), pygame.SRCALPHA)
-    for x in range(-26, WIDTH + 34, 26):
-        h = rnd.randint(60, 160)
-        w = rnd.randint(16, 30)
-        y0 = 240
-        layer_col = (9, 24, 28) if h > 116 else (12, 30, 34)
-        pygame.draw.line(trees, (7, 18, 22), (x + w / 2, y0 - h * 0.45), (x + w / 2, y0), 3)
-        for k, frac in enumerate((1.0, 0.72, 0.46)):
-            yy = y0 - h * (1 - frac) * 0.86
-            ww = w * (1 - k * 0.22)
-            pygame.draw.polygon(trees, layer_col,
-                                [(x - ww / 2 + 2, yy), (x + ww / 2 - 2, yy), (x + w / 2, yy - h * 0.34)])
-            pygame.draw.polygon(trees, (22, 50, 54),
-                                [(x + ww / 2 - 2, yy), (x + ww / 2 - 6, yy), (x + w / 2, yy - h * 0.3)])
-    far.blit(trees, (0, HEIGHT - 236))
-    # тёмная подложка под текстом (слева) и тёплый отсвет дороги
-    grad = pygame.Surface((900, HEIGHT), pygame.SRCALPHA)
-    for x in range(900):
-        al = int(150 * (1 - x / 900) ** 1.4)
-        pygame.draw.line(grad, (6, 12, 20, al), (x, 0), (x, HEIGHT))
-    far.blit(grad, (0, 0))
-    _MENU_CACHE["far"] = far
-    return far
-
-
-def _panel(surf, rect, fill=(16, 24, 38), alpha=210, stroke=None, radius=14, width=2):
-    """Полупрозрачная панель со скруглением — базовый элемент нового меню."""
-    panel = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
-    pygame.draw.rect(panel, (*fill, alpha), panel.get_rect(), border_radius=radius)
-    if stroke:
-        pygame.draw.rect(panel, (*stroke[:3], stroke[3] if len(stroke) > 3 else 160),
-                         panel.get_rect(), width, border_radius=radius)
-    surf.blit(panel, rect.topleft)
-
-
-def _switch(surf, rect, on, label_on="ВКЛ", label_off="ВЫКЛ", font=None):
-    """Тумблер как в веб-версии: золотой, с ползунком и подписью."""
-    col = GOLD if on else (96, 112, 132)
-    pygame.draw.rect(surf, (18, 26, 38) if not on else (60, 46, 16), rect, border_radius=rect.height // 2)
-    pygame.draw.rect(surf, col, rect, 2, border_radius=rect.height // 2)
-    knob_w = 30
-    kx = rect.right - knob_w - 4 if on else rect.left + 4
-    pygame.draw.rect(surf, col, (kx, rect.y + 4, knob_w, rect.height - 8), border_radius=(rect.height - 8) // 2)
-    if font is not None:
-        txt = label_on if on else label_off
-        srf = font.render(txt, True, (18, 14, 6) if on else (12, 18, 26))
-        surf.blit(srf, (kx + knob_w / 2 - srf.get_width() / 2, rect.centery - srf.get_height() / 2))
-
-
-def _slider(surf, rect, value, font=None, label=None):
-    """Ползунок 0..1 в стиле веб-версии, с подписью процента справа."""
-    pygame.draw.rect(surf, (24, 32, 46), (rect.x, rect.centery - 4, rect.width, 8), border_radius=4)
-    fill_w = max(6, rect.width * clamp(value, 0, 1))
-    pygame.draw.rect(surf, GOLD, (rect.x, rect.centery - 4, fill_w, 8), border_radius=4)
-    kx = rect.x + fill_w
-    pygame.draw.circle(surf, WHITE, (int(kx), rect.centery), 9)
-    pygame.draw.circle(surf, (240, 169, 46), (int(kx), rect.centery), 9, 2)
-    if font is not None and label:
-        txt = font.small.render(label, True, GOLD)
-        surf.blit(txt, (rect.right + 14, rect.centery - txt.get_height() / 2))
-
-
-def _sel_glow(screen, r, t, color=GOLD):
-    """Мягкое пульсирующее свечение вокруг выбранной карточки (2.6.0).
-
-    Свечение строится из 7 тонких рамок с падающей прозрачностью — получается
-    градиент без размытия поверхности (оно стоило бы кадров на каждом кадре).
-    """
-    k = 0.5 + 0.5 * math.sin(t * 2.1)
-    reach = 3 + int(4 * k)
-    pad = reach + 4
-    halo = pygame.Surface((r.w + pad * 2, r.h + pad * 2), pygame.SRCALPHA)
-    base = int(10 + 16 * k)
-    for i in range(7):
-        f = 1.0 - i / 7.0            # 1 у карточки → 0 на краю свечения
-        a = int(base * f * f)
-        if a <= 0:
-            continue
-        grow = i
-        pygame.draw.rect(halo, (*color, a), (pad - grow, pad - grow, r.w + grow * 2, r.h + grow * 2),
-                         2, border_radius=16 + grow)
-    screen.blit(halo, (r.x - pad, r.y - pad), special_flags=pygame.BLEND_RGBA_ADD)
+    import screens_pixel
+    return screens_pixel.draw_intro(screen, t, INTRO_TOTAL)
 
 
 def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo", settings=None, tab="play"):
-    """Меню 2.0: ночной лес, вкладки «Играть / Настройки», карточки и золотая кнопка.
+    """Пиксельное главное меню 2.7.0: сцена, карточки, карта и кнопка «Играть».
 
-    Композиция повторяет веб-версию: заголовок слева сверху, вкладки справа,
-    сетка режимов 2×2, сложность и кнопка «Играть» в правой колонке.
+    Вся отрисовка живёт в desktop/menu_pixel.py; здесь — только связка:
+    геометрия берётся из menu_layout(), состояние (выбор, наведение, нажатие)
+    приходит из settings-словаря.
     """
-    screen.blit(_menu_backdrop(), (0, 0))
-
-    # бегущие бойцы на горизонте — живой параллакс
-    for i in range(4):
-        x = (t * (34 + i * 12) + i * 420) % (WIDTH + 320) - 160
-        y = HEIGHT - 70 - (i % 2) * 8
-        r = 17 + (i % 2) * 3
-        run = math.sin(t * 8 + i * 1.3) * r * 0.3
-        pygame.draw.ellipse(screen, (6, 12, 20), (x - r * 1.2, y + r * 1.1, r * 2.4, r * 0.7))
-        for side in (-1, 1):
-            pygame.draw.line(screen, (10, 18, 28), (x + side * r * 0.4, y + r * 0.5),
-                             (x + side * r * 0.5 + run, y + r * 1.5), 5)
-        pygame.draw.circle(screen, (12, 22, 34), (int(x), int(y)), r)
-        pygame.draw.circle(screen, (20, 34, 50), (int(x - r * 0.3), int(y - r * 0.35)), int(r * 0.45))
-        pygame.draw.line(screen, (12, 22, 34), (x + r * 0.7, y - r * 0.05), (x + r * 2.0, y - r * 0.45), 4)
-    rnd = random.Random(7)
-    for i in range(26):
-        sx = (rnd.randrange(WIDTH) + t * (12 + i % 7)) % WIDTH
-        sy = (rnd.randrange(HEIGHT) - t * (18 + i % 11)) % HEIGHT
-        pygame.draw.circle(screen, (255, 226, 170), (int(sx), int(sy)), 1 + (i % 2))
-
-    rects = menu_layout()
-
-    # ------------------------------------------------------------------ шапка
-    title = fonts.big.render("ЭВРИКШОТ", True, (255, 246, 220))
-    glow = fonts.big.render("ЭВРИКШОТ", True, (255, 188, 92))
-    # логотип в шапке: слева от названия, как в веб-версии; медленно «дышит»
-    bloom = 0.5 + 0.5 * math.sin(t * 0.9)
-    blit_brand_flower(screen, 86, 50, 52, (255, 209, 102),
-                      alpha=255, rot=math.radians(3 * math.sin(t * 0.5)),
-                      glow=0.3 + 0.3 * bloom)
-    tx, ty = 124, 22
-    for off in ((4, 4), (-4, 4), (4, -4), (-4, -4)):
-        sh = glow.copy()
-        sh.set_alpha(70)
-        screen.blit(sh, (tx + off[0], ty + off[1]))
-    screen.blit(title, (tx, ty))
-    sub = fonts.small.render("2D battle royale · шторм · стройка", True, (176, 192, 212))
-    screen.blit(sub, (tx + 4, ty + 64))
-    if best:
-        b = fonts.tiny.render(f"лучший результат: {best} убийств", True, GOLD)
-        screen.blit(b, (tx + 4, ty + 88))
-
-    # вкладки
-    for name, label_text in (("play", "ИГРАТЬ"), ("settings", "НАСТРОЙКИ")):
-        r = rects["tabs"][name]
-        active = tab == name
-        _panel(screen, r, (255, 226, 166) if active else (16, 24, 38),
-               alpha=255 if active else 190,
-               stroke=GOLD if active else (86, 102, 122), radius=12, width=2)
-        txt = fonts.small.render(label_text, True, (36, 26, 3) if active else (150, 166, 184))
-        screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
-
-    if tab == "play":
-        # живая подсветка выбранных карточек: тонкое «дыхание» рамки, одинаковое
-        # с веб-версией (там это CSS-анимация sel-glow)
-        for key, r in rects["modes"].items():
-            if key == mode:
-                _sel_glow(screen, r, t)
-        for key, r in rects["diffs"].items():
-            if key == difficulty:
-                _sel_glow(screen, r, t)
-        _draw_menu_play(screen, fonts, rects, difficulty, mode, t, (settings or {}).get("map", "green"))
-    else:
-        _draw_menu_settings(screen, fonts, rects, settings or {})
-
-    hint = fonts.tiny.render("Tab — вкладка · Esc — выход · F11 — полный экран", True, (140, 156, 176))
-    screen.blit(hint, (WIDTH - 60 - hint.get_width(), HEIGHT - 24))
-
-
-MODE_COLORS = {"solo": (255, 209, 102), "blitz": (255, 142, 96), "build": (120, 210, 255),
-               "practice": (168, 214, 255)}
-
-
-def _mode_icon(screen, key, cx, cy, col, active):
-    """Иконки режимов: кубок, молния, блок, мишень."""
-    col = col if active else (120, 136, 154)
-    pygame.draw.circle(screen, (24, 34, 48), (cx, cy), 22)
-    pygame.draw.circle(screen, col, (cx, cy), 17, 2)
-    if key == "solo":
-        pygame.draw.rect(screen, col, (cx - 7, cy - 9, 14, 10), border_radius=3)
-        pygame.draw.line(screen, col, (cx, cy + 1), (cx, cy + 6), 2)
-        pygame.draw.line(screen, col, (cx - 6, cy + 8), (cx + 6, cy + 8), 2)
-    elif key == "blitz":
-        pygame.draw.polygon(screen, col, [(cx + 3, cy - 11), (cx - 6, cy + 2), (cx - 1, cy + 2),
-                                          (cx - 3, cy + 11), (cx + 7, cy - 3), (cx + 2, cy - 3)])
-    elif key == "build":
-        pygame.draw.rect(screen, col, (cx - 9, cy - 5, 18, 12), 2, border_radius=2)
-        pygame.draw.line(screen, col, (cx - 9, cy - 5), (cx - 3, cy - 11), 2)
-        pygame.draw.line(screen, col, (cx + 9, cy - 5), (cx + 3, cy - 11), 2)
-        pygame.draw.line(screen, col, (cx - 3, cy - 11), (cx + 3, cy - 11), 2)
-    else:
-        pygame.draw.circle(screen, col, (cx, cy), 11, 2)
-        pygame.draw.circle(screen, col, (cx, cy), 5, 2)
-        pygame.draw.circle(screen, col, (cx, cy), 2)
-
-
-def _draw_menu_play(screen, fonts, rects, difficulty, mode, t, map_id="green"):
-    """Сетка режимов 2×2 слева, сложность и кнопка «Играть» справа."""
-    first = rects["modes"]["solo"]
-    head = fonts.small.render("РЕЖИМ", True, GOLD)
-    screen.blit(head, (first.x, first.y - 30))
-    keyhint = fonts.tiny.render("1 – 4", True, (140, 156, 176))
-    screen.blit(keyhint, (first.x + head.get_width() + 14, first.y - 28))
-
-    for key, meta in MODES.items():
-        r = rects["modes"][key]
-        col = MODE_COLORS[key]
-        active = mode == key
-        _panel(screen, r, (18, 27, 40), alpha=240 if active else 200,
-               stroke=col if active else (86, 102, 122), radius=16, width=3 if active else 2)
-        _mode_icon(screen, key, r.x + 40, r.centery, col, active)
-        nametxt = fonts.mid.render(meta["name"], True, col if active else (206, 218, 234))
-        screen.blit(nametxt, (r.x + 74, r.y + 20))
-        desc = fonts.tiny.render(meta["desc"], True, (206, 218, 232) if active else (132, 148, 166))
-        screen.blit(desc, (r.x + 74, r.y + 48))
-        tag = fonts.tiny.render(meta["tag"], True, col if active else (96, 112, 130))
-        tag_s = tag.get_width() + 16
-        tag_r = pygame.Rect(r.right - tag_s - 12, r.y + 12, tag_s, 20)
-        pygame.draw.rect(screen, (10, 16, 26), tag_r, border_radius=10)
-        pygame.draw.rect(screen, col if active else (70, 84, 102), tag_r, 1, border_radius=10)
-        screen.blit(tag, (tag_r.centerx - tag.get_width() / 2, tag_r.centery - tag.get_height() / 2))
-        if active:
-            pygame.draw.circle(screen, col, (r.right - 14, r.bottom - 14), 6)
-
-    # подсказки под сеткой режимов
-    tips = rects["tips"]
-    _panel(screen, tips, (12, 19, 30), alpha=170, stroke=(64, 80, 100), radius=14, width=1)
-    lines = (
-        ("WASD", "движение"),
-        ("ЛКМ / ПКМ", "стрельба / постройка"),
-        ("B", "режим стройки"),
-        ("1 – 3", "кирка · оружие · второе"),
-        ("G / H", "аптечка · щит"),
-        ("Shift", "бег"),
-    )
-    for i, (k, what) in enumerate(lines):
-        cx = tips.x + 18 + (i % 2) * (tips.width // 2)
-        cy = tips.y + 16 + (i // 2) * 32
-        kt = fonts.tiny.render(k, True, GOLD)
-        screen.blit(kt, (cx, cy))
-        screen.blit(fonts.tiny.render(what, True, (170, 186, 204)), (cx + 92, cy))
-
-    # ------------------------------------------------------------- сложность
-    dhead = fonts.small.render("СЛОЖНОСТЬ", True, GOLD)
-    dx = rects["diffs"]["easy"].x
-    screen.blit(dhead, (dx, rects["diffs"]["easy"].y - 30))
-    kh = fonts.tiny.render("F1 / F2 / F3", True, (140, 156, 176))
-    screen.blit(kh, (dx + dhead.get_width() + 14, rects["diffs"]["easy"].y - 28))
-    for key in MENU_DIFF_KEYS:
-        r = rects["diffs"][key]
-        meta = DIFF_META[key]
-        active = difficulty == key
-        col = meta["col"]
-        _panel(screen, r, (18, 27, 40), alpha=240 if active else 200,
-               stroke=col if active else (86, 102, 122), radius=14, width=3 if active else 2)
-        label = fonts.mid.render(meta["label"], True, col if active else (200, 212, 228))
-        desc = fonts.tiny.render(meta["desc"], True, (160, 176, 194))
-        screen.blit(label, (r.x + 18, r.y + 12))
-        screen.blit(desc, (r.x + 18, r.y + 40))
-        if active:
-            pygame.draw.circle(screen, col, (r.right - 20, r.centery), 7)
-
-    # --------------------------------------------------------------- карты
-    maps = rects.get("maps") or {}
-    if maps:
-        mhead = fonts.small.render("КАРТА", True, GOLD)
-        first_map = maps[next(iter(maps))]
-        screen.blit(mhead, (first_map.x, first_map.y - 28))
-        season_hint = fonts.tiny.render("зима", True, (140, 176, 216))
-        screen.blit(season_hint, (first_map.x + mhead.get_width() + 14, first_map.y - 26))
-        for key, r in maps.items():
-            season = MAP_SEASONS[key]
-            active = map_id == key
-            accent = (196, 226, 255) if season != "summer" else (150, 214, 156)
-            _panel(screen, r, (18, 27, 40), alpha=240 if active else 200,
-                   stroke=accent if active else (86, 102, 122), radius=14, width=3 if active else 2)
-            _map_icon(screen, season, r.x + 34, r.centery, accent, active)
-            name = fonts.mid.render(MAP_LABELS.get(key, key), True, accent if active else (206, 218, 234))
-            screen.blit(name, (r.x + 62, r.y + 16))
-            tag = {"summer": "ЛЕТО", "winter": "ЗИМА", "winter_night": "ЗИМНЯЯ НОЧЬ"}[season]
-            tt = fonts.tiny.render(tag, True, accent if active else (132, 148, 166))
-            screen.blit(tt, (r.x + 62, r.y + 48))
-            if active:
-                pygame.draw.circle(screen, accent, (r.right - 16, r.centery), 7)
-
-    _draw_play_button(screen, fonts, rects["play"], mode, difficulty, t)
-
-
-def _map_icon(screen, season, cx, cy, col, active):
-    """Иконка карты: остров с травой или снежинка для зимних карт."""
-    col = col if active else (120, 136, 154)
-    pygame.draw.circle(screen, (24, 34, 48), (cx, cy), 20)
-    pygame.draw.circle(screen, col, (cx, cy), 15, 2)
-    if season == "summer":
-        pygame.draw.arc(screen, col, (cx - 11, cy - 6, 22, 16), 0.2, 2.9, 2)
-        pygame.draw.line(screen, col, (cx - 1, cy + 2), (cx - 1, cy + 10), 2)
-    else:
-        for i in range(3):
-            a = i * math.pi / 3
-            dx, dy = math.cos(a) * 11, math.sin(a) * 11
-            pygame.draw.line(screen, col, (cx - dx, cy - dy), (cx + dx, cy + dy), 2)
-
-
-def _draw_play_button(screen, fonts, play, mode, difficulty, t):
-    """Золотая кнопка старта с мягким свечением и подписью выбранного набора."""
-    pulse = 0.5 + 0.5 * math.sin(t * 3.2)
-    glow_s = pygame.Surface((play.width + 60, play.height + 50), pygame.SRCALPHA)
-    for i in range(12):
-        a = int((26 + 26 * pulse) * (1 - i / 12))
-        pygame.draw.rect(glow_s, (255, 209, 102, a), glow_s.get_rect().inflate(-i * 4, -i * 4),
-                         border_radius=26)
-    screen.blit(glow_s, (play.centerx - glow_s.get_width() / 2, play.centery - glow_s.get_height() / 2))
-    btn = pygame.Surface((play.width, play.height), pygame.SRCALPHA)
-    pygame.draw.rect(btn, (255, 209, 102), btn.get_rect(), border_radius=20)
-    pygame.draw.rect(btn, (255, 234, 180), (0, 0, play.width, play.height * 0.52),
-                     border_top_left_radius=20, border_top_right_radius=20)
-    pygame.draw.rect(btn, (188, 132, 44), btn.get_rect(), 3, border_radius=20)
-    screen.blit(btn, play.topleft)
-    cta = fonts.title.render("ИГРАТЬ", True, (44, 30, 4))
-    screen.blit(cta, (play.x + 26, play.y + 22))
-    mode_name = MODES.get(mode, MODES["solo"])["name"]
-    diff_name = DIFF_META.get(difficulty, DIFF_META["normal"])["label"]
-    tag = fonts.tiny.render(f"{mode_name} · {diff_name}", True, (92, 66, 16))
-    screen.blit(tag, (play.x + 28, play.y + 66))
-    ent = fonts.small.render("ENTER", True, (60, 42, 8))
-    eb = pygame.Rect(play.right - 104, play.y + 26, 78, 30)
-    pygame.draw.rect(screen, (60, 42, 8), eb, 2, border_radius=8)
-    screen.blit(ent, (eb.centerx - ent.get_width() / 2, eb.centery - ent.get_height() / 2))
-
-
-def _draw_menu_settings(screen, fonts, rects, settings):
-    """Вкладка настроек: звук, управление, графика — как в веб-версии."""
-    area = rects["settings"]
-    _panel(screen, area, (14, 21, 33), alpha=205, stroke=(70, 88, 110), radius=20, width=2)
-    x0, y0 = area.x + 24, area.y + 20
-
-    def section(title, x, y):
-        srf = fonts.small.render(title, True, GOLD)
-        screen.blit(srf, (x, y))
-
-    def label(text, x, y):
-        srf = fonts.small.render(text, True, (216, 226, 240))
-        screen.blit(srf, (x, y))
-
-    def note(text, x, y):
-        srf = fonts.tiny.render(text, True, (140, 156, 176))
-        screen.blit(srf, (x, y))
-
-    vol = clamp(settings.get("volume", 0.7), 0, 1)
-    muted = bool(settings.get("muted", False))
-    sens = clamp(settings.get("sensitivity", 1.0), 0.2, 3.0)
-
-    # ---- звук -------------------------------------------------------------
-    section("ЗВУК", x0, y0)
-    label("Громкость", x0, y0 + 30)
-    _slider(screen, pygame.Rect(x0 + 150, y0 + 34, 240, 18), vol, fonts, f"{int(vol * 100)}%")
-    _switch(screen, pygame.Rect(x0 + 150, y0 + 74, 64, 30), not muted, "ЗВУК", "ТИХО", fonts.tiny)
-    label("Без звука" if not muted else "Звук включён", x0 + 226, y0 + 80)
-    _switch(screen, pygame.Rect(x0 + 150, y0 + 118, 64, 30), bool(settings.get("show_fps", False)),
-            font=fonts.tiny)
-    label("Показывать fps", x0 + 226, y0 + 124)
-
-    # ---- управление -------------------------------------------------------
-    section("УПРАВЛЕНИЕ", x0 + 520, y0)
-    label("Чувствительность", x0 + 520, y0 + 30)
-    _slider(screen, pygame.Rect(x0 + 520 + 180, y0 + 34, 200, 18), (sens - 0.2) / 2.8,
-            fonts, f"{int(sens * 100)}%")
-    _switch(screen, pygame.Rect(x0 + 520 + 180, y0 + 74, 64, 30),
-            bool(settings.get("aim_assist", True)), font=fonts.tiny)
-    label("Помощь прицела", x0 + 520 + 258, y0 + 80)
-    _switch(screen, pygame.Rect(x0 + 520 + 180, y0 + 118, 64, 30),
-            bool(settings.get("screen_shake", True)), font=fonts.tiny)
-    label("Тряска камеры", x0 + 520 + 258, y0 + 124)
-
-    # ---- графика ----------------------------------------------------------
-    section("ГРАФИКА", x0, y0 + 156)
-    cur = settings.get("quality", "high")
-    for i, (key, lbl, _f) in enumerate(QUALITY_TIERS):
-        r = pygame.Rect(x0 + 110 + i * 96, y0 + 172, 88, 34)
-        active = cur == key
-        _panel(screen, r, (255, 226, 166) if active else (22, 30, 44), alpha=255 if active else 210,
-               stroke=GOLD if active else (86, 102, 122), radius=10, width=2)
-        txt = fonts.tiny.render(lbl, True, (36, 26, 3) if active else (190, 204, 222))
-        screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
-    # подпись-пояснение держим слева, а переключатели — в правой половине блока
-    _switch(screen, pygame.Rect(x0 + 110, y0 + 208, 64, 30),
-            bool(settings.get("post_fx", True)), font=fonts.tiny)
-    label("Свет и виньетка", x0 + 186, y0 + 214)
-    _switch(screen, pygame.Rect(x0 + 336, y0 + 208, 64, 30),
-            bool(settings.get("detail", True)), font=fonts.tiny)
-    label("Плотная трава", x0 + 410, y0 + 214)
-
-    # ограничитель кадра — те же варианты, что в веб-версии
-    label("Кадров в секунду", x0, y0 + 258)
-    cur_cap = int(settings.get("fps_limit", 60) or 0)
-    # тот же набор и тот же порядок, что в веб-версии (FPS_LIMITS);
-    # прямоугольники берём из settings_rows — это единственный источник истины,
-    # иначе «БЕЗ ЛИМИТА» (шире цифр) наезжало на соседний сегмент «30».
-    fps_rows = {ident.split(":")[1]: rect for ident, rect, kind in settings_rows() if kind == "seg" and ident.startswith("fps:")}
-    for cap, lbl in ((0, "БЕЗ ЛИМИТА"), (30, "30"), (60, "60"), (120, "120")):
-        r = fps_rows[str(cap)]
-        active = cur_cap == cap
-        _panel(screen, r, (255, 226, 166) if active else (22, 30, 44), alpha=255 if active else 210,
-               stroke=GOLD if active else (86, 102, 122), radius=9, width=2)
-        txt = fonts.tiny.render(lbl, True, (36, 26, 3) if active else (190, 204, 222))
-        screen.blit(txt, (r.centerx - txt.get_width() / 2, r.centery - txt.get_height() / 2))
-
-    # ---- матч и статистика ------------------------------------------------
-    section("МАТЧ", x0, y0 + 296)
-    game = settings.get("game")
-    if game is not None:
-        info = (f"{MODES.get(game.mode, MODES['solo'])['name']} · "
-                f"{DIFF_META.get(game.difficulty, DIFF_META['normal'])['label']}")
-        label("Сейчас: " + info, x0, y0 + 322)
-        prof = game.profile
-        stat = (f"матчей {prof.get('matches', 0)} · побед {prof.get('wins', 0)} · "
-                f"убийств {prof.get('kills', 0)} · рекорд {game.best_for_mode()}")
-        note(stat, x0 + 300, y0 + 322)
-    reset = next(rect for ident, rect, _k in settings_rows() if ident == "reset")
-    _panel(screen, reset, (26, 34, 48), alpha=235, stroke=(196, 96, 92), radius=10, width=2)
-    lbl = fonts.tiny.render("СБРОСИТЬ СТАТИСТИКУ", True, (240, 150, 146))
-    screen.blit(lbl, (reset.centerx - lbl.get_width() / 2, reset.centery - lbl.get_height() / 2))
-    if settings.get("flash"):
-        fl = fonts.tiny.render(settings["flash"], True, (130, 220, 150))
-        screen.blit(fl, (reset.right + 14, reset.centery - fl.get_height() / 2))
-
-    # ---- клавиши в бою ----------------------------------------------------
-    section("КЛАВИШИ В БОЮ", x0 + 520, y0 + 248)
-    keys = (("Esc", "пауза"), ("F11", "полный экран"), ("Tab", "вкладка меню"),
-            ("Backspace", "выйти в меню"), ("[ ]", "громкость"))
-    for i, (k, what) in enumerate(keys):
-        ky = y0 + 276 + i * 20
-        note(k, x0 + 520, ky)
-        note(what, x0 + 620, ky)
-
-    note("Все настройки сохраняются в профиль и действуют в бою", area.x + 300,
-         area.bottom - 30)
-
-    # кнопка «Назад к игре»
-    done = next(rect for ident, rect, _k in settings_rows() if ident == "done")
-    _panel(screen, done, (255, 226, 166), alpha=255, stroke=GOLD, radius=12, width=2)
-    txt = fonts.small.render("НАЗАД К ИГРЕ", True, (36, 26, 3))
-    screen.blit(txt, (done.centerx - txt.get_width() / 2, done.centery - txt.get_height() / 2))
+    import menu_pixel
+    menu_pixel.draw(screen, menu_layout(), best, t, difficulty, mode, settings or {}, tab, fonts)
 
 
 VICTORY_BOOM_T = 10.0      # через сколько секунд после победы проявляется статистика
@@ -6893,408 +6283,23 @@ VIC_ROSE = (255, 110, 120)
 VIC_VIOLET = (176, 138, 255)
 
 
-_GLOW_CACHE: dict = {}
-
-
-def _glow_sprite(color, power, sharpness, halo=0.0):
-    """Радиальный градиент: ярко в центре, ровно ноль на краю.
-
-    Круги рисуются от края к центру: каждый следующий меньше и ярче, поэтому
-    на границе диска яркость нулевая и никакого «обода» не видно.
-    """
-    key = (tuple(color), round(power, 3), round(sharpness, 2))
-    surf = _GLOW_CACHE.get(key)
-    if surf is not None:
-        return surf
-    base = 160
-    surf = pygame.Surface((base, base))
-    surf.fill((0, 0, 0))
-    c = base / 2
-    steps = 80
-    for i in range(steps):
-        frac = i / steps                    # 0 — самая внешняя окружность
-        r = int(c * (1 - frac))
-        if r <= 0:
-            break
-        # яркость растёт к центру; у края строго 0
-        k = power * (frac ** 2.2) * math.exp(-1.6 * sharpness * (1 - frac))
-        col = (min(255, int(color[0] * k)), min(255, int(color[1] * k)),
-               min(255, int(color[2] * k)))
-        pygame.draw.circle(surf, col, (base // 2, base // 2), r)
-    if len(_GLOW_CACHE) > 80:
-        _GLOW_CACHE.clear()
-    _GLOW_CACHE[key] = surf
-    return surf
-
-
-def _flare(screen, cx, cy, radius, color, power, sharpness=1.0):
-    """Добавить свечение. BLEND_RGB_ADD не учитывает альфу — цвет уже умножен."""
-    if radius < 2 or power <= 0.004:
-        return
-    sprite = _glow_sprite(tuple(color), power, sharpness)
-    size = max(2, int(radius * 2))
-    scaled = pygame.transform.smoothscale(sprite, (size, size))
-    screen.blit(scaled, (cx - size / 2, cy - size / 2), special_flags=pygame.BLEND_RGB_ADD)
-
-
-def _ring(screen, cx, cy, radius, width, color, alpha):
-    """Кольцо с мягкой кромкой (две окружности) — читается без «зубцов»."""
-    if alpha <= 2 or radius < 3:
-        return
-    r = int(radius)
-    surf = pygame.Surface((r * 2 + 12, r * 2 + 12), pygame.SRCALPHA)
-    w = max(1, int(width))
-    pygame.draw.circle(surf, (*color, min(255, alpha)), (r + 6, r + 6), r, w)
-    pygame.draw.circle(surf, (*VIC_WHITE, min(255, alpha // 3)), (r + 6, r + 6),
-                       max(1, r - w), max(1, w // 3))
-    screen.blit(surf, (cx - r - 6, cy - r - 6))
-
-
-def _sparks(screen, cx, cy, age, seed, color, count=26, speed=(120, 380), life=1.5, gravity=180.0):
-    """Разлёт искр из точки: короткие штрихи, гаснут к концу жизни."""
-    for i in range(count):
-        rr = random.Random(seed * 53 + i)
-        a = rr.uniform(0, math.tau)
-        v = rr.uniform(*speed)
-        lt = rr.uniform(life * 0.6, life)
-        if age > lt:
-            continue
-        t = age
-        fade = (1 - t / lt) ** 1.4
-        x = cx + math.cos(a) * v * t
-        y = cy + math.sin(a) * v * t + 0.5 * gravity * t * t
-        if not (-40 < x < WIDTH + 40 and -40 < y < HEIGHT + 40):
-            continue
-        tail = 10 + 22 * fade
-        pygame.draw.line(screen, tuple(int(c * 0.5 * fade) for c in color),
-                         (x, y), (x - math.cos(a) * tail, y - math.sin(a) * tail), 2)
-        pygame.draw.circle(screen, color, (int(x), int(y)), max(1, int(3 * fade) + 1))
-
-
-def _confetti(screen, age, seed=77, count=54):
-    """Медленно падающие лепестки конфетти; начинаются после первого взрыва."""
-    rnd = random.Random(seed)
-    for i in range(count):
-        x0 = rnd.uniform(0, WIDTH)
-        delay = rnd.uniform(0.4, 3.2)
-        life = rnd.uniform(3.0, 5.5)
-        t = age - delay
-        if t <= 0 or t > life:
-            continue
-        fall = 70 + 120 * rnd.random()
-        y = -20 + fall * t
-        sway = math.sin(t * 1.7 + i) * 30
-        fade = clamp((life - t) / 1.4, 0, 1)
-        col = (VIC_GOLD, VIC_WHITE, VIC_ORANGE, VIC_ROSE, VIC_VIOLET)[i % 5]
-        w = max(2, int(5 * fade)) + 1
-        h = max(3, int(9 * fade)) + 1
-        tile = pygame.Surface((w, h), pygame.SRCALPHA)
-        tile.fill((*col, int(215 * fade)))
-        tile = pygame.transform.rotate(tile, (t * 110 + i * 47) % 360)
-        screen.blit(tile, (x0 + sway, y))
-
-
-def _victory_podium(screen, fonts, game, appear):
-    """Пьедестал: столб света, диск, медаль места и шкала «выжил из N»."""
-    cx, cy = WIDTH / 2, 352
-    medal_r = int(80 * (0.55 + 0.45 * appear))
-
-    # столб света сверху — мягкая колонна (рисуем по строкам, без резких краёв)
-    beam = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    for i in range(30):
-        q = i / 30
-        half = int(20 + 130 * q)
-        a = int(58 * (1 - q) ** 1.5 * appear)
-        if a <= 0:
-            continue
-        pygame.draw.rect(beam, (255, 212, 138, a), (cx - half, 0, half * 2, cy + 40))
-    screen.blit(beam, (0, 0))
-
-    # диск пьедестала
-    disk = pygame.Surface((420, 104), pygame.SRCALPHA)
-    rect = disk.get_rect().inflate(-80, -42)
-    for i in range(8):
-        pygame.draw.ellipse(disk, (255, 205, 130, int(16 * (1 - i / 8) * appear)),
-                            rect.inflate(-i * 10, -i * 5))
-    pygame.draw.ellipse(disk, (20, 16, 10, int(200 * appear)), rect)
-    pygame.draw.ellipse(disk, (*VIC_GOLD, int(150 * appear)), rect, 2)
-    screen.blit(disk, (cx - 210, cy + 70))
-
-    # медаль
-    badge = pygame.Surface((medal_r * 2 + 24, medal_r * 2 + 24), pygame.SRCALPHA)
-    c = medal_r + 12
-    pygame.draw.circle(badge, (10, 14, 22, int(242 * appear)), (c, c), medal_r)
-    pygame.draw.circle(badge, (*VIC_GOLD, int(235 * appear)), (c, c), medal_r, 3)
-    pygame.draw.circle(badge, (*VIC_GOLD, int(70 * appear)), (c, c), medal_r - 9, 1)
-    num = fonts.big.render("1", True, VIC_WHITE)
-    scale = medal_r / 56.0
-    num = pygame.transform.smoothscale(
-        num, (max(1, int(num.get_width() * scale)), max(1, int(num.get_height() * scale))))
-    badge.blit(num, (c - num.get_width() / 2, c - num.get_height() / 2 - 10))
-    lab = fonts.tiny.render("МЕСТО", True, (255, 226, 170))
-    badge.blit(lab, (c - lab.get_width() / 2, c + int(medal_r * 0.42)))
-    badge.set_alpha(int(255 * appear))
-    screen.blit(badge, (cx - c, cy - c))
-
-    # шкала «выжил из N»
-    total = max(1, len(game.players))
-    bar_w = 280
-    bx, by = cx - bar_w / 2, cy + 116
-    pygame.draw.rect(screen, (24, 20, 13), (bx, by, bar_w, 9), border_radius=4)
-    pygame.draw.rect(screen, VIC_GOLD, (bx, by, max(4.0, bar_w * appear), 9), border_radius=4)
-    cap = fonts.tiny.render(f"1 из {total} выживших", True, (206, 216, 232))
-    cap.set_alpha(int(255 * appear))
-    screen.blit(cap, (cx - cap.get_width() / 2, by + 14))
-
-
 def draw_victory_banner(screen, fonts, game):
-    """Первые 10 секунд после победы: салют, пьедестал, «ПОБЕДА!» и счёт до статистики.
+    """Первые 10 секунд после победы 2.7.0: пиксельный салют, медаль и отсчёт.
 
-    Всё считается от game.result_t, поэтому кадр детерминирован: одинаково в игре,
-    тестах и на скриншотах. Длинные фазы:
-      0.0–1.0  — вспышка и ударные кольца;
-      0.1–8.0  — заголовок, пьедестал, салют, конфетти;
-      2.0–10.0 — строки результата и таймер до итогов.
+    Всё считается от game.result_t, поэтому кадр детерминирован.
     """
-    age = _victory_progress(game)
-    cx, cy = WIDTH / 2, HEIGHT * 0.44
-    deepen = clamp(age / 0.9, 0, 1)
-
-    # ---------------------------------------------------------------- фон
-    shade = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    shade.fill((5, 8, 15, int(120 + 100 * deepen)))
-    screen.blit(shade, (0, 0))
-    # мягкое тёплое свечение за пьедесталом — с плавным краем
-    _flare(screen, cx, 352, 460, (255, 168, 90), 0.55 * clamp(age / 1.6, 0, 1), sharpness=2.0)
-    _flare(screen, cx, 352, 190, (255, 226, 170), 0.5 * clamp(age / 1.2, 0, 1), sharpness=3.0)
-
-    # ---------------------------------------------------------------- взрыв
-    if age < 1.1:
-        k = min(1.0, age / 1.1)
-        _flare(screen, cx, 352, 90 + 460 * k, (255, 238, 198), (1 - k) ** 2 * 0.75, sharpness=0.7)
-    for delay, width, col, mult in ((0.00, 18, VIC_WHITE, 1.0), (0.10, 14, VIC_GOLD, 0.9),
-                                    (0.24, 10, VIC_ORANGE, 0.8), (0.42, 7, VIC_ROSE, 0.7)):
-        k = (age - delay) / 1.7
-        if 0 <= k <= 1:
-            _ring(screen, cx, 352, 52 + 420 * (k ** 0.55), width * (1 - k) + 1,
-                  col, int(170 * (1 - k) ** 1.5 * mult))
-    if age < 1.2:
-        k = age / 1.2
-        strength = 0.5 * (1 - k) ** 1.2
-        rays = pygame.Surface((WIDTH, HEIGHT))
-        rays.fill((0, 0, 0))
-        n = 24
-        for i in range(n):
-            a = i / n * math.tau + random.Random(101 + i).uniform(-0.06, 0.06)
-            inner = 40 + 40 * k
-            length = 150 + 480 * (((i * 5) % 9) / 8) * (0.5 + k)
-            w = max(1, int(9 * (1 - k) + 1))
-            col = (int(190 * strength), int(150 * strength), int(86 * strength))
-            pygame.draw.line(rays, col, (cx + math.cos(a) * inner, 352 + math.sin(a) * inner),
-                             (cx + math.cos(a) * (inner + length),
-                              352 + math.sin(a) * (inner + length)), w)
-        screen.blit(rays, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
-    _sparks(screen, cx, 352, age, 11, VIC_WHITE, count=44, speed=(240, 820), life=2.2)
-
-    # ---------------------------------------------------------------- салют
-    for i in range(10):
-        rnd = random.Random(700 + i)
-        burst_t = 0.6 + i * 0.66
-        local = age - burst_t
-        if local < 0 or local > 1.8:
-            continue
-        bx = rnd.uniform(WIDTH * 0.08, WIDTH * 0.92)
-        by = rnd.uniform(HEIGHT * 0.08, HEIGHT * 0.50)
-        col = (VIC_GOLD, VIC_ORANGE, VIC_ROSE, VIC_VIOLET, VIC_WHITE)[i % 5]
-        _flare(screen, bx, by, 26 + 54 * min(1, local / 0.3), col,
-               (1 - local / 1.8) ** 2 * 0.42, sharpness=2.4)
-        _sparks(screen, bx, by, local, 300 + i, col, count=18, speed=(90, 250),
-                life=1.4, gravity=110.0)
-    _confetti(screen, age)
-
-    # ---------------------------------------------------------------- заголовок
-    title_y = 54
-    pop = clamp((age - 0.10) / 0.62, 0, 1)
-    if pop > 0:
-        ease = 1 - (1 - pop) ** 3
-        scale = 0.34 + 0.66 * ease + 0.07 * math.sin(pop * math.pi)
-        title = fonts.big.render("ПОБЕДА!", True, VIC_WHITE)
-        warm = fonts.big.render("ПОБЕДА!", True, VIC_ORANGE)
-        tw = max(1, int(title.get_width() * scale))
-        th = max(1, int(title.get_height() * scale))
-        title = pygame.transform.smoothscale(title, (tw, th))
-        warm = pygame.transform.smoothscale(warm, (tw, th))
-        # ореол по контуру букв
-        halo = pygame.Surface((tw + 6, th + 6), pygame.SRCALPHA)
-        halo.blit(warm, (3, 3))
-        for _ in range(3):
-            halo = pygame.transform.smoothscale(
-                halo, (int(halo.get_width() * 1.07), int(halo.get_height() * 1.07)))
-        halo.set_alpha(int(60 * ease))
-        screen.blit(halo, (cx - halo.get_width() / 2, title_y + th / 2 - halo.get_height() / 2))
-        screen.blit(warm, (cx - tw / 2 + 3, title_y + 4))
-        screen.blit(title, (cx - tw / 2, title_y))
-
-    # ---------------------------------------------------------------- пьедестал
-    _victory_podium(screen, fonts, game, clamp((age - 0.5) / 0.7, 0, 1))
-
-    # ---------------------------------------------------------------- строки результата
-    place, kills, secs = game.result or (1, 0, 0)
-    if age > 1.7:
-        k = clamp((age - 1.7) / 0.6, 0, 1)
-        line = f"{kills} убийств  ·  {int(secs // 60)}:{int(secs % 60):02d}  ·  1 из {len(game.players)}"
-        sur = fonts.mid.render(line, True, (238, 244, 252))
-        pad = 22
-        pill = pygame.Surface((sur.get_width() + pad * 2, 44), pygame.SRCALPHA)
-        pygame.draw.rect(pill, (10, 13, 22, int(190 * k)), (0, 0, pill.get_width(), 44),
-                         border_radius=22)
-        pygame.draw.rect(pill, (*VIC_GOLD, int(90 * k)), (0, 0, pill.get_width(), 44), 1,
-                         border_radius=22)
-        px_ = cx - pill.get_width() / 2
-        py_ = 500 + int((1 - k) * 12)
-        screen.blit(pill, (px_, py_))
-        sur.set_alpha(int(255 * k))
-        screen.blit(sur, (cx - sur.get_width() / 2, py_ + 10))
-
-    # ---------------------------------------------------------------- таймер до статистики
-    if age < VICTORY_BOOM_T:
-        left = max(0.0, VICTORY_BOOM_T - age)
-        k = clamp((age - 1.5) / 0.7, 0, 1)
-        if k > 0:
-            pw, ph = 420, 96
-            panel = pygame.Surface((pw, ph), pygame.SRCALPHA)
-            pygame.draw.rect(panel, (10, 13, 22, 210), (0, 0, pw, ph), border_radius=18)
-            pygame.draw.rect(panel, (*VIC_GOLD, 90), (0, 0, pw, ph), 1, border_radius=18)
-            label = fonts.tiny.render("СТАТИСТИКА ЧЕРЕЗ", True, (172, 184, 202))
-            panel.blit(label, (pw / 2 - label.get_width() / 2, 12))
-            num = fonts.title.render(f"{left:0.1f} c", True, VIC_WHITE)
-            panel.blit(num, (pw / 2 - num.get_width() / 2, 28))
-            bar = pygame.Rect(24, ph - 26, pw - 48, 7)
-            pygame.draw.rect(panel, (26, 32, 44), bar, border_radius=4)
-            done = bar.width * (1 - left / VICTORY_BOOM_T)
-            pygame.draw.rect(panel, VIC_GOLD, (bar.x, bar.y, done, bar.height), border_radius=4)
-            panel.set_alpha(int(255 * k))
-            screen.blit(panel, (cx - pw / 2, HEIGHT - 156))
-            hint = fonts.tiny.render("Enter — статистика сразу  ·  Esc — в меню", True, MUTED)
-            hint.set_alpha(int(255 * k))
-            screen.blit(hint, (cx - hint.get_width() / 2, HEIGHT - 46))
+    import screens_pixel
+    screens_pixel.draw_victory_banner(screen, game)
 
 
 def draw_result(screen, fonts, game):
-    """Экран итогов: пьедестал с местом, карточки статистики, рекорд и кнопки."""
-    won = game.state == "won"
-    if not won and getattr(game, "last_frame", None) is not None:
-        ghost = game.last_frame.copy()
-        ghost.set_alpha(60)
-        screen.blit(ghost, (0, 0))
-    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((5, 9, 16, 226))
-    screen.blit(overlay, (0, 0))
-
-    t = _victory_progress(game) if won else 0.0
-    appear = clamp((t - VICTORY_BOOM_T) / 0.45, 0, 1) if won else 1.0
-    ease = 1 - (1 - appear) ** 3
-    dy = int((1 - ease) * 26)
-    alpha = int(255 * ease)
-    shown = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-
-    place, kills, secs = game.result or (1, 0, 0)
-    accent = GOLD if won else (255, 143, 155)
-
-    # ---------------------------------------------------------- шапка
-    head = fonts.big.render("ПОБЕДА!" if won else "Ты устранён", True, accent)
-    head_y = 34 - dy
-    shown.blit(head, (WIDTH / 2 - head.get_width() / 2, head_y))
-    sub_txt = ("Ты последний выживший на острове." if won
-               else f"Место {place} из {len(game.players)}")
-    sub = fonts.mid.render(sub_txt, True, (208, 218, 232))
-    shown.blit(sub, (WIDTH / 2 - sub.get_width() / 2, head_y + 66))
-
-    # крупный бейдж места
-    badge = pygame.Surface((150, 150), pygame.SRCALPHA)
-    pygame.draw.circle(badge, (14, 20, 32, 235), (75, 75), 72)
-    pygame.draw.circle(badge, (*accent, 210), (75, 75), 72, 3)
-    pygame.draw.circle(badge, (*accent, 40), (75, 75), 62)
-    num = fonts.title.render("#" + str(place), True, accent)
-    big = pygame.transform.smoothscale(num, (int(num.get_width() * 1.3), int(num.get_height() * 1.3)))
-    badge.blit(big, (75 - big.get_width() / 2, 52))
-    lab = fonts.tiny.render("МЕСТО", True, MUTED)
-    badge.blit(lab, (75 - lab.get_width() / 2, 96))
-    shown.blit(badge, (WIDTH / 2 - 75, head_y + 100))
-
-    # ---------------------------------------------------------- карточки
-    acc = 100.0 * game.stats["hits"] / max(1, game.stats["shots"])
-    stats = [
-        (str(kills), "УБИЙСТВА", GOLD),
-        (f"{int(secs // 60)}:{int(secs % 60):02d}", "ВРЕМЯ", WHITE),
-        (str(int(game.xp_total)), "ОПЫТ", (150, 220, 255)),
-        (f"{int(acc)}%", "ТОЧНОСТЬ", (150, 255, 180)),
-        (str(int(game.stats["damage"])), "УРОН", (255, 170, 150)),
-        (str(game.stats.get("built", 0)), "ПОСТРОЕК", (190, 200, 255)),
-    ]
-    cw, ch, gap = 168, 76, 14
-    total = cw * 3 + gap * 2
-    x0 = WIDTH / 2 - total / 2
-    base_y = head_y + 266
-    for i, (value, label, col) in enumerate(stats):
-        col_i, row = i % 3, i // 3
-        delay = clamp((appear - i * 0.05) / 0.6, 0, 1)
-        off = int((1 - delay) * 22)
-        x = x0 + col_i * (cw + gap)
-        y = base_y + row * (ch + 10) + off
-        box = pygame.Surface((cw, ch), pygame.SRCALPHA)
-        pygame.draw.rect(box, (13, 19, 31, 220), (0, 0, cw, ch), border_radius=14)
-        pygame.draw.rect(box, (*col, 24), (0, 0, cw, ch // 2), border_radius=14)
-        pygame.draw.rect(box, (*col, 120), (0, 0, cw, ch), 2, border_radius=14)
-        pygame.draw.line(box, (*col, 190), (14, 1), (cw - 14, 1), 2)
-        shown.blit(box, (x, y))
-        v = fonts.title.render(value, True, col)
-        while v.get_width() > cw - 26 and v.get_height() > 16:
-            v = pygame.transform.smoothscale(v, (int(v.get_width() * 0.9), int(v.get_height() * 0.9)))
-        shown.blit(v, (x + cw / 2 - v.get_width() / 2, y + 9))
-        lab = fonts.tiny.render(label, True, MUTED)
-        shown.blit(lab, (x + cw / 2 - lab.get_width() / 2, y + ch - 22))
-        shown.set_alpha(255)
-
-    # ---------------------------------------------------------- рекорд
-    mode_name = MODES.get(game.mode, MODES["solo"])["name"]
-    mode_best = game.best_for_mode()
-    new_rec = kills > 0 and kills >= mode_best
-    prof = game.profile
-    best_txt = (f"{mode_name} · рекорд {mode_best} убийств"
-                + ("  ·  НОВЫЙ РЕКОРД!" if new_rec else ""))
-    b = View._fit(fonts, best_txt, WIDTH - 200, GOLD if new_rec else (200, 214, 232))
-    shown.blit(b, (WIDTH / 2 - b.get_width() / 2, base_y + 2 * (ch + 10) + 6))
-    sub2 = fonts.tiny.render(
-        f"матчей {prof.get('matches', 0)} · побед {prof.get('wins', 0)} · "
-        f"убийств {prof.get('kills', 0)}", True, MUTED)
-    shown.blit(sub2, (WIDTH / 2 - sub2.get_width() / 2, base_y + 2 * (ch + 10) + 30))
-
-    # ---------------------------------------------------------- кнопки
-    for rect, label, hot, col in ((result_buttons()[0], "ENTER — ЕЩЁ РАЗ", True, GOLD),
-                                  (result_buttons()[1], "В МЕНЮ", False, (210, 220, 234))):
-        txt = fonts.mid.render(label, True, (36, 26, 3) if hot else WHITE)
-        card = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
-        if hot:
-            pulse = 0.5 + 0.5 * math.sin((game.result_t or 0) * 3.0)
-            pygame.draw.rect(card, (*[int(c * (0.86 + 0.14 * pulse)) for c in GOLD], 255),
-                             (0, 0, rect.width, rect.height), border_radius=14)
-            pygame.draw.rect(card, (255, 244, 214, 140), (2, 2, rect.width - 4, rect.height // 2),
-                             border_radius=12)
-        else:
-            pygame.draw.rect(card, (18, 24, 36, 235), (0, 0, rect.width, rect.height), border_radius=14)
-            pygame.draw.rect(card, (200, 214, 232, 130), (0, 0, rect.width, rect.height), 2,
-                             border_radius=14)
-        shown.blit(card, rect.topleft)
-        shown.blit(txt, (rect.centerx - txt.get_width() / 2, rect.centery - txt.get_height() / 2))
-    hint = fonts.tiny.render("Enter — ещё раз · Backspace — в меню · F11 — полный экран", True, MUTED)
-    shown.blit(hint, (WIDTH / 2 - hint.get_width() / 2, result_buttons()[0].bottom + 18))
-
-    if alpha < 255:
-        shown.set_alpha(alpha)
-    elif won and appear <= 0:
-        return
-    screen.blit(shown, (0, 0))
+    """Экран итогов 2.7.0: пиксельная медаль места, карточки статистики, рекорд и кнопки."""
+    import screens_pixel
+    try:
+        hover = result_hit(pygame.mouse.get_pos())
+    except Exception:
+        hover = None
+    screens_pixel.draw_result(screen, result_buttons(), game, hover=hover)
 
 
 def result_buttons():
@@ -7358,167 +6363,14 @@ def pause_volume_at(x):
     return clamp((x - lay["volume"].x) / max(1, lay["volume"].width), 0.0, 1.0)
 
 
-def _pause_toggle(screen, rect, on, fonts, label, hint=""):
-    col = GOLD if on else (104, 118, 138)
-    pygame.draw.rect(screen, (18, 26, 38) if not on else (58, 45, 17), rect, border_radius=rect.height // 2)
-    pygame.draw.rect(screen, col, rect, 2, border_radius=rect.height // 2)
-    knob = 20
-    kx = rect.right - knob - 3 if on else rect.left + 3
-    pygame.draw.rect(screen, col, (kx, rect.y + 3, knob, rect.height - 6), border_radius=knob // 2)
-    txt = fonts.small.render(label, True, (222, 232, 244) if on else (150, 164, 182))
-    screen.blit(txt, (rect.right + 12, rect.centery - txt.get_height() / 2))
-    if hint:
-        h = fonts.tiny.render(hint, True, MUTED)
-        screen.blit(h, (rect.right + 12, rect.centery + 8))
-
-
 def draw_pause(screen, fonts, game=None, volume=0.7, dragging=False):
-    """Пауза 2.0: стеклянная карточка, живая статистика, звук и настройки без выхода в меню."""
-    # размытие заднего плана: уменьшение и мягкое растяжение = дешёвое стекло
-    small = pygame.transform.smoothscale(screen, (WIDTH // 10, HEIGHT // 10))
-    blurred = pygame.transform.smoothscale(small, (WIDTH, HEIGHT))
-    screen.blit(blurred, (0, 0))
-    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-    overlay.fill((4, 8, 15, 186))
-    screen.blit(overlay, (0, 0))
-
-    lay = pause_layout()
-    card = lay["card"]
-    _panel(screen, card, (12, 19, 30), alpha=232, stroke=(96, 116, 142), radius=24, width=2)
-    # золотая линия-акцент сверху карточки
-    accent = pygame.Surface((card.width - 60, 3), pygame.SRCALPHA)
-    for i in range(accent.get_width()):
-        a = int(200 * (1 - abs(i / accent.get_width() - 0.5) * 2) ** 1.5)
-        pygame.draw.line(accent, (*GOLD, a), (i, 0), (i, 3))
-    screen.blit(accent, (card.x + 30, card.y + 2))
-
-    title = fonts.big.render("ПАУЗА", True, (255, 248, 228))
-    screen.blit(title, (card.x + 30, card.y + 20))
-    sub = fonts.small.render("матч остановлен · Enter — продолжить", True, (150, 166, 186))
-    screen.blit(sub, (card.x + 34, card.y + 74))
-    if game is not None and getattr(game, "player", None) is not None:
-        team = fonts.small.render(
-            f"{MODES.get(game.mode, MODES['solo'])['name']} · "
-            f"{DIFF_META.get(game.difficulty, DIFF_META['normal'])['label']}",
-            True, GOLD)
-        screen.blit(team, (card.right - 30 - team.get_width(), card.y + 28))
-        tsec = int(game.time)
-        tm = fonts.tiny.render(f"{tsec // 60}:{tsec % 60:02d} в матче", True, (150, 166, 186))
-        screen.blit(tm, (card.right - 30 - tm.get_width(), card.y + 56))
-
-    # ---------------------------------------------------------- статистика
-    left = lay["left"]
-    _panel(screen, left, (16, 24, 38), alpha=170, stroke=(66, 84, 106), radius=18, width=1)
-    head = fonts.small.render("ЭТОТ МАТЧ", True, GOLD)
-    screen.blit(head, (left.x + 18, left.y + 14))
-    if game is not None:
-        p = game.player
-        acc = 100.0 * game.stats["hits"] / max(1, game.stats["shots"])
-        cells = [
-            (str(game.kills), "УБИЙСТВА", GOLD),
-            (f"#{game.alive_count}", "ЖИВЫХ", WHITE),
-            (f"{int(acc)}%", "ТОЧНОСТЬ", (150, 255, 180)),
-            (f"{int(p.hp) if p else 0}", "ЗДОРОВЬЕ", (255, 150, 150)),
-            (f"{int(game.xp_total)}", "ОПЫТ", (150, 220, 255)),
-            (f"{int(game.stats['damage'])}", "УРОН", (255, 190, 150)),
-        ]
-        cw, ch, gap = (left.width - 36 - 20) // 3, 74, 10
-        for i, (value, label, col) in enumerate(cells):
-            col_i, row = i % 3, i // 3
-            x = left.x + 18 + col_i * (cw + gap)
-            y = left.y + 48 + row * (ch + 12)
-            box = pygame.Surface((cw, ch), pygame.SRCALPHA)
-            pygame.draw.rect(box, (12, 18, 29, 210), (0, 0, cw, ch), border_radius=12)
-            pygame.draw.rect(box, (*col, 28), (0, 0, cw, ch // 2), border_radius=12)
-            pygame.draw.rect(box, (*col, 110), (0, 0, cw, ch), 1, border_radius=12)
-            screen.blit(box, (x, y))
-            v = fonts.title.render(value, True, col)
-            while v.get_width() > cw - 16 and v.get_width() > 24:
-                v = pygame.transform.smoothscale(v, (int(v.get_width() * 0.9), int(v.get_height() * 0.9)))
-            screen.blit(v, (x + cw / 2 - v.get_width() / 2, y + 12))
-            lab = fonts.tiny.render(label, True, MUTED)
-            screen.blit(lab, (x + cw / 2 - lab.get_width() / 2, y + 52))
-        # прогресс уровня
-        lvl_y = left.bottom - 44
-        if p:
-            k = clamp(p.xp / max(1.0, self_xp_need(game, p)), 0, 1)
-            screen.blit(fonts.tiny.render(f"УРОВЕНЬ {p.level}", True, (150, 220, 255)),
-                        (left.x + 18, lvl_y - 4))
-            bar = pygame.Rect(left.x + 118, lvl_y + 2, left.width - 150, 10)
-            pygame.draw.rect(screen, (20, 28, 42), bar, border_radius=5)
-            pygame.draw.rect(screen, (150, 220, 255), (bar.x, bar.y, bar.width * k, bar.height),
-                             border_radius=5)
-
-    # -------------------------------------------------------------- звук
-    right = lay["right"]
-    _panel(screen, right, (16, 24, 38), alpha=170, stroke=(66, 84, 106), radius=18, width=1)
-    screen.blit(fonts.small.render("ЗВУК И УПРАВЛЕНИЕ", True, GOLD), (right.x + 18, right.y + 14))
-    muted = bool(game.setting("muted")) if game is not None and hasattr(game, "setting") else False
-    vol = lay["volume"]
-    lab = fonts.small.render("Громкость", True, (216, 226, 240))
-    screen.blit(lab, (right.x + 18, vol.centery - lab.get_height() / 2))
-    pygame.draw.rect(screen, (20, 28, 42), (vol.x, vol.centery - 5, vol.width, 10), border_radius=5)
-    filled = vol.width * (0.0 if muted else clamp(volume, 0, 1))
-    pygame.draw.rect(screen, (255, 150, 146) if muted else GOLD,
-                     (vol.x, vol.centery - 5, max(4, filled), 10), border_radius=5)
-    if not muted:
-        pygame.draw.circle(screen, WHITE, (int(vol.x + filled), vol.centery), 8 if not dragging else 10)
-    pct = fonts.tiny.render("ТИХО" if muted else f"{int(volume * 100)}%", True,
-                            (240, 150, 146) if muted else GOLD)
-    screen.blit(pct, (vol.right + 10, vol.centery - pct.get_height() / 2))
-
-    if game is not None and hasattr(game, "setting"):
-        for key, label, hint in (("muted", "Без звука", "M"),
-                                 ("show_fps", "Показывать fps", "F3"),
-                                 ("screen_shake", "Тряска камеры", ""),
-                                 ("aim_assist", "Помощь прицела", "")):
-            rect = lay["toggles"][key]
-            _pause_toggle(screen, rect, bool(game.setting(key, False)), fonts, label, hint)
-
-    # ------------------------------------------------------- клавиши и статус
-    ky = right.y + 214
-    screen.blit(fonts.tiny.render("УПРАВЛЕНИЕ В БОЮ", True, (150, 166, 186)), (right.x + 18, ky))
-    key_rows = (("WASD", "движение"), ("ЛКМ / ПКМ", "огонь / постройка"),
-                ("B", "режим стройки"), ("1–3", "кирка и оружие"),
-                ("G / H", "аптечка / щит"), ("Shift", "бег"), ("Space", "рывок"))
-    for i, (k, what) in enumerate(key_rows):
-        cx = right.x + 18 + (i % 2) * (right.width // 2)
-        cy = ky + 22 + (i // 2) * 20
-        screen.blit(fonts.tiny.render(k, True, GOLD), (cx, cy))
-        screen.blit(fonts.tiny.render(what, True, (186, 200, 218)), (cx + 74, cy))
-    if game is not None:
-        st = game.storm
-        p = game.player
-        inzone = p is None or dist(p.x, p.y, st["x"], st["y"]) <= st["r"]
-        danger = not inzone and st["dmg"] > 0
-        if game.storm["dmg"] <= 0:
-            status = "шторм ещё не начался"
-        else:
-            status = "в безопасной зоне" if inzone else "в шторме!"
-        sline = f"Шторм: радиус {int(st['r'])} · {status}"
-        sc = (255, 150, 146) if danger else (150, 255, 180)
-        screen.blit(fonts.tiny.render(sline, True, sc),
-                    (right.x + 18, right.bottom - 28))
-
-    # ------------------------------------------------------------ кнопки
-    def button(rect, text, hot=False, danger=False):
-        if hot:
-            _panel(screen, rect, (255, 209, 102), alpha=255, stroke=GOLD, radius=14, width=2)
-            col = (40, 28, 4)
-        elif danger:
-            _panel(screen, rect, (34, 20, 24), alpha=235, stroke=(196, 96, 92), radius=14, width=2)
-            col = (240, 160, 156)
-        else:
-            _panel(screen, rect, (22, 30, 44), alpha=235, stroke=(110, 130, 154), radius=14, width=2)
-            col = (222, 232, 244)
-        txt = fonts.mid.render(text, True, col)
-        screen.blit(txt, (rect.centerx - txt.get_width() / 2, rect.centery - txt.get_height() / 2))
-
-    button(lay["buttons"]["resume"], "ПРОДОЛЖИТЬ", hot=True)
-    button(lay["buttons"]["menu"], "В МЕНЮ")
-    button(lay["buttons"]["quit"], "ВЫЙТИ ИЗ ИГРЫ", danger=True)
-    hint = fonts.tiny.render("Esc / Enter — продолжить · M — без звука · ← → — громкость", True, MUTED)
-    screen.blit(hint, (card.x + 28, card.bottom - 112))
+    """Пауза 2.7.0: пиксельная карточка, статистика матча, звук и настройки без выхода в меню."""
+    import screens_pixel
+    try:
+        hover = pause_hit(pygame.mouse.get_pos())
+    except Exception:
+        hover = None
+    screens_pixel.draw_pause(screen, pause_layout(), game, volume, dragging=dragging, hover=hover)
 
 
 # Small helpers hung on Fonts for badge drawing
@@ -7665,6 +6517,9 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     fps = 60.0
     menu_tab = "play"          # вкладка меню: play / settings
     menu_drag = None           # какой ползунок в настройках тянем мышью
+    menu_hover = (None, None)  # что под курсором в меню: (вид, ключ)
+    menu_pressed = (None, None)  # что нажато прямо сейчас — для эффекта продавливания
+    menu_mouse = pygame.mouse.get_pos()
     pause_drag = None          # тянем ползунок громкости на паузе
     menu_flash, menu_flash_t = "", 0.0   # короткое подтверждение в настройках
     show_fps = bool(game.setting("show_fps", False))
@@ -7809,6 +6664,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if game.state == "menu" and event.button == 1:
                     kind, key = menu_hit(*event.pos, tab=menu_tab) or (None, None)
+                    menu_pressed = (kind, key)
                     if kind in ("mode", "diff", "map"):
                         if kind == "mode":
                             game.mode = key
@@ -7944,6 +6800,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 menu_drag = None
                 pause_drag = None
+                menu_pressed = (None, None)
             elif event.type == pygame.MOUSEMOTION and pause_drag and game.paused:
                 volume = clamp(pause_volume_at(event.pos[0]), 0.0, 1.0)
                 game.set_setting("volume", round(volume, 2))
@@ -7953,7 +6810,9 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                     _sfx.set_volume(volume)
                     _sfx.set_muted(muted)
                 continue
-            elif event.type == pygame.MOUSEMOTION and menu_drag and game.state == "menu":
+            elif event.type == pygame.MOUSEMOTION and game.state == "menu":
+                menu_mouse = event.pos
+                menu_hover = menu_hit(*event.pos, tab=menu_tab) or (None, None)
                 if menu_drag == "volume":
                     volume = clamp(_slider_value("volume", event.pos[0]), 0.0, 1.0)
                     game.set_setting("volume", round(volume, 2))
@@ -7962,7 +6821,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                     if _sfx:
                         _sfx.set_volume(volume)
                         _sfx.set_muted(muted)
-                else:
+                elif menu_drag == "sensitivity":
                     game.set_setting("sensitivity", round(_slider_value("sensitivity", event.pos[0]), 2))
                 continue
             elif event.type == pygame.MOUSEWHEEL:
@@ -8009,9 +6868,12 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 menu_fade = 1.0
                 intro_active = False
         elif game.state == "menu":
+            if menu_mouse is not None:
+                menu_hover = menu_hit(*menu_mouse, tab=menu_tab) or (None, None)
             draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode,
                       settings={**game.profile.get("settings", {}), "map": game.map_id, "game": game,
-                                "flash": menu_flash if menu_flash_t > 0 else ""}, tab=menu_tab)
+                                "flash": menu_flash if menu_flash_t > 0 else "",
+                                "hover": menu_hover, "pressed": menu_pressed}, tab=menu_tab)
             menu_flash_t = max(0.0, menu_flash_t - raw_dt)
             if menu_fade > 0:
                 menu_fade = max(0.0, menu_fade - raw_dt / MENU_FADE_S)
@@ -8110,7 +6972,86 @@ def _report_crash(exc: BaseException) -> None:
 
 if __name__ == "__main__":
     try:
-        if "--demo" in sys.argv:
+        if "--screen-shot" in sys.argv:
+            # снимок пиксельных экранов для docs/:
+            #   --screen-shot pause.png pause
+            #   --screen-shot victory.png victory <result_t>
+            #   --screen-shot result.png result win|lose
+            #   --screen-shot intro.png intro <t>
+            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+            os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+            pygame.init()
+            screen = pygame.display.set_mode((WIDTH, HEIGHT))
+            rest = [a for a in sys.argv[sys.argv.index("--screen-shot") + 1:] if not a.startswith("--")]
+            out = rest[0] if rest else "screen.png"
+            what = rest[1] if len(rest) > 1 else "pause"
+            arg = rest[2] if len(rest) > 2 else ""
+            fonts = Fonts()
+            g = Game(seed=7)
+            g.start()
+            g.kills, g.alive_count = 3, 14
+            g.stats["hits"], g.stats["shots"], g.stats["damage"] = 22, 80, 312
+            g.xp_total, g.time = 140, 95.0
+            g.result = (1, 4, 63.0)
+            g.best = 7
+            # снимок не должен зависеть от профиля конкретной машины
+            for k, v in (("muted", False), ("show_fps", False), ("screen_shake", True),
+                         ("aim_assist", True)):
+                try:
+                    g.profile.setdefault("settings", {})[k] = v
+                except Exception:      # noqa: BLE001
+                    pass
+            screen.fill((24, 44, 30))
+            if what == "pause":
+                g.paused = True
+                draw_pause(screen, fonts, g, 0.7)
+            elif what == "victory":
+                g.state = "won"
+                g.result_t = float(arg or 4.2)
+                draw_victory_banner(screen, fonts, g)
+            elif what == "result":
+                if arg == "lose":
+                    g.state = "dead"
+                    g.result = (7, 2, 41.0)
+                else:
+                    g.state = "won"
+                    g.result_t = VICTORY_BOOM_T + 0.8
+                draw_result(screen, fonts, g)
+            elif what == "intro":
+                draw_intro(screen, fonts, float(arg or 2.2))
+            pygame.image.save(screen, out)
+            print("screen frame saved to", out)
+        elif "--menu-shot" in sys.argv:
+            # снимок пиксельного меню для docs/: --menu-shot out.png [play|settings] [hoverKey]
+            # hoverKey: mode:solo | diff:hard | map:winter | play: | tab:settings | quality:high ...
+            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+            os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+            pygame.init()
+            screen = pygame.display.set_mode((WIDTH, HEIGHT))
+            out = None
+            rest = []
+            for a in sys.argv[sys.argv.index("--menu-shot") + 1:]:
+                if a.endswith(".png") and out is None:
+                    out = a
+                elif not a.startswith("--"):
+                    rest.append(a)
+                else:
+                    break
+            tab = rest[0] if rest and rest[0] in ("play", "settings") else "play"
+            hover = (None, None)
+            if len(rest) > 1 and ":" in rest[1]:
+                hk, _, hv = rest[1].partition(":")
+                hover = (hk, hv or None)
+            g = Game(seed=7)
+            g.best = g.profile.get("records", {}).get("best_kills", 0) or 0
+            fonts = Fonts()
+            st = {**g.profile.get("settings", {}), "map": g.map_id, "game": g, "flash": "",
+                  "hover": hover, "pressed": (None, None)}
+            draw_menu(screen, fonts, 7, 1.0, "normal", "solo", settings=st, tab=tab)
+            if out:
+                pygame.image.save(screen, out)
+                print("menu frame saved to", out)
+        elif "--demo" in sys.argv:
             # headless-ish capture used by CI: no window, fixed aim, N frames, save a PNG
             os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
             os.environ.setdefault("SDL_AUDIODRIVER", "dummy")

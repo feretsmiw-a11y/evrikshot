@@ -714,19 +714,28 @@ def test_pause_and_victory() -> None:
     g = G.Game(seed=9)
     g.start()
     g.paused = True
-    G.draw_pause(screen, fonts, g, 0.7)
-    check("пауза рисуется", True)
-
-    # победа: взрыв → статистика через 10 секунд
-    g.result = (1, 4, 63.0)
-    g.state = "won"
-    g.result_t = 0.0
-    G.draw_victory_banner(screen, fonts, g)
-    check("баннер победы рисуется", True)
-    g.result_t = G.VICTORY_BOOM_T - 0.5
-    G.draw_victory_banner(screen, fonts, g)
-    g.result_t = G.VICTORY_BOOM_T + 0.5
-    G.draw_result(screen, fonts, g)
+    err = None
+    _strict_pygame(True)
+    try:
+        G.draw_pause(screen, fonts, g, 0.7)
+        G.draw_pause(screen, fonts, g, 0.7, dragging=True)
+        # победа: взрыв → статистика через 10 секунд
+        g.result = (1, 4, 63.0)
+        g.state = "won"
+        g.result_t = 0.0
+        G.draw_victory_banner(screen, fonts, g)
+        g.result_t = G.VICTORY_BOOM_T - 0.5
+        G.draw_victory_banner(screen, fonts, g)
+        g.result_t = G.VICTORY_BOOM_T + 0.5
+        G.draw_result(screen, fonts, g)
+    except Exception as exc:      # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}"
+    finally:
+        _strict_pygame(False)
+    check("пауза рисуется", err is None, err or "")
+    check("баннер победы рисуется", err is None, err or "")
+    # пиксельные экраны не должны оставлять «сглаженных» float-размеров
+    check("экраны паузы/победы/итогов — только целые координаты", err is None, err or "")
     check("статистика появляется после 10 секунд", G.VICTORY_BOOM_T == 10.0, str(G.VICTORY_BOOM_T))
     g.update_result_clock(2.0)
     check("таймер победы тикает", g.result_t > 2.0, str(g.result_t))
@@ -911,10 +920,30 @@ def test_menu_layout() -> None:
           G.menu_hit(4, 4, tab="settings") is None)
     screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
     fonts = G.Fonts()
-    G.draw_menu(screen, fonts, 3, 0.0, "hard", "build")
-    G.draw_menu(screen, fonts, 3, 1.0, "hard", "build", settings={"game": G.Game(seed=5)},
-                tab="settings")
-    check("обе вкладки меню рисуются", True)
+    err = None
+    _strict_pygame(True)
+    try:
+        G.draw_menu(screen, fonts, 3, 0.0, "hard", "build")
+        G.draw_menu(screen, fonts, 3, 1.0, "hard", "build", settings={"game": G.Game(seed=5)},
+                    tab="settings")
+        # наведение, нажатие и подсветка не должны ронять кадр
+        G.draw_menu(screen, fonts, 3, 1.5, "normal", "solo", settings={
+            "map": "winter", "hover": ("play", None), "pressed": ("mode", "blitz"),
+            "game": G.Game(seed=5)})
+    except Exception as exc:      # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}"
+    finally:
+        _strict_pygame(False)
+    check("обе вкладки меню рисуются", err is None, err or "")
+    # карта — из тех же данных, что в вебе; новая карта появится без правки UI
+    layout = G.menu_layout()
+    check("карты в раскладке совпадают с MAP_SEASONS",
+          sorted(layout["maps"]) == sorted(G.MAP_SEASONS), str(sorted(layout["maps"])))
+    if len(G.MAP_SEASONS) > 1:
+        keys = list(layout["maps"])
+        check("карточки карт не пересекаются",
+              all(not layout["maps"][a].colliderect(layout["maps"][b])
+                  for i, a in enumerate(keys) for b in keys[i + 1:]))
 
 
 def test_intro() -> None:

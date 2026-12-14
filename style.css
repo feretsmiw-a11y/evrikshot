@@ -3761,9 +3761,12 @@ body.touch .spectate { bottom: auto; top: 40%; }
 @media (min-width: 861px) and (max-height: 800px) {
   .pixel-menu { padding: 10px 14px 8px; }
   .pixel-menu .menu-inner { gap: 8px; }
-  .pixel-menu .pm-title { font-size: 46px; }
-  .pixel-menu .pm-crown { width: 38px; top: 2px; }
-  .pixel-menu .pm-tagline { display: none; }
+  .pixel-menu .pm-title { font-size: 38px; }
+  .pixel-menu .pm-crown { width: 32px; top: 0; }
+  /* строка «2D BATTLE ROYALE • ШТОРМ • СТРОЙКА» обязательна по ТЗ видна
+     и на 1024×600, и на 1280×720 — раньше её прятали ради экономии высоты,
+     теперь логотип чуть меньше, а подпись остаётся */
+  .pixel-menu .pm-tagline { display: block; font-size: 14px; margin-top: 2px; }
   .pixel-menu .pm-best-row { margin-top: 4px; padding: 2px 8px; }
   .pixel-menu .pm-best { font-size: 17px; }
   .pixel-menu .pm-h { font-size: 19px; margin-bottom: 4px; }
