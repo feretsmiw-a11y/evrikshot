@@ -113,7 +113,8 @@ MODES = {
 }
 DEFAULT_SETTINGS = dict(volume=0.7, muted=False, sensitivity=1.0, aim_assist=True,
                        screen_shake=True, show_fps=False, quality="high",
-                       fps_limit=60, post_fx=True, detail=True, map="green")
+                       fps_limit=60, post_fx=True, detail=True, map="green",
+                       skin="crimson")
 
 # Карты: ровно тот же список, что в shared/gamedata.json["maps"] — веб и ПК
 # обязаны видеть один и тот же выбор (зима добавлена в 2.3.0).
@@ -136,14 +137,61 @@ SKIN_NAMES = [
     "Дым", "Лавина", "Искра", "Кит", "Ниндзя", "Барс", "Шторм", "Патриот",
     "Голубь", "Койот", "Метеор", "Легион", "Сакура", "Дизель",
 ]
-SKINS = [
-    ((255, 107, 107), (255, 217, 61)), ((77, 171, 247), (255, 212, 59)),
-    ((105, 219, 124), (192, 235, 117)), ((177, 151, 252), (255, 169, 77)),
-    ((255, 168, 168), (77, 171, 247)), ((255, 212, 59), (240, 101, 149)),
-    ((99, 230, 190), (255, 146, 43)), ((218, 119, 242), (116, 192, 252)),
-    ((247, 131, 172), (255, 224, 102)), ((116, 192, 252), (177, 151, 252)),
-    ((255, 192, 120), (105, 219, 124)), ((229, 153, 247), (153, 233, 242)),
+
+
+def _hex_rgb(value):
+    """«#ff6b6b» → (255, 107, 107): цвета скинов хранятся в gamedata строками."""
+    c = str(value).lstrip("#")
+    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16))
+
+
+# Скины 2.7.2 — из того же блока skins, что видит веб-лобби.
+SKIN_LIST = [
+    dict(id=s["id"], name=s["name"], main=_hex_rgb(s["main"]), accent=_hex_rgb(s["accent"]))
+    for s in GAMEDATA.get("skins", [])
 ]
+SKIN_BY_ID = {s["id"]: s for s in SKIN_LIST}
+DEFAULT_SKIN = "crimson"
+if not SKIN_LIST:      # страховка: данные не прочитались — игра не должна падать
+    SKIN_LIST = [dict(id=DEFAULT_SKIN, name="АЛЫЙ", main=(255, 107, 107), accent=(255, 217, 61))]
+    SKIN_BY_ID = {s["id"]: s for s in SKIN_LIST}
+
+
+def skin_by_id(skin_id):
+    """Описание раскраски по id (словарь id/name/main/accent); неизвестный → скин по умолчанию."""
+    return SKIN_BY_ID.get(skin_id) or SKIN_BY_ID.get(DEFAULT_SKIN) or SKIN_LIST[0]
+
+
+def skin_pair(skin_id):
+    """Пара (основной, акцент) для раскраски; неизвестный id → скин по умолчанию."""
+    s = skin_by_id(skin_id)
+    return (s["main"], s["accent"])
+
+
+# Пиксельный герой лобби: сетка 24×25 из shared/gamedata.json (тот же рисунок в вебе).
+HERO = GAMEDATA.get("hero") or {"cols": 24, "rows": 25, "grid": [], "palette": {}}
+
+
+def hero_palette(skin):
+    """Палитра героя под раскраску: @main/@light/@dark/@accent/@accentDark."""
+    out = {}
+    for key, val in (HERO.get("palette") or {}).items():
+        if val == "@main":
+            out[key] = skin["main"]
+        elif val == "@light":
+            out[key] = shade(skin["main"], 0.34)
+        elif val == "@dark":
+            out[key] = shade(skin["main"], -0.34)
+        elif val == "@accent":
+            out[key] = skin["accent"]
+        elif val == "@accentDark":
+            out[key] = shade(skin["accent"], -0.3)
+        else:
+            out[key] = _hex_rgb(val)
+    return out
+
+
+SKINS = [(s["main"], s["accent"]) for s in SKIN_LIST]
 
 STORM_PHASES = [
     dict(wait=22, shrink=18, radius=1180, dmg=1),
@@ -1169,7 +1217,8 @@ class Game:
 
         pz = random.choice(zones)
         px, py = free_spawn(pz[0], pz[1], pz[2] * 0.5)
-        self.player = Actor(0, px, py, False, "Ты", SKINS[0])
+        # раскраска игрока — выбранный в лобби скин (settings.skin), боты — по кругу
+        self.player = Actor(0, px, py, False, "Ты", skin_pair(self.setting("skin", DEFAULT_SKIN)))
         self.player.weapon = Weapon("pistol", "common")
         self.player.ammo = 60 if self.difficulty != "easy" else 90
         if self.mode == "build":
@@ -5025,10 +5074,22 @@ class View:
         sx, sy = cam.to_screen(cx * CELL, cy * CELL)
         ok = not game.piece_at(cx, cy, game.player.build_piece) and game.player.mats >= 10
         col = (124, 255, 160) if ok else (255, 107, 107)
+        # Призрак постройки — не плотный цветной квадрат: лёгкая подсветка (12 %),
+        # пунктирная пиксельная рамка и яркие уголки. Клетку видно, обзор свободен.
         surf = pygame.Surface((CELL, CELL), pygame.SRCALPHA)
-        pygame.draw.rect(surf, (*col, 120), (2, 2, CELL - 4, CELL - 4), border_radius=5)
-        pygame.draw.rect(surf, (*col, 220), (0, 0, CELL, CELL), 2, border_radius=5)
-        self.screen.blit(surf, (sx, sy))
+        pygame.draw.rect(surf, (*col, 30), (3, 3, CELL - 6, CELL - 6), border_radius=4)
+        dash, gap = 7, 5
+        for d in range(0, CELL, dash + gap):
+            ln = min(dash, CELL - d)
+            pygame.draw.rect(surf, (*col, 230), (d, 0, ln, 2))
+            pygame.draw.rect(surf, (*col, 230), (d, CELL - 2, ln, 2))
+            pygame.draw.rect(surf, (*col, 230), (0, d, 2, ln))
+            pygame.draw.rect(surf, (*col, 230), (CELL - 2, d, 2, ln))
+        c = 9
+        for ox, oy in ((0, 0), (CELL - c, 0), (0, CELL - c), (CELL - c, CELL - c)):
+            pygame.draw.rect(surf, (*col, 255), (ox, oy, c, 2))
+            pygame.draw.rect(surf, (*col, 255), (ox, oy, 2, c))
+        self.screen.blit(surf, (int(sx), int(sy)))
 
     def draw_shadow(self, sx, sy, rx, ry, alpha=70):
         surf = pygame.Surface((rx * 2, ry * 2), pygame.SRCALPHA)
@@ -5686,6 +5747,31 @@ class View:
         self.screen.blit(tot, (cell.centerx - tot.get_width() / 2, cell.centery - 8))
 
 
+    def draw_key_hint(self, x, y, text, color):
+        """Пиксельная клавиша-подсказка: квадрат «F» + строка текста с тенью.
+
+        Без общей полупрозрачной панели: на траве текст читается за счёт тени,
+        а обзор боя остаётся свободным.
+        """
+        box = pygame.Rect(int(x), int(y) - 10, 22, 20)
+        surf = pygame.Surface((box.width, box.height), pygame.SRCALPHA)
+        pygame.draw.rect(surf, (10, 16, 32, 190), (2, 0, box.width - 4, box.height))
+        pygame.draw.rect(surf, (10, 16, 32, 190), (0, 2, box.width, box.height - 4))
+        pygame.draw.rect(surf, (*color, 255), (2, 0, box.width - 4, 2))
+        pygame.draw.rect(surf, (*color, 255), (2, box.height - 2, box.width - 4, 2))
+        pygame.draw.rect(surf, (*color, 255), (0, 2, 2, box.height - 4))
+        pygame.draw.rect(surf, (*color, 255), (box.width - 2, 2, 2, box.height - 4))
+        self.screen.blit(surf, box.topleft)
+        key = _bar_font(13).render("F", True, color)
+        self.screen.blit(key, (box.centerx - key.get_width() // 2, box.centery - key.get_height() // 2))
+        label = _bar_font(15).render(text, True, color)
+        sh = label.copy()
+        sh.fill((6, 10, 18, 210), special_flags=pygame.BLEND_RGBA_MULT)
+        tx = box.right + 8
+        ty = box.centery - label.get_height() // 2
+        self.screen.blit(sh, (tx + 1, ty + 1))
+        self.screen.blit(label, (tx, ty))
+
     def draw_vitals(self, p):
         """Полосы здоровья и щита слева внизу: иконка, заливка, число."""
         f = self.fonts
@@ -5822,12 +5908,13 @@ class View:
             self.screen.blit(st, (WIDTH / 2 - st.get_width() / 2, below))
             below += 26
         if goal:
-            # подсказка по центру, но не шире середины окна — иначе наезжала
-            # на ленту боя слева
+            # подсказка-цель — строка текста с тенью под верхней плашкой,
+            # без полупрозрачной панели поверх боя (на неё жаловались)
             gs = self._fit(f, goal, WIDTH * 0.46, (250, 235, 190))
-            self.panel((WIDTH / 2 - gs.get_width() / 2 - 14, below, gs.get_width() + 28, 26), 8,
-                       (10, 16, 26, 170))
-            self.screen.blit(gs, (WIDTH / 2 - gs.get_width() / 2, below + 6))
+            sh = gs.copy()
+            sh.fill((6, 10, 18, 200), special_flags=pygame.BLEND_RGBA_MULT)
+            self.screen.blit(sh, (int(WIDTH / 2 - gs.get_width() / 2 + 1), int(below + 7)))
+            self.screen.blit(gs, (int(WIDTH / 2 - gs.get_width() / 2), int(below + 6)))
 
         # minimap
         size = top["minimap"].width
@@ -5918,18 +6005,19 @@ class View:
         if p.build_mode:
             hint_text = "Q стена · E пол · C рампа · Z колпак · ЛКМ поставить · X материал"
             hint = self._fit(f, hint_text, 520, (222, 231, 242))
-            hint.set_alpha(205)
+            hint.set_alpha(215)
             hw, hy = hint.get_width(), lay["panel"].top - 54
-            self.panel((WIDTH / 2 - hw / 2 - 10, hy - 4, hw + 20, 20), 6, (10, 16, 26, 165))
-            self.screen.blit(hint, (WIDTH / 2 - hw / 2, hy))
+            sh = hint.copy()
+            sh.fill((6, 10, 18, 210), special_flags=pygame.BLEND_RGBA_MULT)
+            self.screen.blit(sh, (int(WIDTH / 2 - hw / 2 + 1), int(hy + 1)))
+            self.screen.blit(hint, (int(WIDTH / 2 - hw / 2), int(hy)))
         else:
             sp_near = game.supply and not game.supply["opened"] and game.supply["drop"] <= 0.05 \
                 and dist(p.x, p.y, game.supply["x"], game.supply["y"]) < 74
             near = next((c for c in game.world.chests if not c.opened and dist(p.x, p.y, c.x, c.y) < 64), None)
+            hint_text, hint_col = None, GOLD
             if sp_near:
-                s2 = f.small.render("F — забрать аэродроп (легендарка)", True, GOLD)
-                self.panel((WIDTH / 2 - s2.get_width() / 2 - 14, HEIGHT - 186, s2.get_width() + 28, 30), 8)
-                self.screen.blit(s2, (WIDTH / 2 - s2.get_width() / 2, HEIGHT - 180))
+                hint_text, hint_col = "забрать аэродроп (легендарка)", GOLD
             elif near is None:
                 near_item = None
                 bd = 62 * 62
@@ -5940,14 +6028,14 @@ class View:
                     if d2 < bd:
                         bd, near_item = d2, item
                 if near_item:
-                    text = f"F — подобрать {near_item.weapon.name if near_item.weapon else ('Щит' if near_item.kind == 'shield' else 'Аптечка')}"
-                    s2 = f.small.render(text, True, near_item.color)
-                    self.panel((WIDTH / 2 - s2.get_width() / 2 - 14, HEIGHT - 186, s2.get_width() + 28, 30), 8)
-                    self.screen.blit(s2, (WIDTH / 2 - s2.get_width() / 2, HEIGHT - 180))
+                    hint_text = f"подобрать {near_item.weapon.name if near_item.weapon else ('Щит' if near_item.kind == 'shield' else 'Аптечка')}"
+                    hint_col = near_item.color
             else:
-                s2 = f.small.render("F — открыть сундук", True, GOLD)
-                self.panel((WIDTH / 2 - s2.get_width() / 2 - 14, HEIGHT - 186, s2.get_width() + 28, 30), 8)
-                self.screen.blit(s2, (WIDTH / 2 - s2.get_width() / 2, HEIGHT - 180))
+                hint_text = "открыть сундук"
+            if hint_text:
+                # Компактный бейдж «F» слева над полосами здоровья: раньше здесь
+                # стояла широкая полупрозрачная плашка по центру кадра.
+                self.draw_key_hint(18, HEIGHT - 92, hint_text, hint_col)
 
         # vignette
         if game.flash > 0.01 or (p.alive and p.hp < 40) or p.in_storm:
@@ -6058,22 +6146,42 @@ def menu_layout():
         "settings": pygame.Rect(right - 202 + 6 + 84, tab_y, 108, tab_h),
     }
 
-    # левая колонка: режимы + управление
-    mode_w, mode_h, gap = 337, 81, 14
-    mode_top = 149
+    # три колонки, как в веб-меню 2.7.2: режимы | лобби | сложность и карта
+    col_modes_w = 433
+    col_lobby_x = left + col_modes_w + 14           # 497
+    col_lobby_w = 332
+    diff_x = col_lobby_x + col_lobby_w + 14         # 843
+
+    # левая колонка: режимы 2×2 во всю высоту плитки + управление под ними
+    mode_gap = 12
+    mode_w = (col_modes_w - mode_gap) // 2          # 210
+    mode_h, gap, mode_top = 166, 14, 149
     modes = {}
     for i, key in enumerate(MENU_MODE_KEYS):
         col, row = i % 2, i // 2
-        modes[key] = pygame.Rect(left + col * (mode_w + 14),
-                                 mode_top + row * (mode_h + gap), mode_w,
-                                 mode_h if row == 0 else mode_h - 3)
+        modes[key] = pygame.Rect(left + col * (mode_w + mode_gap),
+                                 mode_top + row * (mode_h + gap), mode_w, mode_h)
 
-    controls = pygame.Rect(left, 507, right - 475 - 16 - left, 109)
+    controls = pygame.Rect(left, 507, col_modes_w, 109)
     controls.bottom = min(controls.bottom, HEIGHT - 76)
     controls.height = max(90, controls.bottom - controls.y)
 
+    # средняя колонка: лобби — сцена с героем и витрина скинов
+    lobby_stage = pygame.Rect(col_lobby_x, 147, col_lobby_w, 262)
+    lobby_skins = pygame.Rect(col_lobby_x, 417, col_lobby_w, HEIGHT - 104 - 417)
+    lobby_skins.height = max(150, lobby_skins.height)
+    skins = {}
+    skin_ids = [s["id"] for s in SKIN_LIST]
+    s_cols, s_gap, s_pad = 6, 5, 7
+    s_w = (lobby_skins.w - s_pad * 2 - (s_cols - 1) * s_gap) // s_cols
+    s_top = lobby_skins.y + 30
+    s_h = ((lobby_skins.bottom - s_pad - s_top) - 1 * 5) // 2
+    for i, sid in enumerate(skin_ids):
+        scol, srow = i % s_cols, i // s_cols
+        skins[sid] = pygame.Rect(lobby_skins.x + s_pad + scol * (s_w + s_gap),
+                                 s_top + srow * (s_h + 5), s_w, s_h)
+
     # правая колонка: сложность, карта, запуск
-    diff_x = 755
     diff_w = right - diff_x
     diffs = {}
     for i, key in enumerate(MENU_DIFF_KEYS):
@@ -6094,6 +6202,7 @@ def menu_layout():
 
     return dict(tabs=tabs, modes=modes, diffs=diffs, play=play, maps=maps,
                 controls=controls, tips=controls, launch=launch, foot=foot,
+                lobby_stage=lobby_stage, lobby_skins=lobby_skins, skins=skins,
                 done=pygame.Rect(right - 214, HEIGHT - 84, 214, 40),
                 settings=pygame.Rect(left, 104, right - left, 580))
 
@@ -6206,6 +6315,9 @@ def menu_hit(x, y, tab="play"):
     for key, rect in rects.get("maps", {}).items():
         if rect.collidepoint(x, y):
             return ("map", key)
+    for key, rect in rects.get("skins", {}).items():
+        if rect.collidepoint(x, y):
+            return ("skin", key)
     if rects["play"].collidepoint(x, y):
         return ("play", None)
     return None
@@ -6245,14 +6357,14 @@ def _apply_hotbar_click(game, hit):
 # --------------------------------------------------------------------------
 # Вступление: камера летит сквозь карту к сундуку, он открывается
 # --------------------------------------------------------------------------
-def draw_intro(screen, fonts, t):
-    """Вход в приложение 2.7.0: пиксельная заставка «EVRIK COMPANY».
+def draw_intro(screen, fonts, t, skin_id=None):
+    """Вход в приложение 2.7.2: пиксельная заставка «EVRIK COMPANY» с героем.
 
     Кадр детерминирован (одинаково в игре, тестах и скриншотах) и зависит только
-    от t; возвращает True, когда заставка завершена и можно показать меню.
+    от t (и выбранной раскраски); возвращает True, когда заставка завершена.
     """
     import screens_pixel
-    return screens_pixel.draw_intro(screen, t, INTRO_TOTAL)
+    return screens_pixel.draw_intro(screen, t, INTRO_TOTAL, skin_id=skin_id)
 
 
 def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo", settings=None, tab="play"):
@@ -6650,6 +6762,13 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         idx = (MENU_DIFF_KEYS.index(game.difficulty) + step) % len(MENU_DIFF_KEYS)
                         game.difficulty = MENU_DIFF_KEYS[idx]
                         game.save_best()
+                    elif menu_tab == "play" and event.key in (pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET):
+                        # [ и ] листают скины в лобби, как клик по плитке
+                        skin_ids = [sk["id"] for sk in SKIN_LIST]
+                        cur = skin_ids.index(game.setting("skin", DEFAULT_SKIN)) \
+                            if game.setting("skin", DEFAULT_SKIN) in skin_ids else 0
+                        step = 1 if event.key == pygame.K_RIGHTBRACKET else -1
+                        game.set_setting("skin", skin_ids[(cur + step) % len(skin_ids)])
                     elif menu_tab == "settings" and event.key in (pygame.K_LEFT, pygame.K_RIGHT,
                                                                   pygame.K_MINUS, pygame.K_EQUALS,
                                                                   pygame.K_LEFTBRACKET, pygame.K_RIGHTBRACKET):
@@ -6669,11 +6788,13 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 if game.state == "menu" and event.button == 1:
                     kind, key = menu_hit(*event.pos, tab=menu_tab) or (None, None)
                     menu_pressed = (kind, key)
-                    if kind in ("mode", "diff", "map"):
+                    if kind in ("mode", "diff", "map", "skin"):
                         if kind == "mode":
                             game.mode = key
                         elif kind == "diff":
                             game.difficulty = key
+                        elif kind == "skin":
+                            game.set_setting("skin", key)
                         else:
                             game.set_map(key)
                             game.set_setting("map", key)
@@ -6866,7 +6987,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
 
         if intro_active:
             intro_t += raw_dt
-            if draw_intro(screen, view.fonts, intro_t):
+            if draw_intro(screen, view.fonts, intro_t, skin_id=game.setting("skin", DEFAULT_SKIN)):
                 # после вспышки картинка уже тёмная — меню проявляется из темноты,
                 # поэтому финальный кадр заставки плавно «протравливается» в меню
                 menu_fade = 1.0

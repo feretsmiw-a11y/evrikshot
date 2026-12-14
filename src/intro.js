@@ -11,6 +11,9 @@
 //   • запускается и на телефоне, и на компьютере: длительность зависит от
 //     размера экрана, чтобы заставка не «съедала» время на медленной загрузке.
 
+import { heroSVG, skinById } from './skins.js';
+import { settings } from './settings.js';
+
 const KEY = 'evrik-intro-seen-2.3';
 
 const FULL_MS = 5200;      // полный пролёт камеры (наезд → влёт в текст)
@@ -32,6 +35,19 @@ export function playIntro() {
     return Promise.resolve();
   }
   sessionStorage.setItem(KEY, '1');
+
+  // 2.7.2: на заставке — тот же пиксельный герой, что в лобби, в выбранной
+  // раскраске (settings.skin). Если DOM-слота нет (старая разметка) — тихо пропускаем.
+  const heroSlot = root.querySelector('#intro-hero-slot');
+  if (heroSlot) {
+    let skinId = 'crimson';
+    try {
+      skinId = settings.get('skin') || skinId;
+    } catch (e) { /* настройки ещё не поднялись — скин по умолчанию */ }
+    const skin = skinById(skinId);
+    heroSlot.innerHTML = heroSVG(skin.id);
+    heroSlot.style.filter = `drop-shadow(0 0 26px ${skin.main})`;
+  }
 
   const reduced = prefersReduced();
   // на телефоне тот же сценарий, но короче: в дороге не хочется ждать 5 секунд

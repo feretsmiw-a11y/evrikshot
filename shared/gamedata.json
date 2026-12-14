@@ -230,5 +230,124 @@
     "petalColor": "#ffd166",
     "petalColorDeep": "#f0a92e",
     "coreColor": "#fff4d2"
+  },
+  "skins": [
+    {
+      "id": "crimson",
+      "name": "АЛЫЙ",
+      "main": "#ff6b6b",
+      "accent": "#ffd93d"
+    },
+    {
+      "id": "zenith",
+      "name": "ЗЕНИТ",
+      "main": "#4dabf7",
+      "accent": "#ffd43b"
+    },
+    {
+      "id": "jungle",
+      "name": "ДЖУНГЛИ",
+      "main": "#69db7c",
+      "accent": "#c0eb75"
+    },
+    {
+      "id": "amethyst",
+      "name": "АМЕТИСТ",
+      "main": "#b197fc",
+      "accent": "#ffa94d"
+    },
+    {
+      "id": "dawn",
+      "name": "ЗАРЯ",
+      "main": "#ffa8a8",
+      "accent": "#4dabf7"
+    },
+    {
+      "id": "sun",
+      "name": "СОЛНЦЕ",
+      "main": "#ffd43b",
+      "accent": "#f06595"
+    },
+    {
+      "id": "turbo",
+      "name": "ВИРАЖ",
+      "main": "#63e6be",
+      "accent": "#ff922b"
+    },
+    {
+      "id": "neon",
+      "name": "НЕОН",
+      "main": "#da77f2",
+      "accent": "#74c0fc"
+    },
+    {
+      "id": "rose",
+      "name": "РОЗА",
+      "main": "#f783ac",
+      "accent": "#ffe066"
+    },
+    {
+      "id": "ice",
+      "name": "ЛЁД",
+      "main": "#74c0fc",
+      "accent": "#b197fc"
+    },
+    {
+      "id": "dunes",
+      "name": "ПЕСКИ",
+      "main": "#ffc078",
+      "accent": "#69db7c"
+    },
+    {
+      "id": "lavender",
+      "name": "ЛАВАНДА",
+      "main": "#e599f7",
+      "accent": "#99e9f2"
+    }
+  ],
+  "hero": {
+    "_comment": "Пиксельный герой лобби и заставки: сетка 24×26, одна на все платформы (веб SVG, ПК pygame). Буквы — цвета из palette; @main/@light/@dark/@accent/@accentDark берутся из выбранной раскраски (skins).",
+    "cols": 24,
+    "rows": 25,
+    "grid": [
+      "........KKKKKKKK........",
+      "......KKMMMMMMMMKK......",
+      ".....KMMMLLLLLLMMMK.....",
+      "....KMMMLLLLLLLLMMMK....",
+      "....KMMMLMMMMMMLMMMK....",
+      "....KMMMKKKKKKKKMMMK....",
+      "....KMMKVVVVVVVVKMMK....",
+      "....KMMKWVVVVVVWKMMK....",
+      "....KMDKVVVVVVVVKDMK....",
+      ".....KMDKvvvvvvKDMK.....",
+      "......KKKDDDDDDKKK......",
+      "...KKKKAAAMMMMAAAKKKK...",
+      "..KMMKKMMMMAAMMMMKKMMK..",
+      "..KMMKKMMMMAAMMMMKKMMK..",
+      "..KMMKKLMMMAAMMMLKKMMK..",
+      "..KMMKKMMMMAAMMMMKKMMK..",
+      "..KMDKKDDDDBBDDDDKKDMK..",
+      "...KDDKDDDGGGGDDDKDDK...",
+      "...KKKKDDDDDDDDDDKKKK...",
+      "....KMMLLMD..DMLLMMK....",
+      "....KMMLLMD..DMLLMMK....",
+      "....KMMDMMD..DMMDMMK....",
+      "....KMMDMMD..DMMDMMK....",
+      "...KKSSSSK....KSSSSKK...",
+      "...KKSSSSS....SSSSSKK..."
+    ],
+    "palette": {
+      "K": "#0d1424",
+      "M": "@main",
+      "L": "@light",
+      "D": "@dark",
+      "A": "@accent",
+      "B": "@accentDark",
+      "V": "#9fe6ff",
+      "v": "#1c2430",
+      "W": "#ffffff",
+      "G": "#ffd166",
+      "S": "#2a3344"
+    }
   }
 }

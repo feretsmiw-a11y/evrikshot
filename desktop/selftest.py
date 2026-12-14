@@ -912,7 +912,7 @@ def test_menu_layout() -> None:
         check(f"клик в настройках: {ident}", hit is not None and hit[0] == kind, str(hit))
         play_hit = G.menu_hit(rect.centerx, rect.centery, tab="play")
         check(f"на вкладке «Играть» {ident} — не настройка",
-              play_hit is None or play_hit[0] in ("mode", "diff", "map", "play"))
+              play_hit is None or play_hit[0] in ("mode", "diff", "map", "skin", "play"))
     rows = [rect for _i, rect, _k in G.settings_rows()]
     check("элементы настроек не пересекаются",
           not any(a.colliderect(b) for i, a in enumerate(rows) for b in rows[i + 1:]))
@@ -944,6 +944,57 @@ def test_menu_layout() -> None:
         check("карточки карт не пересекаются",
               all(not layout["maps"][a].colliderect(layout["maps"][b])
                   for i, a in enumerate(keys) for b in keys[i + 1:]))
+    # ---------------------------------------------------- лобби 2.7.2: скины
+    data = G.GAMEDATA
+    skin_ids = [sk["id"] for sk in data.get("skins", [])]
+    check("в gamedata 12 скинов", len(skin_ids) == 12, str(len(skin_ids)))
+    check("скины в раскладке совпадают с gamedata", sorted(layout["skins"]) == sorted(skin_ids),
+          str(sorted(layout["skins"])))
+    check("герой лобби: сетка 24×25 из gamedata",
+          len(G.HERO.get("grid") or []) == 25 and all(len(r) == 24 for r in G.HERO["grid"]),
+          f"{len(G.HERO.get('grid') or [])} строк")
+    for key, rect in layout["skins"].items():
+        x, y = rect.center
+        check(f"клик по скину {key}", G.menu_hit(x, y) == ("skin", key), str(G.menu_hit(x, y)))
+    skin_rects = list(layout["skins"].values())
+    check("плитки скинов не пересекаются",
+          not any(a.colliderect(b) for i, a in enumerate(skin_rects) for b in skin_rects[i + 1:]))
+    check("плитки скинов внутри витрины и экрана",
+          all(layout["lobby_skins"].contains(r) and 0 <= r.x and G.WIDTH >= r.right
+              and 0 <= r.y and G.HEIGHT >= r.bottom for r in skin_rects))
+    check("сцена лобби и витрина не пересекаются",
+          not layout["lobby_stage"].colliderect(layout["lobby_skins"]))
+    check("лобби между режимами и сложностью",
+          layout["modes"]["blitz"].right <= layout["lobby_stage"].left
+          and layout["lobby_stage"].right <= layout["diffs"]["easy"].left)
+    check("на вкладке «Играть» скин — не настройка",
+          G.menu_hit(*layout["skins"][skin_ids[0]].center, tab="play") == ("skin", skin_ids[0]))
+    check("на вкладке настроек клик по скину ничего не выбирает",
+          (G.menu_hit(*layout["skins"][skin_ids[0]].center, tab="settings") or (None,))[0] != "skin")
+    # раскраска: палитра героя и пара цветов скина
+    pal = G.hero_palette(G.skin_by_id("crimson"))
+    check("палитра героя раскрывает @main", pal.get("M") == G.SKIN_BY_ID["crimson"]["main"], str(pal.get("M")))
+    check("неизвестный скин → скин по умолчанию",
+          G.skin_pair("нет-такого") == G.skin_pair(G.DEFAULT_SKIN), str(G.skin_pair("нет-такого")))
+    lobby_settings = dict(map="winter", skin="neon", hover=("skin", "neon"), pressed=(None, None),
+                          game=G.Game(seed=5))
+    err = None
+    _strict_pygame(True)
+    try:
+        G.draw_menu(screen, fonts, 3, 1.25, "normal", "solo", settings=lobby_settings)
+        g2 = G.Game(seed=5)
+        g2.set_setting("skin", "neon")
+        g2.reset()
+        g2.start()
+        lobby_skin = g2.player.skin
+    except Exception as exc:      # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}"
+        lobby_skin = None
+    finally:
+        _strict_pygame(False)
+    check("лобби с выбранным скином рисуется", err is None, err or "")
+    check("игрок в бою носит выбранный скин",
+          lobby_skin == G.skin_pair("neon"), str(lobby_skin))
 
 
 def test_intro() -> None:
@@ -969,6 +1020,27 @@ def test_intro() -> None:
         check("вступление длится дольше 4 секунд", G.INTRO_TOTAL >= 4.5, f"{G.INTRO_TOTAL} c")
     finally:
         _strict_pygame(False)
+
+    # 2.7.2: на заставке появляется герой лобби в раскраске по умолчанию.
+    # Сравниваем «массу» цвета скина в нижней половине кадра на 2.6 c и на 0.3 c.
+    def skin_mass(t):
+        G.draw_intro(screen, fonts, t)
+        surf = pygame.Surface((G.WIDTH // 4, G.HEIGHT // 4))
+        pygame.transform.scale(screen, (G.WIDTH // 4, G.HEIGHT // 4), surf)
+        want = G.skin_by_id(G.DEFAULT_SKIN)["main"]
+        cnt = 0
+        for y in range(surf.get_height() // 2, surf.get_height(), 2):
+            for x in range(0, surf.get_width(), 2):
+                r, g, b, _a = surf.get_at((x, y))
+                # герой затемнён пеленой под текстом: ищем «алый» тон скина,
+                # а не точный цвет (у него r сильно больше g и b)
+                if r > 110 and r - g > 55 and r - b > 55:
+                    cnt += 1
+        return cnt
+
+    mass_start, mass_mid = skin_mass(0.3), skin_mass(2.6)
+    check("герой лобби появляется на заставке", mass_mid > mass_start + 20,
+          f"цвета скина: {mass_start} → {mass_mid}")
 
     # наезд камеры реально увеличивает название: сравниваем «массу» текста
     def title_width(t):

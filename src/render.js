@@ -1160,32 +1160,58 @@ export class Renderer {
     const r = ghost.rect;
     ctx.save();
     const col = ghost.ok ? '#7CFFA0' : '#FF6B6B';
-    ctx.globalAlpha = 0.5;
+    // Призрак постройки — не плотный цветной квадрат, а лёгкая подсветка
+    // (12 %) и пунктирная пиксельная рамка: клетку видно, обзор она не закрывает.
+    ctx.globalAlpha = 0.12;
+    ctx.fillStyle = col;
     if (ghost.piece === 'wall') {
-      ctx.fillStyle = col;
       roundRect(ctx, r.x + 3, r.y + 3, r.w - 6, r.h - 6, 4);
       ctx.fill();
-    } else if (ghost.piece === 'floor') {
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 3;
-      roundRect(ctx, r.x + 3, r.y + 3, r.w - 6, r.h - 6, 4);
-      ctx.stroke();
-      ctx.globalAlpha = 0.18;
-      ctx.fillStyle = col;
-      ctx.fill();
-    } else {
+    } else if (ghost.piece === 'ramp') {
       ctx.translate(r.x + r.w / 2, r.y + r.h / 2);
       ctx.rotate(((ghost.rot || 0) * Math.PI) / 2);
-      ctx.fillStyle = col;
-      roundRect(ctx, -r.w / 2 + 3, -r.h / 2 + 3, r.w - 6, r.h - 6, 4);
+      ctx.beginPath();
+      ctx.moveTo(-r.w / 2 + 4, r.h / 2 - 4);
+      ctx.lineTo(r.w / 2 - 4, r.h / 2 - 4);
+      ctx.lineTo(r.w / 2 - 4, -r.h / 2 + 4);
+      ctx.closePath();
       ctx.fill();
+      ctx.globalAlpha = 0.85;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+      return;
     }
     ctx.globalAlpha = 0.9;
     ctx.strokeStyle = col;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 5]);
-    ctx.strokeRect(r.x, r.y, r.w, r.h);
-    ctx.setLineDash([]);
+    ctx.lineWidth = 2;
+    // «пиксельный» пунктир: короткие штрихи по сторонам клетки
+    const dash = 7, gap = 5;
+    for (let d = 0; d < r.w; d += dash + gap) {
+      const len = Math.min(dash, r.w - d);
+      ctx.beginPath();
+      ctx.moveTo(r.x + d, r.y); ctx.lineTo(r.x + d + len, r.y);
+      ctx.moveTo(r.x + d, r.y + r.h); ctx.lineTo(r.x + d + len, r.y + r.h);
+      ctx.stroke();
+    }
+    for (let d = 0; d < r.h; d += dash + gap) {
+      const len = Math.min(dash, r.h - d);
+      ctx.beginPath();
+      ctx.moveTo(r.x, r.y + d); ctx.lineTo(r.x, r.y + d + len);
+      ctx.moveTo(r.x + r.w, r.y + d); ctx.lineTo(r.x + r.w, r.y + d + len);
+      ctx.stroke();
+    }
+    // уголки — ярче, чтобы клетка читалась с первого взгляда
+    const c = 9;
+    ctx.lineWidth = 2.5;
+    for (const [ox, oy, sx, sy] of [[0, 0, 1, 1], [r.w, 0, -1, 1], [0, r.h, 1, -1], [r.w, r.h, -1, -1]]) {
+      ctx.beginPath();
+      ctx.moveTo(r.x + ox + sx * c, r.y + oy);
+      ctx.lineTo(r.x + ox, r.y + oy);
+      ctx.lineTo(r.x + ox, r.y + oy + sy * c);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1677,30 +1703,28 @@ export class Renderer {
       return;
     }
 
-    // ПК и тач-ландшафт: компактная плашка вверху, под верхним блоком HUD
+    // ПК и тач-ландшафт: строка-подсказка под верхним блоком HUD — без плашки.
+    // Раньше это была полупрозрачная панель по центру кадра; от неё отказались:
+    // прямоугольник поверх боя мешал смотреть за персонажем.
     const y = hud.goalTop;
     const maxW = Math.min(560, this.vw - 24);
     const lines = [];
     let line = '';
     for (const word of goal.split(' ')) {
       const test = line ? `${line} ${word}` : word;
-      if (ctx.measureText(test).width > maxW - 26 && line) { lines.push(line); line = word; }
+      if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = word; }
       else line = test;
     }
     if (line) lines.push(line);
     const lineH = 14;
-    const boxH = lines.length * lineH + 10;
-    const w = Math.min(maxW, Math.max(...lines.map((l) => ctx.measureText(l).width)) + 26);
-    ctx.fillStyle = 'rgba(10,14,24,0.62)';
-    roundRect(ctx, cx - w / 2, y - boxH / 2, w, boxH, 12);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,209,102,0.22)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    ctx.save();
+    ctx.shadowColor = 'rgba(6,10,18,0.85)';
+    ctx.shadowBlur = 6;
     ctx.fillStyle = '#ffd98a';
     lines.forEach((l, i) => {
       ctx.fillText(l, cx, y - ((lines.length - 1) * lineH) / 2 + i * lineH);
     });
+    ctx.restore();
     ctx.restore();
   }
 
@@ -2215,19 +2239,34 @@ export class Renderer {
     // На телефоне действие делает кнопка «ЛУТ» — текстовую подсказку с «F» не дублируем,
     // иначе она наезжает на верхнюю плашку и полосу шторма.
     if (game.touchMode) return;
+    // Больше никакой широкой полупрозрачной плашки по центру кадра: подсказка
+    // живёт компактной строкой внизу слева, над полосами здоровья — как
+    // клавиша-подсказка HUD. Текст выровнен по левому краю, без подложки.
+    const key = hint.text.slice(0, 1);
+    const label = hint.text.replace(/^F\s*—\s*/, '');
+    const x = 20;
+    const y = this.vh - 98;
     ctx.save();
-    ctx.textAlign = 'center';
-    ctx.font = '800 13px system-ui, sans-serif';
-    const w = ctx.measureText(hint.text).width + 28;
-    const y = this.vh - (game.touchMode ? 330 : 170);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    // пиксельная клавиша «F» — как kbd в меню и в панели управления
     ctx.fillStyle = 'rgba(10,16,26,0.72)';
-    roundRect(ctx, this.vw / 2 - w / 2, y - 16, w, 32, 8);
+    roundRect(ctx, x, y - 10, 22, 20, 4);
     ctx.fill();
     ctx.strokeStyle = hint.color;
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
     ctx.fillStyle = hint.color;
-    ctx.fillText(hint.text, this.vw / 2, y + 1);
+    ctx.font = '900 12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(key, x + 11, y + 1);
+    ctx.textAlign = 'left';
+    ctx.font = '800 13px system-ui, sans-serif';
+    // тень вместо подложки: читается на траве и не превращается в прямоугольник
+    ctx.shadowColor = 'rgba(6,10,18,0.9)';
+    ctx.shadowBlur = 5;
+    ctx.fillStyle = hint.color;
+    ctx.fillText(label, x + 30, y + 1);
     ctx.restore();
   }
 

@@ -434,6 +434,29 @@ export class PixelScene {
       }
     }
 
+    // --- падающая звезда (2.7.2): раз в ~9 c прошивает небо по диагонали.
+    // Позиция считается от времени сцены, поэтому кадр детерминирован.
+    {
+      const period = 9;
+      const cyc = Math.floor(this.t / period);
+      const phase = this.t - cyc * period;
+      if (phase < 0.85) {
+        const k = phase / 0.85;
+        const rnd = rand(0x51ed270b + cyc * 7919);
+        const x0 = 40 + Math.floor(rnd() * (W - 160));
+        const y0 = 10 + Math.floor(rnd() * 90);
+        const len = 26;
+        for (let i = 0; i < len; i++) {
+          const f = i / len;
+          const px = Math.round(x0 + k * 90 - i * 0.8);
+          const py = Math.round(y0 + k * 46 - i * 0.42);
+          g.fillStyle = i < 3 ? 'rgba(255,250,230,0.95)'
+            : `rgba(223,233,255,${(1 - f) * 0.55 * (1 - k * 0.4)})`;
+          g.fillRect(px, py, 2, 2);
+        }
+      }
+    }
+
     // --- флаг башни: волна из прямоугольников
     if (this.flag) {
       const { x, y } = this.flag;

@@ -23,8 +23,14 @@
        отдельном оверлее: игру и её камеру не трогает. -->
   <div id="intro" class="intro">
     <div class="intro-sky"></div>
+    <div class="intro-stars" aria-hidden="true"></div>
     <div class="intro-grid"></div>
     <div class="intro-beam"></div>
+    <div class="intro-hero" aria-hidden="true">
+      <span class="intro-hero-rays"></span>
+      <span id="intro-hero-slot" class="intro-hero-slot"></span>
+      <span class="intro-hero-podium"></span>
+    </div>
     <div class="intro-vanish">
       <div class="intro-stage">
         <!-- Логотип: минималистичный цветок (форма — shared/gamedata.json → brand) -->
@@ -80,7 +86,7 @@
 
       <!-- ------------------------------------------------ вкладка «играть» -->
       <section id="tab-play" class="tab-panel pm-panel">
-        <div class="pm-main">
+        <div class="pm-main pm-main-lobby">
           <div class="pm-col pm-modes">
             <h3 class="pm-h">РЕЖИМ <span class="pm-keys">1–4</span></h3>
             <div id="mode-list" class="pm-mode-grid"></div>
@@ -99,6 +105,32 @@
           </section>
 
           </div>
+
+          <!-- -------------------------------------------- лобби 2.7.2
+               Персонаж игрока встречает на входе: пиксельный герой в выбранной
+               раскраске стоит на подиуме со светом, рядом — выбор скина.
+               Сетка героя и список раскрасок — shared/gamedata.json (hero/skins). -->
+          <section class="pm-col pm-lobby" aria-label="Лобби">
+            <h3 class="pm-h">ЛОББИ <span class="pm-keys" id="lobby-skin-tag">АЛЫЙ</span></h3>
+            <div class="pm-lobby-stage">
+              <div class="pm-lobby-beam" aria-hidden="true"></div>
+              <div class="pm-lobby-rays" aria-hidden="true"></div>
+              <div class="pm-lobby-sparks" aria-hidden="true"></div>
+              <div class="pm-lobby-podium" aria-hidden="true"><i></i></div>
+              <div id="lobby-hero" class="pm-lobby-hero" aria-live="polite"></div>
+              <div class="pm-lobby-tag">
+                <b id="lobby-skin-name">АЛЫЙ</b>
+                <small>ТВОЙ БОЕЦ</small>
+              </div>
+            </div>
+            <div class="pm-lobby-skins">
+              <div class="pm-lobby-skins-head">
+                <span>СКИН</span>
+                <span class="pm-lobby-arrows"><kbd class="pm-kbd">[</kbd><kbd class="pm-kbd">]</kbd></span>
+              </div>
+              <div id="skin-list" class="pm-skin-grid" role="radiogroup" aria-label="Скин персонажа"></div>
+            </div>
+          </section>
 
           <div class="pm-col pm-side">
             <h3 class="pm-h">СЛОЖНОСТЬ <span class="pm-keys">F1–F3</span></h3>
@@ -133,7 +165,7 @@
         <footer class="pm-foot">
           <span>ЭВРИКШОТ · ПРОТОТИП</span>
           <span class="pm-foot-dots" aria-hidden="true">·</span>
-          <span>ПИКСЕЛЬНОЕ МЕНЮ 2.7.0</span>
+          <span>ПИКСЕЛЬНОЕ МЕНЮ 2.7.2</span>
         </footer>
       </section>
 

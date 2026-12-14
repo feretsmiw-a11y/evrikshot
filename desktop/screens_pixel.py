@@ -511,8 +511,74 @@ def draw_result(screen, buttons, game, hover=None):
 # --------------------------------------------------------------------------
 # Заставка «EVRIK COMPANY» (вход в приложение)
 # --------------------------------------------------------------------------
-def draw_intro(screen, t, total: float):
-    """Пиксельная заставка: звёздный фон, сетка, цветок, «EVRIK COMPANY», «ПРЕДСТАВЛЯЕТ»."""
+def _intro_hero(screen, cx, cy, p, t, skin_id=None):
+    """Герой лобби на заставке 2.7.2: выезжает снизу, вспыхивает пояс, уходит в свет.
+
+    Рисуется ПОД названием (как фон сцены), поэтому логотип и буквы остаются
+    читаемыми. Фигура — та же сетка 24×25 из shared/gamedata.json, что в меню.
+    """
+    if p < 0.05 or p > 0.9:
+        return
+    try:
+        import game as _g  # noqa: PLC0415
+        skin = _g.skin_by_id(skin_id or _g.DEFAULT_SKIN)
+    except Exception:
+        return
+    # появление: 0..0.16 — подъём, 0.70..0.88 — растворение
+    rise = P_clamp((p - 0.05) / 0.11)
+    gone = P_clamp((p - 0.70) / 0.18)
+    alpha = int(255 * P_clamp(rise * 1.4) * (1.0 - gone))
+    if alpha <= 4:
+        return
+    w, h = screen.get_size()
+    podium_y = int(h * 0.9)
+    # лучи за фигурой
+    rays = pygame.Surface((w, h), pygame.SRCALPHA)
+    n = 18
+    spin = t * 0.35
+    for i in range(n):
+        a0 = spin + math.pi * 2 * i / n
+        a1 = a0 + math.pi / n * 0.5
+        r = int(max(w, h) * 0.9)
+        pts = [(cx, int(h * 0.62)),
+               (cx + int(math.cos(a0) * r), int(h * 0.62 + math.sin(a0) * r)),
+               (cx + int(math.cos(a1) * r), int(h * 0.62 + math.sin(a1) * r))]
+        pygame.draw.polygon(rays, (127, 212, 255, int(16 * (alpha / 255))), pts)
+    screen.blit(rays, (0, 0))
+    # подиум: три ступени
+    for k, sw, sh, col, line in ((1.0, int(w * 0.42), 10, (27, 43, 88), (53, 80, 140)),
+                                 (0.8, int(w * 0.32), 9, (34, 55, 110), (74, 107, 168)),
+                                 (0.58, int(w * 0.23), 9, (42, 65, 118), skin["main"])):
+        _rect(screen, col, (cx - sw // 2, podium_y - sh, sw, sh), alpha)
+        _rect(screen, line, (cx - sw // 2, podium_y - sh, sw, 2), alpha)
+        podium_y -= sh
+    # свечение вокруг героя
+    cell = max(3, int(h * 0.0112))          # при 720p — 8 px → фигура 192×200
+    spr = P._hero_sprite(skin["id"], cell)
+    bob = int(round(math.sin(t * 2.4) * 2))
+    sx = cx - spr.get_width() // 2
+    sy = podium_y - spr.get_height() + 6 + int((1 - rise) * 26) + bob
+    glow = P._halo_disc(int(spr.get_width() * 0.8), skin["main"], int(70 * (alpha / 255)))
+    screen.blit(glow, (cx - glow.get_width() // 2, sy + spr.get_height() // 2 - glow.get_height() // 2))
+    if alpha < 255:
+        spr = spr.copy()
+        spr.set_alpha(alpha)
+    screen.blit(spr, (sx, sy))
+    # вспышка-«скан» по поясу: одна светлая полоса пробегает сверху вниз
+    scan = P_clamp((p - 0.22) / 0.2)
+    if 0.0 < scan < 1.0:
+        ly = sy + int(spr.get_height() * (0.18 + 0.62 * scan))
+        bar = pygame.Surface((spr.get_width() + 28, 8), pygame.SRCALPHA)
+        for i in range(8):
+            a = int(170 * (1 - abs(i - 3.5) / 4.5))
+            bar.fill((255, 255, 255, a), (0, i, bar.get_width(), 1))
+        bar.set_alpha(int(alpha * (1 - abs(scan - 0.5) * 1.2)))
+        screen.blit(bar, (sx - 14, ly))
+
+
+def draw_intro(screen, t, total: float, skin_id=None):
+    """Пиксельная заставка 2.7.2: звёздное небо, герой в раскраске, цветок,
+    «EVRIK COMPANY», «ПРЕДСТАВЛЯЕТ» — и влёт камеры в буквы."""
     p = P_clamp(t / total)
     if p < 0.58:
         ease = (p / 0.58) ** 1.25
@@ -546,6 +612,10 @@ def draw_intro(screen, t, total: float):
             _rect(screen, (74, 107, 168), (0, gy, w, 2), ga)
 
     cx, cy = w // 2, h // 2
+    # герой-боец за названием: та же фигура, что в лобби (2.7.2)
+    _intro_hero(screen, cx, cy, p, t, skin_id)
+    # затемняющая пелена между героем и текстом — буквы читаются чисто
+    _rect(screen, (5, 8, 15), (0, 0, w, h), 92)
     # цветок из пиксельных лепестков-ромбов
     mark_a = P_clamp(p / 0.18) * (1 - P_clamp((p - 0.72) / 0.14))
     if mark_a > 0.01:

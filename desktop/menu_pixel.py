@@ -536,6 +536,25 @@ class PixelScene:
                 surf.fill((*col, 255), (int(cx + bx), int(cl["y"] + by), bw, bh))
                 _rect(surf, (190, 215, 255), (int(cx + bx), int(cl["y"] + by), bw, 1), 26)
 
+        # падающая звезда (2.7.2): раз в ~9 c прошивает небо по диагонали —
+        # та же формула, что в веб-сцене (src/pixelbg.js), кадр детерминирован
+        period = 9.0
+        cyc = int(t // period)
+        phase = t - cyc * period
+        if phase < 0.85:
+            kk = phase / 0.85
+            rnd = _rng(0x51ED270B + cyc * 7919)
+            x0 = 40 + int(rnd() * (SCENE_W - 160))
+            y0 = 10 + int(rnd() * 90)
+            for i in range(26):
+                f = i / 26
+                px = round(x0 + kk * 90 - i * 0.8)
+                py = round(y0 + kk * 46 - i * 0.42)
+                if i < 3:
+                    _rect(surf, (255, 250, 230), (px, py, 2, 2), 242)
+                else:
+                    _rect(surf, SC["star"], (px, py, 2, 2), int(255 * (1 - f) * 0.55 * (1 - kk * 0.4)))
+
         # флаг башни
         if self.flag:
             fx, fy = self.flag
@@ -738,6 +757,223 @@ def _check(surf, x: int, y: int, color, k: int = 2):
         _rect(surf, color, (x + px * k, y + py * k, k, k))
 
 
+# --------------------------------------------------------------------------
+# Лобби 2.7.2: герой на подиуме и витрина скинов (порт веб-лобби)
+# --------------------------------------------------------------------------
+_HERO_CACHE: dict = {}
+_LOBBY_BG_CACHE: dict = {}
+
+
+def _hero_sprite(skin_id: str, cell: int):
+    """Пиксельный герой из shared/gamedata.json (hero.grid) как Surface.
+
+    Кэшируется по (id скина, размер клетки): перерисовка каждый кадр не нужна.
+    """
+    key = (skin_id, int(cell))
+    img = _HERO_CACHE.get(key)
+    if img is not None:
+        return img
+    try:
+        import game as _g  # noqa: PLC0415
+        hero = _g.HERO
+        pal = _g.hero_palette(_g.skin_by_id(skin_id))
+        grid = hero.get("grid") or []
+    except Exception:
+        pal, grid = {}, []
+    cols = max(1, len(grid[0]) if grid else 1)
+    rows = max(1, len(grid))
+    cell = max(1, int(cell))
+    img = pygame.Surface((cols * cell, rows * cell), pygame.SRCALPHA)
+    for y, row in enumerate(grid):
+        x = 0
+        while x < len(row):
+            ch = row[x]
+            col = pal.get(ch)
+            if not col or ch == ".":
+                x += 1
+                continue
+            run = 1
+            while x + run < len(row) and row[x + run] == ch:
+                run += 1
+            img.fill((*col[:3], 255), (x * cell, y * cell, run * cell, cell))
+            x += run
+    _HERO_CACHE[key] = img
+    return img
+
+
+def _lobby_backdrop(size, accent):
+    """Статичная подложка сцены лобби: лучи, пол и подиум. Кэш по размеру и цвету."""
+    key = (int(size[0]), int(size[1]), tuple(accent[:3]))
+    img = _LOBBY_BG_CACHE.get(key)
+    if img is not None:
+        return img
+    w, h = key[0], key[1]
+    img = pygame.Surface((w, h), pygame.SRCALPHA)
+    cx = w // 2
+    # расходящиеся лучи из-за героя: 14 треугольников с малой альфой
+    ray = pygame.Surface((w, h), pygame.SRCALPHA)
+    n = 14
+    cyr = int(h * 0.46)
+    for i in range(n):
+        a0 = math.pi * 2 * i / n
+        a1 = a0 + math.pi / n * 0.55
+        pts = [(cx, cyr),
+               (cx + int(math.cos(a0) * w), cyr + int(math.sin(a0) * w)),
+               (cx + int(math.cos(a1) * w), cyr + int(math.sin(a1) * w))]
+        pygame.draw.polygon(ray, (127, 212, 255, 22), pts)
+    img.blit(ray, (0, 0))
+    # пол: горизонтальные плиты в нижней трети
+    floor_y = int(h * 0.64)
+    for y in range(floor_y, h, 16):
+        img.fill((127, 212, 255, 14), (0, y, w, 1))
+    for x in range(0, w, 34):
+        img.fill((127, 212, 255, 12), (x, floor_y, 1, h - floor_y))
+    img.fill((8, 14, 34, 150), (0, int(h * 0.8), w, h - int(h * 0.8)))
+    # подиум из трёх ступеней
+    base_y = int(h * 0.84)
+    steps = ((0.74, 16, (27, 43, 88), (53, 80, 140)),
+             (0.58, 14, (34, 55, 110), (74, 107, 168)),
+             (0.44, 14, (42, 65, 118), accent))
+    sy = base_y
+    for k, sh, col, line in steps:
+        sw = int(w * k)
+        sx = cx - sw // 2
+        sy -= sh
+        img.fill((*col, 255), (sx, sy, sw, sh))
+        img.fill((*line, 255), (sx, sy, sw, 2))
+    _LOBBY_BG_CACHE[key] = img
+    return img
+
+
+def draw_lobby(surf, layout, layout_skins, state: dict, t: float):
+    """Средняя колонка: сцена с героем на подиуме и витрина скинов."""
+    stage = layout.get("lobby_stage")
+    skins_rect = layout.get("lobby_skins")
+    if stage is None or skins_rect is None:
+        return
+    try:
+        import game as _g  # noqa: PLC0415
+        skin_list = _g.SKIN_LIST
+        skin = _g.skin_by_id(state.get("skin"))
+    except Exception:
+        return
+    pulse = 0.5 + 0.5 * math.sin(t * 2.4)
+
+    h3(surf, "ЛОББИ", stage.x, stage.y - 30, 19, skin["name"])
+    sx, sy, sw, sh = stage.x, stage.y, stage.w, stage.h
+    _shadow(surf, (sx, sy, sw, sh), 5, 180)
+    _rect(surf, (12, 20, 48), (sx, sy, sw, sh))
+    _rect(surf, (16, 28, 62), (sx, sy, sw, sh // 2))
+    base = _lobby_backdrop((sw, sh), skin["main"])
+    surf.blit(base, (sx, sy))
+    _frame(surf, (sx, sy, sw, sh), LINE, 2)
+
+    # прожектор сверху: светлый конус, покачивается шагами, как beam в вебе
+    sway = round(math.sin(t * 1.1) * 0.12 * sw)
+    cone = pygame.Surface((sw, sh), pygame.SRCALPHA)
+    pygame.draw.polygon(cone, (190, 230, 255, 22),
+                        [(sx + sw // 2 - 18 + sway, sy), (sx + sw // 2 + 18 + sway, sy),
+                         (sx + sw - 8, sy + sh), (sx + 8, sy + sh)])
+    surf.blit(cone, (0, 0))
+
+    # свечение за героем цветом скина
+    glow_r = int(sh * 0.30)
+    gcx, gcy = sx + sw // 2, sy + int(sh * 0.44)
+    halo = _halo_disc(glow_r, skin["main"], int(60 + 30 * pulse))
+    surf.blit(halo, (gcx - halo.get_width() // 2, gcy - halo.get_height() // 2))
+
+    # герой: клетка 4 px → фигура 96×100 в сцене 332×277, слегка «дышит»
+    cell = max(2, min(4, int((sh * 0.42) // 25)))
+    spr = _hero_sprite(skin["id"], cell)
+    bob = round(math.sin(t * 2.4) * 2)
+    hx = gcx - spr.get_width() // 2
+    hy = int(sy + sh * 0.84) - spr.get_height() - 24 + bob
+    # тень на подиуме
+    _rect(surf, (4, 8, 18), (gcx - spr.get_width() // 2 + 4, hy + spr.get_height() - 2,
+                             spr.get_width() - 8, 6), 110)
+    surf.blit(spr, (hx, hy))
+
+    # искры вокруг подиума (мерцают шагами)
+    for i, (px, py, col) in enumerate(((0.16, 0.62, GOLD), (0.84, 0.56, SKY),
+                                      (0.26, 0.36, PINK), (0.72, 0.72, GOLD),
+                                      (0.2, 0.8, SKY), (0.8, 0.34, PINK))):
+        on = (int(t * 3) + i) % 3 != 0
+        if on:
+            _rect(surf, col, (sx + int(sw * px), sy + int(sh * py), 3, 3), 220)
+
+    # бирка с именем скина сверху
+    nm = skin["name"]
+    tw, th = _text_size(nm, 16, 700)
+    bw = max(96, tw + 34)
+    bx, by = gcx - bw // 2, sy + 8
+    _rect(surf, (8, 14, 30), (bx, by, bw, 34), 235)
+    _frame(surf, (bx, by, bw, 34), LINE, 2)
+    _rect(surf, skin["main"], (bx + 6, by + 8, 5, 18))
+    _blit_text(surf, nm, 16, (255, 236, 190), (bx + 16, by + 6), 700, shadow=(4, 8, 18))
+    _blit_text(surf, "ТВОЙ БОЕЦ", 11, MUTED, (bx + 16, by + 21), 500)
+
+    # ------------------------------------------------ витрина скинов
+    rx, ry, rw, rh = skins_rect.x, skins_rect.y, skins_rect.w, skins_rect.h
+    panel(surf, (rx, ry, rw, rh), fill=(10, 18, 36), fill2=(14, 25, 50), shadow=4, alpha=238)
+    _blit_text(surf, "СКИН", 15, SKY, (rx + 10, ry + 8), 700, shadow=(4, 8, 18))
+    aw = 0
+    for label in ("]", "["):
+        aw += kbd(surf, label, rx + rw - 10 - aw - 24, ry + 5, 14) + 4
+
+    hover = state.get("hover") or (None, None)
+    pressed = state.get("pressed") or (None, None)
+    for key, r in (layout_skins or {}).items():
+        info = _g.skin_by_id(key)
+        active = info["id"] == skin["id"]
+        hov = hover == ("skin", key)
+        down = pressed == ("skin", key)
+        dy = 2 if down else (-2 if hov else 0)
+        rr = (r.x, r.y + dy, r.w, r.h)
+        if active:
+            panel(surf, rr, fill=(29, 63, 107), fill2=(20, 41, 74), glow=SKY, glow_k=pulse,
+                  selected=True, shadow=4)
+        else:
+            panel(surf, rr, fill=PANEL if not hov else (33, 54, 102), fill2=PANEL_2, shadow=3)
+        # мини-герой в своей раскраске: место над именем (20 px отведено под текст)
+        cell = max(1, min(2, (rr[3] - 22) // 25))
+        mini = _hero_sprite(key, cell)
+        mx = rr[0] + (rr[2] - mini.get_width()) // 2
+        my = rr[1] + 3 + max(0, (rr[3] - 20 - mini.get_height()) // 2)
+        surf.blit(mini, (mx, my))
+        # имя и полоска акцента под ним (полоска не наезжает на буквы)
+        name = info["name"]
+        size = 11
+        while _text_size(name, size, 700)[0] > rr[2] - 8 and size > 7:
+            size -= 1
+        _blit_text(surf, name, size, (255, 255, 255) if active else MUTED,
+                   (rr[0] + rr[2] // 2, rr[1] + rr[3] - 21), 700, anchor="tc")
+        bar_w = max(8, rr[2] - 14)
+        bx2 = rr[0] + (rr[2] - bar_w) // 2
+        _rect(surf, info["accent"], (bx2, rr[1] + rr[3] - 7, bar_w, 3))
+        if active:
+            cw = 14
+            _rect(surf, SKY, (rr[0] + rr[2] - cw - 4, rr[1] + 4, cw, cw))
+            _check(surf, rr[0] + rr[2] - cw - 1, rr[1] + 8, TAG_INK, 2)
+
+
+def _halo_disc(radius: int, color, alpha: int):
+    """Круглое свечение: 6 вложенных кругов с убывающей альфой (кэш по ключу)."""
+    radius = max(4, int(radius))
+    alpha = max(0, min(255, int(alpha)))
+    key = ("halo", radius, tuple(color[:3]), alpha)
+    img = _LOBBY_BG_CACHE.get(key)
+    if img is not None:
+        return img
+    img = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
+    for i in range(6):
+        k = 1 - i / 6
+        rr = int(radius * k)
+        a = int(alpha * (0.16 + 0.14 * i))
+        pygame.draw.circle(img, (*color[:3], a), (radius, radius), max(1, rr))
+    _LOBBY_BG_CACHE[key] = img
+    return img
+
+
 def draw_play(surf, layout, state: dict, t: float):
     """Сетка режимов, сложность, карты, управление и кнопка «ИГРАТЬ»."""
     mode = state["mode"]
@@ -775,18 +1011,33 @@ def draw_play(surf, layout, state: dict, t: float):
                   selected=True, shadow=5)
         else:
             panel(surf, rr, fill=PANEL if not hov else (33, 54, 102), fill2=PANEL_2, shadow=4)
-        icx, icy = rr[0] + 12, rr[1] + (rr[3] - 40) // 2
-        _rect(surf, (6, 17, 31), (icx - 2, icy - 2, 44, 44))
-        _frame(surf, (icx - 2, icy - 2, 44, 44), LINE, 2)
-        _rect(surf, SKY if active else (12, 23, 48), (icx, icy, 40, 40))
+        ic_size = 44
+        icx, icy = rr[0] + 12, rr[1] + (rr[3] - ic_size) // 2
+        _rect(surf, (6, 17, 31), (icx - 2, icy - 2, ic_size + 4, ic_size + 4))
+        _frame(surf, (icx - 2, icy - 2, ic_size + 4, ic_size + 4), LINE, 2)
+        _rect(surf, SKY if active else (12, 23, 48), (icx, icy, ic_size, ic_size))
         if active:
-            _frame(surf, (icx, icy, 40, 40), (191, 234, 255), 2)
-        icon = pixel_icon(meta["icon"], TAG_INK if active else SKY, 24)
-        surf.blit(icon, (icx + (40 - icon.get_width()) // 2, icy + (40 - icon.get_height()) // 2))
+            _frame(surf, (icx, icy, ic_size, ic_size), (191, 234, 255), 2)
+        icon = pixel_icon(meta["icon"], TAG_INK if active else SKY, 26)
+        surf.blit(icon, (icx + (ic_size - icon.get_width()) // 2, icy + (ic_size - icon.get_height()) // 2))
         tx = rr[0] + 68
-        _blit_text(surf, meta["title"], 23, (216, 244, 255) if active else TEXT, (tx, rr[1] + 10), 700,
-                   shadow=(4, 8, 18))
-        _flow_items(surf, meta["items"], tx, rr[1] + 40, rr[0] + rr[2] - 14, 16,
+        # содержимое карточки центрируется по высоте: в высокой плитке 166 px
+        # заголовок и строки стоят по середине, а не жмутся к верху
+        t_h = _text_size(meta["title"], 26, 700)[1]
+        n_lines = 1
+        probe_x = tx
+        for item in meta["items"]:
+            tw_i, th_i = _text_size(item, 16, 500)
+            need = 10 + tw_i + 12
+            if probe_x > tx and probe_x + need > rr[0] + rr[2] - 14:
+                n_lines += 1
+                probe_x = tx
+            probe_x += need
+        lines_h = n_lines * 18
+        block_top = rr[1] + max(8, (rr[3] - (t_h + 4 + lines_h)) // 2)
+        _blit_text(surf, meta["title"], 26, (216, 244, 255) if active else TEXT,
+                   (tx, block_top), 700, shadow=(4, 8, 18))
+        _flow_items(surf, meta["items"], tx, block_top + t_h + 5, rr[0] + rr[2] - 14, 16,
                     (232, 241, 255) if active else MUTED, GOLD if active else (74, 107, 168))
         if meta["tag"]:
             tag(surf, meta["tag"], rr[0] + rr[2] - 8, rr[1] - 1, SKY, 15)
@@ -794,6 +1045,9 @@ def draw_play(surf, layout, state: dict, t: float):
             _rect(surf, SKY, (rr[0] + rr[2] - 30, rr[1] + rr[3] // 2 - 9, 18, 18))
             _frame(surf, (rr[0] + rr[2] - 30, rr[1] + rr[3] // 2 - 9, 18, 18), (191, 234, 255), 2)
             _check(surf, rr[0] + rr[2] - 27, rr[1] + rr[3] // 2 - 3, TAG_INK, 2)
+
+    # ------------------------------------------------ ЛОББИ (2.7.2)
+    draw_lobby(surf, layout, layout.get("skins"), state, t)
 
     # ------------------------------------------------ СЛОЖНОСТЬ
     diff_order = [k for k in ("easy", "normal", "hard") if k in layout["diffs"]]
@@ -888,7 +1142,7 @@ def draw_play(surf, layout, state: dict, t: float):
     col_w = (ctrl.w - 24) // 2
     rows = (
         (("W", "A", "S", "D"), "движение", ("B",), "режим стройки"),
-        (("G", "H"), "аптечка / щит", ("ЛКМ", "ПКМ"), "стрельба / постройка"),
+        (("G", "H"), "аптечка / щит", ("ЛКМ", "ПКМ"), "стрельба/стройка"),
         (("1", "2", "3"), "выбор предмета", ("Shift",), "бег"),
     )
     ry = ctrl.y + 36
@@ -1188,6 +1442,7 @@ def draw(surf, layout, best, t, difficulty, mode, settings, tab, fonts=None):
     rows = []
     if tab == "play":
         state = dict(mode=mode, difficulty=difficulty, map=map_id,
+                     skin=settings.get("skin", "crimson"),
                      hover=hover, pressed=pressed)
         draw_play(surf, layout, state, t)
     else:

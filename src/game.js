@@ -10,16 +10,14 @@ import { BuildGrid, BUILD_PIECES } from './build.js';
 import { Bullets } from './bullets.js';
 import { Particles } from './particles.js';
 import { sfx } from './audio.js';
+import { SKIN_PAIRS, DEFAULT_SKIN, skinPair } from './skins.js';
 import {
   resolveCircleRect, circleHitsRect, rayRect, rayCircle, segmentHitsRect,
 } from './physics.js';
 
-const SKINS = [
-  ['#ff6b6b', '#ffd93d'], ['#4dabf7', '#ffd43b'], ['#69db7c', '#c0eb75'],
-  ['#b197fc', '#ffa94d'], ['#ffa8a8', '#4dabf7'], ['#ffd43b', '#f06595'],
-  ['#63e6be', '#ff922b'], ['#da77f2', '#74c0fc'], ['#f783ac', '#ffe066'],
-  ['#74c0fc', '#b197fc'], ['#ffc078', '#69db7c'], ['#e599f7', '#99e9f2'],
-];
+// Раскраски берутся из shared/gamedata.json (блок skins) — те же цвета,
+// что в лобби и на настольной версии.
+const SKINS = SKIN_PAIRS.length ? SKIN_PAIRS : [['#ff6b6b', '#ffd93d']];
 
 const SKIN_NAMES = [
   'Тень', 'Вихрь', 'Кобра', 'Пиксель', 'Молот', 'Комета', 'Шершень', 'Тайфун',
@@ -61,6 +59,7 @@ export class Game {
     this.aimAssist = true;
     this.invertSticks = false;
     this.screenShake = true;
+    this.skinId = DEFAULT_SKIN;   // раскраска игрока из лобби (settings.skin)
     this.reset();
   }
 
@@ -180,7 +179,8 @@ export class Game {
   _spawnPlayers() {
     const zones = this.map.zones;
     const spawn = (x, y, i, isBot) => {
-      const skin = SKINS[i % SKINS.length];
+      // игрок носит выбранную в лобби раскраску, боты — остальные по кругу
+      const skin = isBot ? SKINS[i % SKINS.length] : skinPair(this.skinId);
       return {
         id: i,
         isBot,
@@ -331,6 +331,7 @@ export class Game {
     if (cfg.aimAssist != null) this.aimAssist = !!cfg.aimAssist;
     if (cfg.invertSticks != null) this.invertSticks = !!cfg.invertSticks;
     if (cfg.screenShake != null) this.screenShake = !!cfg.screenShake;
+    if (cfg.skin) this.skinId = cfg.skin;
   }
 
   begin() {

@@ -1723,6 +1723,153 @@ body.touch .spectate { bottom: auto; top: 40%; }
 .intro.done .intro-stage { filter: blur(6px); }
 .intro-stage { transition: filter 0.55s ease; }
 
+/* --- 2.7.2: заставка стала пиксельной сценой появления героя --------------
+   Вместо «студии с сеткой» — ночное небо с крупными пиксельными звёздами,
+   за героем расходятся лучи и стоит подиум: тот же боец, что в лобби меню
+   (shared/gamedata.json → hero, раскраска из settings.skin). Герой выезжает
+   снизу шагами (steps), вспыхивает и растворяется в свете прожектора. */
+.intro-stars {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(223, 233, 255, 0.95) 0 2px, transparent 2px),
+    radial-gradient(circle at 28% 42%, rgba(255, 233, 181, 0.9) 0 2px, transparent 2px),
+    radial-gradient(circle at 44% 12%, rgba(223, 233, 255, 0.8) 0 3px, transparent 3px),
+    radial-gradient(circle at 62% 26%, rgba(223, 233, 255, 0.95) 0 2px, transparent 2px),
+    radial-gradient(circle at 78% 14%, rgba(255, 233, 181, 0.85) 0 2px, transparent 2px),
+    radial-gradient(circle at 88% 38%, rgba(223, 233, 255, 0.8) 0 3px, transparent 3px),
+    radial-gradient(circle at 18% 64%, rgba(223, 233, 255, 0.7) 0 2px, transparent 2px),
+    radial-gradient(circle at 72% 58%, rgba(255, 233, 181, 0.75) 0 2px, transparent 2px),
+    radial-gradient(circle at 36% 78%, rgba(223, 233, 255, 0.65) 0 2px, transparent 2px),
+    radial-gradient(circle at 92% 74%, rgba(223, 233, 255, 0.7) 0 2px, transparent 2px),
+    radial-gradient(circle at 54% 88%, rgba(255, 233, 181, 0.65) 0 2px, transparent 2px),
+    radial-gradient(circle at 8% 90%, rgba(223, 233, 255, 0.6) 0 2px, transparent 2px);
+  background-size: 100% 100%;
+  opacity: 0;
+  animation: intro-stars var(--intro-ms) steps(8, end) both;
+}
+@keyframes intro-stars {
+  0% { opacity: 0; }
+  20% { opacity: 1; }
+  74% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.intro-hero {
+  position: absolute;
+  left: 50%;
+  bottom: -1%;
+  width: min(36vh, 330px);
+  height: min(54vh, 470px);
+  transform: translateX(-50%);
+  pointer-events: none;
+  /* герой — фон за названием: логотип и буквы остаются поверх и читаются */
+  z-index: 0;
+  filter: brightness(0.78) saturate(0.92);
+  animation: intro-hero-out var(--intro-ms) steps(6, end) both;
+}
+@keyframes intro-hero-out {
+  0%, 58% { opacity: 1; }
+  74% { opacity: 0.85; }
+  86%, 100% { opacity: 0; }
+}
+.intro-hero-rays {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  width: 150%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  background: repeating-conic-gradient(from 0deg,
+    rgba(127, 212, 255, 0.16) 0deg 8deg, transparent 8deg 22deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 62%);
+  mask-image: radial-gradient(circle, #000 0%, transparent 62%);
+  animation: intro-rays-spin 18s steps(36, end) infinite;
+}
+@keyframes intro-rays-spin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+.intro-hero-slot {
+  position: absolute;
+  left: 50%;
+  bottom: 16%;
+  width: min(27vh, 250px);
+  aspect-ratio: 24 / 25;
+  transform: translateX(-50%);
+  z-index: 2;
+  filter: drop-shadow(0 0 26px rgba(127, 212, 255, 0.5));
+  animation: intro-hero-pop var(--intro-ms) steps(8, end) both;
+}
+.intro-hero-slot::after {
+  content: '';
+  position: absolute;
+  left: -8%;
+  right: -8%;
+  top: 30%;
+  height: 10px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.8), transparent);
+  opacity: 0;
+  animation: intro-hero-scan var(--intro-ms) steps(7, end) both;
+}
+.intro-hero-slot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+@keyframes intro-hero-pop {
+  0% { opacity: 0; transform: translate(-50%, 26px) scale(0.7); }
+  16% { opacity: 1; transform: translate(-50%, 0) scale(1.04); }
+  30%, 70% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  86%, 100% { opacity: 0; transform: translate(-50%, -10px) scale(1.16); }
+}
+@keyframes intro-hero-scan {
+  0%, 8% { opacity: 0; top: 24%; }
+  16% { opacity: 1; top: 30%; }
+  34% { opacity: 0.85; top: 74%; }
+  42%, 100% { opacity: 0; top: 82%; }
+}
+.intro-hero-podium {
+  position: absolute;
+  left: 50%;
+  bottom: 11%;
+  width: 58%;
+  height: 26px;
+  transform: translateX(-50%);
+  background:
+    linear-gradient(180deg, #35508c 0 6px, #22376e 6px 16px, #1b2b58 16px 100%);
+  border: 2px solid #4a6ba8;
+  border-bottom: 0;
+  box-shadow: 0 0 24px rgba(127, 212, 255, 0.35), 0 5px 0 rgba(4, 8, 18, 0.55);
+  z-index: 1;
+  opacity: 0;
+  animation: intro-podium var(--intro-ms) steps(6, end) both;
+}
+@keyframes intro-podium {
+  0%, 6% { opacity: 0; transform: translate(-50%, 12px); }
+  18%, 74% { opacity: 1; transform: translate(-50%, 0); }
+  88%, 100% { opacity: 0; transform: translate(-50%, 0); }
+}
+/* низкий ландшафт (телефон боком): герой мельче и уходит правее текста,
+   чтобы название читалось на чистом фоне */
+@media (max-height: 480px) {
+  .intro-hero { left: 78%; bottom: 0; width: min(64vh, 300px); height: min(92vh, 430px); }
+  .intro-hero-slot { width: min(50vh, 232px); bottom: 14%; }
+  .intro-hero-podium { bottom: 9%; height: 18px; }
+}
+/* на телефоне герой и подиум меньше, чтобы не спорить с названием */
+@media (max-width: 560px) {
+  .intro-hero { width: min(74vw, 320px); height: min(52vh, 400px); }
+  .intro-hero-slot { width: min(56vw, 230px); }
+  .intro-hero-podium { width: 62%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intro-stars, .intro-hero, .intro-hero-slot, .intro-hero-podium, .intro-hero-rays { animation: none !important; opacity: 1; }
+  .intro-hero-rays, .intro-hero-slot::after { display: none; }
+}
+
 .intro-sky {
   position: absolute;
   inset: -25%;
@@ -3896,4 +4043,534 @@ body.touch .spectate { bottom: auto; top: 40%; }
   .pixel-menu .pm-settings .range-row { margin-top: 4px; }
   .pixel-menu .pm-settings .seg, .pixel-menu .pm-settings .btn-small { padding: 4px 8px 3px; font-size: 12px; }
   .pixel-menu .pm-done { padding: 6px 16px; font-size: 24px; }
+}
+
+/* ==========================================================================
+   2.7.2 — ЛОББИ В СТИЛЕ BATTLE ROYALE (Fortnite): герой на подиуме + скины
+   --------------------------------------------------------------------------
+   • персонаж игрока встречает на входе: пиксельный герой (сетка 24×26 из
+     shared/gamedata.json → hero) стоит на подиуме с прожектором, лучами и
+     искрами; справа/слева от него — выбор раскраски;
+   • двенадцать скинов (блок skins в gamedata): плитка с мини-героем, именем и
+     полоской акцента; выбранная — со светящейся рамкой и «галочкой»;
+   • всё в 16-bit стиле меню 2.7.0: прямые углы, объёмные тени, шаговые
+     анимации; prefers-reduced-motion отключает движение.
+   ========================================================================== */
+
+/* ------------------------------------------------ сетка меню с лобби */
+.pixel-menu .pm-main.pm-main-lobby {
+  grid-template-columns: minmax(0, 1.12fr) minmax(250px, 0.86fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+.pixel-menu .pm-main.pm-main-lobby > .pm-col { min-width: 0; }
+/* у режимов и правой колонки одинаковая высота: лобби в центре тянется по ним */
+.pixel-menu .pm-main.pm-main-lobby .pm-modes,
+.pixel-menu .pm-main.pm-main-lobby .pm-side { align-self: start; }
+@media (max-width: 1180px) {
+  /* три колонки ещё помещаются: просто сужаем лобби и сетку скинов до 4 в ряд */
+  .pixel-menu .pm-main.pm-main-lobby {
+    grid-template-columns: minmax(0, 1.05fr) minmax(210px, 0.8fr) minmax(0, 0.95fr);
+    gap: 10px;
+  }
+  .pixel-menu .pm-skin-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pixel-menu .pm-lobby-stage { min-height: 210px; }
+  .pixel-menu .pm-lobby-hero { width: clamp(96px, 11vw, 132px); }
+  .pixel-menu .pm-lobby-tag small { display: none; }
+  .pixel-menu .pm-skin-card { padding: 3px 2px; }
+  .pixel-menu .pm-skin-card .pm-skin-hero { width: 24px; height: 26px; }
+  .pixel-menu .pm-skin-name { font-size: 9.5px; }
+}
+
+/* ------------------------------------------------ колонка лобби */
+.pm-lobby {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.pm-keys#lobby-skin-tag {
+  margin-left: auto;
+  background: #2b1a44;
+  color: #ffd6f0;
+}
+
+/* сцена: тёмная «комната» с прожектором, лучами и подиумом */
+.pm-lobby-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 250px;
+  overflow: hidden;
+  background:
+    radial-gradient(90% 70% at 50% 18%, rgba(127, 212, 255, 0.2), transparent 62%),
+    linear-gradient(180deg, #0c1430 0%, #101c3e 55%, #0a1128 100%);
+  border: 2px solid var(--px-line);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -6px 0 rgba(4, 8, 18, 0.45),
+    4px 4px 0 rgba(4, 8, 18, 0.65);
+}
+
+/* прожектор сверху: конус света, подкрашенный цветом скина */
+.pm-lobby-beam {
+  position: absolute;
+  inset: -10% -20% auto;
+  height: 120%;
+  background: conic-gradient(from 155deg at 50% 0%, transparent 0deg,
+    rgba(255, 255, 255, 0.13) 14deg, rgba(127, 212, 255, 0.2) 25deg,
+    rgba(255, 255, 255, 0.13) 36deg, transparent 50deg, transparent 310deg,
+    rgba(255, 255, 255, 0.13) 324deg, rgba(127, 212, 255, 0.2) 335deg,
+    rgba(255, 255, 255, 0.13) 346deg, transparent 360deg);
+  opacity: 0.9;
+  animation: pm-beam-sway 5.5s steps(10, end) infinite alternate;
+  pointer-events: none;
+}
+@keyframes pm-beam-sway {
+  0% { transform: translateX(-5%) rotate(-1.5deg); }
+  100% { transform: translateX(5%) rotate(1.5deg); }
+}
+
+/* расходящиеся лучи за героем */
+.pm-lobby-rays {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 520px;
+  height: 520px;
+  margin: -260px 0 0 -260px;
+  background: repeating-conic-gradient(from 0deg,
+    rgba(127, 212, 255, 0.11) 0deg 9deg, transparent 9deg 24deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 66%);
+  mask-image: radial-gradient(circle, #000 0%, transparent 66%);
+  animation: pm-rays-spin 24s steps(48, end) infinite;
+  pointer-events: none;
+}
+@keyframes pm-rays-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* пол: пиксельные плиты в перспективе под подиумом */
+.pm-lobby-stage::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 34%;
+  background:
+    repeating-linear-gradient(90deg, rgba(127, 212, 255, 0.08) 0 2px, transparent 2px 34px),
+    repeating-linear-gradient(0deg, rgba(127, 212, 255, 0.08) 0 2px, transparent 2px 18px),
+    linear-gradient(180deg, rgba(10, 17, 40, 0) 0%, rgba(8, 14, 34, 0.85) 100%);
+  pointer-events: none;
+}
+
+/* подиум: ступенчатая платформа из трёх плит */
+.pm-lobby-podium {
+  position: absolute;
+  left: 50%;
+  bottom: 16%;
+  width: 62%;
+  height: 46px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.pm-lobby-podium i,
+.pm-lobby-podium::before,
+.pm-lobby-podium::after {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: block;
+  content: '';
+}
+.pm-lobby-podium i {
+  bottom: 0;
+  width: 100%;
+  height: 16px;
+  background: #1b2b58;
+  border: 2px solid #35508c;
+  box-shadow: 0 4px 0 rgba(4, 8, 18, 0.6);
+}
+.pm-lobby-podium::before {
+  bottom: 16px;
+  width: 82%;
+  height: 14px;
+  background: #22376e;
+  border: 2px solid #4a6ba8;
+  border-bottom: 0;
+}
+.pm-lobby-podium::after {
+  bottom: 30px;
+  width: 62%;
+  height: 14px;
+  background: linear-gradient(180deg, #35508c, #2a4176);
+  border: 2px solid #7fd4ff;
+  border-bottom: 0;
+  box-shadow: 0 0 18px rgba(127, 212, 255, 0.45);
+}
+
+/* герой: пиксельная фигура 24×26, стоит на верхней ступени подиума */
+.pm-lobby-hero {
+  position: absolute;
+  left: 50%;
+  bottom: calc(16% + 26px);
+  width: clamp(118px, 15vw, 168px);
+  aspect-ratio: 24 / 26;
+  transform: translateX(-50%);
+  z-index: 2;
+  filter: drop-shadow(0 10px 0 rgba(4, 8, 18, 0.45)) drop-shadow(0 0 22px var(--skin-main, #7fd4ff));
+  pointer-events: none;
+}
+.pm-lobby-hero .px-hero {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+/* появление при выборе нового скина: шаговый «прыжок» и вспышка */
+.pm-lobby-hero .px-hero-in { animation: pm-hero-in 0.42s steps(6, end) both; }
+@keyframes pm-hero-in {
+  0% { transform: translateY(14px) scale(0.82); opacity: 0; filter: brightness(2); }
+  55% { transform: translateY(-5px) scale(1.04); opacity: 1; }
+  100% { transform: none; filter: brightness(1); }
+}
+/* в покое герой «дышит»: лёгкое покачивание шагами */
+.pm-lobby-hero .px-hero-idle { animation: pm-hero-idle 2.4s steps(6, end) infinite; }
+@keyframes pm-hero-idle {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+/* искры вокруг подиума */
+.pm-lobby-sparks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 22% 42%, rgba(255, 209, 102, 0.9) 0 2px, transparent 2px),
+    radial-gradient(circle at 78% 34%, rgba(127, 212, 255, 0.9) 0 2px, transparent 2px),
+    radial-gradient(circle at 34% 24%, rgba(255, 107, 157, 0.8) 0 2px, transparent 2px),
+    radial-gradient(circle at 66% 62%, rgba(255, 209, 102, 0.75) 0 2px, transparent 2px),
+    radial-gradient(circle at 16% 66%, rgba(127, 212, 255, 0.7) 0 2px, transparent 2px),
+    radial-gradient(circle at 84% 70%, rgba(255, 107, 157, 0.7) 0 2px, transparent 2px);
+  animation: pm-sparks 1.8s steps(4, end) infinite;
+}
+@keyframes pm-sparks {
+  0%, 100% { opacity: 0.35; transform: translateY(0); }
+  50% { opacity: 0.95; transform: translateY(-3px); }
+}
+
+/* бирка с именем скина под героем */
+.pm-lobby-tag {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 12px 3px;
+  background: rgba(7, 12, 24, 0.82);
+  border: 2px solid #35508c;
+  box-shadow: 3px 3px 0 rgba(4, 8, 18, 0.65);
+  white-space: nowrap;
+  z-index: 3;
+}
+.pm-lobby-tag b {
+  font-size: 17px;
+  letter-spacing: 0.14em;
+  color: var(--px-gold);
+  text-shadow: 2px 2px 0 #4a2f04;
+}
+.pm-lobby-tag small {
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  color: var(--px-muted);
+}
+
+/* ------------------------------------------------ выбор скина */
+.pm-lobby-skins {
+  background: rgba(10, 18, 36, 0.78);
+  border: 2px solid #24365f;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.05), 4px 4px 0 rgba(4, 8, 18, 0.55);
+  padding: 8px 10px 10px;
+}
+.pm-lobby-skins-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 13px;
+  letter-spacing: 0.16em;
+  color: var(--px-sky);
+}
+.pm-lobby-arrows { display: inline-flex; gap: 4px; }
+.pm-lobby-arrows .pm-kbd { min-width: 20px; padding: 1px 4px 0; font-size: 11px; }
+
+.pm-skin-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+.pm-skin-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 3px 4px;
+  font-family: var(--px-font);
+  color: var(--px-text);
+  background: linear-gradient(180deg, var(--px-panel-2), var(--px-panel));
+  border: 2px solid var(--px-line);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.06), 2px 2px 0 rgba(4, 8, 18, 0.6);
+  cursor: pointer;
+  transition: transform 0.08s steps(2), border-color 0.1s steps(2);
+  animation: pm-fade-in 0.4s steps(5, end) both;
+  animation-delay: calc(var(--i, 0) * 28ms + 160ms);
+}
+.pm-skin-card:hover {
+  transform: translate(-1px, -2px);
+  border-color: var(--px-line-hi);
+}
+.pm-skin-card:active { transform: translate(1px, 2px); }
+.pm-skin-card .pm-skin-hero {
+  display: block;
+  width: 30px;
+  height: 32px;
+  filter: drop-shadow(0 2px 0 rgba(4, 8, 18, 0.55));
+}
+.pm-skin-card .px-hero { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+.pm-skin-name {
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  color: #c9d8f2;
+  white-space: nowrap;
+}
+.pm-skin-bar {
+  display: block;
+  width: 78%;
+  height: 3px;
+  box-shadow: 1px 1px 0 rgba(4, 8, 18, 0.6);
+}
+.pm-skin-card.sel {
+  border-color: var(--px-sky);
+  background: linear-gradient(180deg, #1d3f6b, #14294a);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.12),
+    2px 2px 0 rgba(4, 8, 18, 0.7),
+    0 0 0 2px rgba(127, 212, 255, 0.25),
+    0 0 14px rgba(56, 189, 248, 0.55);
+}
+.pm-skin-card.sel .pm-skin-name { color: #fff; }
+.pm-skin-card.sel::after {
+  content: '✓';
+  position: absolute;
+  top: -8px;
+  right: -6px;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  line-height: 1;
+  color: #06111f;
+  background: var(--px-sky);
+  border: 2px solid #bfeaff;
+  box-shadow: 1px 1px 0 rgba(4, 8, 18, 0.7);
+  animation: pm-check-pop 0.3s steps(4, end) both;
+}
+
+/* ------------------------------------------------ адаптив лобби */
+@media (max-width: 860px) {
+  .pixel-menu .pm-main.pm-main-lobby { grid-template-columns: minmax(0, 1fr); }
+  .pixel-menu .pm-main.pm-main-lobby .pm-lobby {
+    display: flex;
+    flex-direction: column;
+    order: -1;
+  }
+  .pm-lobby-stage { min-height: 230px; }
+  .pm-lobby-hero { width: 120px; }
+  .pm-lobby-tag small { display: block; }
+  .pm-skin-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; }
+  .pm-skin-card .pm-skin-hero { width: 26px; height: 28px; }
+  .pm-skin-name { font-size: 10.5px; }
+}
+@media (max-width: 400px) {
+  .pm-skin-card .pm-skin-hero { width: 24px; height: 26px; }
+  .pm-skin-name { font-size: 9px; }
+}
+/* низкие экраны: лобби сжимается, но герой остаётся */
+@media (min-width: 861px) and (max-height: 800px) {
+  .pixel-menu .pm-lobby { gap: 5px; }
+  .pixel-menu .pm-lobby-stage { min-height: 0; }
+  .pixel-menu .pm-lobby-hero { width: clamp(92px, 11vw, 124px); bottom: calc(16% + 20px); }
+  .pixel-menu .pm-lobby-podium { height: 38px; }
+  .pixel-menu .pm-lobby-tag { top: 5px; padding: 2px 9px 1px; }
+  .pixel-menu .pm-lobby-tag b { font-size: 15px; }
+  .pixel-menu .pm-lobby-tag small { font-size: 9.5px; }
+  .pixel-menu .pm-lobby-skins { padding: 4px 7px 6px; }
+  .pixel-menu .pm-lobby-skins-head { margin-bottom: 3px; }
+  .pixel-menu .pm-skin-grid { gap: 4px; }
+  .pixel-menu .pm-skin-card { padding: 3px 2px 4px; gap: 1px; }
+  .pixel-menu .pm-skin-card .pm-skin-hero { width: 22px; height: 24px; }
+  .pixel-menu .pm-skin-name { font-size: 8.5px; }
+}
+@media (min-width: 861px) and (max-height: 660px) {
+  .pixel-menu .pm-lobby-hero { width: clamp(78px, 9vw, 104px); bottom: calc(16% + 16px); }
+  .pixel-menu .pm-lobby-podium { height: 30px; }
+  .pixel-menu .pm-lobby-skins { padding: 3px 6px 5px; }
+  .pixel-menu .pm-skin-card .pm-skin-hero { width: 18px; height: 20px; }
+  .pixel-menu .pm-skin-name { font-size: 7.5px; }
+  .pixel-menu .pm-skin-bar { height: 2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-lobby-beam, .pm-lobby-rays, .pm-lobby-sparks,
+  .pm-lobby-hero .px-hero-in, .pm-lobby-hero .px-hero-idle,
+  .pm-skin-card, .pm-skin-card.sel::after { animation: none !important; }
+}
+
+
+/* ==========================================================================
+   2.7.2 — HUD В БОЮ: ПИКСЕЛЬНЫЕ ПЛАШКИ И ШРИФТ HANDJET
+   --------------------------------------------------------------------------
+   В бою оставалось «стекло» со скруглениями: полосы здоровья, кнопки паузы,
+   предупреждение о шторме, экран наблюдателя и объявления. Теперь это тот же
+   16-bit язык, что в меню и на настольной версии:
+   • прямые углы, двойные рамки, объёмная тень вниз-вправо;
+   • шрифт Handjet (--px-font) с настоящей кириллицей;
+   • полосы здоровья и щита — плоские, с тёмным треком и светлой гранью;
+   • никаких backdrop-filter и border-radius: как в pixel-HUD на ПК.
+   ========================================================================== */
+#import-hud-2-7-2 { display: none; }
+#hud .bar,
+#hud .icon-btn,
+#hud .storm-warn,
+#hud .spectate,
+#hud .announce-title,
+#hud .announce-sub,
+#hud .hp-label,
+#hud .bar span {
+  font-family: var(--px-font);
+  border-radius: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* --- полосы здоровья и щита: плоские пиксельные ------------------------- */
+#hud .bar {
+  background: rgba(10, 15, 28, 0.82);
+  border: 2px solid var(--px-line);
+  box-shadow: 3px 3px 0 rgba(4, 8, 18, 0.55);
+  overflow: hidden;
+}
+#hud .bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0 3px, transparent 3px);
+  pointer-events: none;
+  z-index: 2;
+}
+#hud .bar .fill { border-radius: 0; }
+#hud .fill.health { background: linear-gradient(180deg, #86f0a2 0 26%, #4ade80 26% 66%, #22a24e 66% 100%); }
+#hud .fill.shield { background: linear-gradient(180deg, #9fdcff 0 26%, #38bdf8 26% 66%, #1e7fc4 66% 100%); }
+#hud .low .fill.health { background: linear-gradient(180deg, #ff9aa5 0 26%, #ff5f6d 26% 66%, #c2263a 66% 100%); }
+#hud .bar span {
+  padding-right: 8px;
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  text-shadow: 1px 1px 0 #060a12;
+}
+#hud .shield-bar { height: 12px; }
+#hud .shield-bar span { font-size: 11px; }
+#hud .hp-label {
+  margin: 0 0 2px 2px;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--px-sky);
+  text-shadow: 1px 1px 0 #060a12;
+}
+
+/* --- кнопки паузы и звука: квадратные «клавиши» ------------------------- */
+#hud .icon-btn {
+  width: 36px;
+  height: 36px;
+  background: linear-gradient(180deg, var(--px-panel) 0 50%, #101a38 50% 100%);
+  border: 2px solid var(--px-line);
+  box-shadow: 3px 3px 0 rgba(4, 8, 18, 0.6), inset 0 2px 0 rgba(255, 255, 255, 0.08);
+  color: #dfeaff;
+}
+#hud .icon-btn:hover { background: #23376a; border-color: var(--px-line-hi); }
+#hud .icon-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 rgba(4, 8, 18, 0.6); }
+
+/* --- «ТЫ В ШТОРМЕ»: фиолетовая пиксельная плашка ------------------------ */
+#hud .storm-warn {
+  top: 104px;
+  padding: 4px 14px 5px;
+  background: #5b3aa6;
+  color: #f6ecff;
+  border: 2px solid #a78bfa;
+  box-shadow: 4px 4px 0 rgba(20, 8, 44, 0.75), inset 0 2px 0 rgba(255, 255, 255, 0.22);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-shadow: 1px 1px 0 #2b1650;
+  animation: stormPulse 1.2s steps(2, end) infinite, storm-breathe 2.4s steps(3, end) infinite;
+}
+@keyframes stormPulse {
+  50% { box-shadow: 4px 4px 0 rgba(20, 8, 44, 0.75), 0 0 0 3px rgba(190, 150, 255, 0.55), inset 0 2px 0 rgba(255, 255, 255, 0.3); }
+}
+
+/* --- экран наблюдателя после устранения -------------------------------- */
+#hud .spectate {
+  bottom: 112px;
+  padding: 6px 16px 7px;
+  background: rgba(10, 15, 28, 0.9);
+  border: 2px solid var(--px-line-hi);
+  box-shadow: 4px 4px 0 rgba(4, 8, 18, 0.6);
+  color: #ffb3b3;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-shadow: 1px 1px 0 #300d14;
+}
+
+/* --- объявления (победа, «осталось N», шторм) -------------------------- */
+#hud .announce-title {
+  font-weight: 700;
+  font-size: clamp(30px, 4.6vw, 56px);
+  letter-spacing: 0.08em;
+  line-height: 1;
+  color: #fff;
+  text-shadow: 3px 3px 0 #060a12, 0 0 18px rgba(4, 8, 18, 0.6);
+}
+#hud .announce-sub {
+  margin-top: 6px;
+  font-weight: 500;
+  font-size: 17px;
+  letter-spacing: 0.18em;
+  color: var(--px-gold);
+  text-shadow: 2px 2px 0 #060a12;
+}
+
+/* --- телефон: те же формы, крупнее для пальца --------------------------- */
+body.touch #hud .icon-btn { width: 42px; height: 42px; }
+body.touch #hud .storm-warn { top: 112px; font-size: 16px; }
+body.touch #hud .bar { height: 20px; }
+body.touch #hud .shield-bar { height: 9px; }
+body.touch #hud .spectate { bottom: auto; top: 40%; font-size: 17px; }
+body.touch #hud .bar span { font-size: 15px; }
+body.touch #hud .hp-label { font-size: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  #hud .storm-warn { animation: none !important; }
 }
