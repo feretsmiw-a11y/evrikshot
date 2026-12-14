@@ -5961,8 +5961,12 @@ class View:
             self.screen.blit(edge, (0, 0))
 
         if not p.alive:
-            msg = f.title.render("Ты устранён · наблюдаем…", True, (255, 179, 179))
-            self.screen.blit(msg, (WIDTH / 2 - msg.get_width() / 2, HEIGHT / 2 + 120))
+            # пиксельная плашка 2.7.0 вместо голой строки поверх мира
+            msg = f.title.render("ТЫ УСТРАНЁН · НАБЛЮДАЕМ…", True, (255, 196, 190))
+            mw = msg.get_width()
+            self.panel((WIDTH / 2 - mw / 2 - 26, HEIGHT / 2 + 100, mw + 52, msg.get_height() + 22), 10,
+                       (28, 12, 18, 215))
+            self.screen.blit(msg, (WIDTH / 2 - mw / 2, HEIGHT / 2 + 110))
 
 
 # --------------------------------------------------------------------------
