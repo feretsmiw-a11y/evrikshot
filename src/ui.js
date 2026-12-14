@@ -69,6 +69,8 @@ export class UI {
 
   showState(state) {
     this.els.menu.classList.toggle('hidden', state !== 'menu');
+    // Пиксельное небо за меню анимируется только пока меню на экране.
+    if (typeof this.onState === 'function') this.onState(state);
     this.els.pause.classList.toggle('hidden', state !== 'paused');
     this.els.result.classList.toggle('hidden', !(state === 'won' || state === 'dead'));
     this.els.hud.classList.toggle('hidden', state === 'menu');

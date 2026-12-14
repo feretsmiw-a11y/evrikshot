@@ -28,7 +28,7 @@ export const DIFFICULTIES = {
     label: 'Обычная',
     short: 'ОБЫЧНАЯ',
     desc: 'Честный баланс',
-    icon: 'swords',
+    icon: 'shield',
     botSkill: 0.68,
     botDamage: 1,
     startMats: 120,

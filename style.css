@@ -2286,3 +2286,1611 @@ body.touch .spectate { bottom: auto; top: 40%; }
   }
   .pick-card.sel .pick-mark { animation: none !important; }
 }
+
+/* ==========================================================================
+   2.7.0 — ПИКСЕЛЬНОЕ МЕНЮ (16-bit)
+   --------------------------------------------------------------------------
+   Всё меню переведено на пиксельную эстетику: шрифт Pixelify Sans, ступенчатые
+   рамки, объёмные тени «вниз-вправо», квадратные кнопки без скруглений.
+   Правила:
+   • никаких border-radius и glass-эффектов в меню — только прямые углы;
+   • тени рисуются box-shadow со смещением 3–4 px, чтобы читался объём;
+   • фон — canvas-сцена (src/pixelbg.js) под меню, элементы поверх неё;
+   • всё, что двигается, двигается шагами (steps) или короткими скачками —
+   так движение остаётся «пиксельным»;
+   • на телефоне сетка перестраивается в одну колонку, ничего не наезжает.
+   ========================================================================== */
+
+:root {
+  --px-ink: #070c18;
+  --px-night: #0d1530;
+  --px-night-2: #131f3d;
+  --px-panel: #16224a;
+  --px-panel-2: #1b2b58;
+  --px-line: #2b4278;
+  --px-line-hi: #4a6ba8;
+  --px-sky: #7fd4ff;
+  --px-blue: #38bdf8;
+  --px-gold: #ffd166;
+  --px-gold-2: #f0a92e;
+  --px-pink: #ff6b9d;
+  --px-green: #4ade80;
+  --px-green-2: #22a24e;
+  --px-text: #e8f1ff;
+  --px-muted: #93a8c9;
+  --px-font: 'Pixelify Sans', 'Manrope', system-ui, sans-serif;
+  /* «пиксельная» рамка: 2 px светлая кромка + тёмный внутренний контур */
+  --px-frame: 0 0 0 2px #0a1224, 0 0 0 4px #35508c, 0 4px 0 4px rgba(4, 8, 18, 0.55);
+}
+
+/* ------------------------------------------------------------- основа меню */
+.pixel-menu {
+  font-family: var(--px-font);
+  padding: 16px 18px 18px;
+  align-items: flex-start;
+  justify-content: center;
+  background: #070c18;
+  color: var(--px-text);
+  overflow-y: auto;
+  overflow-x: hidden;
+  image-rendering: pixelated;
+}
+
+/* фон-сцена на весь экран; под ней тёмная вуаль, чтобы текст читался */
+.pixel-menu .menu-bg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+}
+.pixel-menu::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 80% at 50% 120%, rgba(4, 8, 18, 0.85), transparent 60%),
+    linear-gradient(180deg, rgba(6, 11, 24, 0.55), rgba(6, 11, 24, 0.35) 40%, rgba(6, 11, 24, 0.8));
+}
+/* рамка экрана: тонкая пиксельная окантовка по краям */
+.pixel-menu .menu-frame {
+  position: fixed;
+  inset: 6px;
+  z-index: 2;
+  pointer-events: none;
+  border: 2px solid rgba(74, 107, 168, 0.35);
+  box-shadow: inset 0 0 0 2px rgba(7, 12, 24, 0.9);
+}
+
+/* отключаем старые декоративные слои меню — фон теперь canvas */
+.pixel-menu .menu-bg-glow,
+.pixel-menu .menu-veil { display: none; }
+
+.pixel-menu .menu-inner {
+  position: relative;
+  z-index: 3;
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: none;
+}
+
+/* --------------------------------------------------------------- шапка */
+.pm-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 2px 2px 6px;
+}
+
+.pm-brand { min-width: 0; }
+
+.pm-logo {
+  position: relative;
+  display: inline-block;
+  padding-top: 14px;
+}
+/* корона над буквами */
+.pm-crown {
+  position: absolute;
+  top: -2px;
+  left: 8px;
+  width: 66px;
+  color: var(--px-gold);
+  filter: drop-shadow(0 2px 0 #8a5c10);
+  animation: pm-crown-bob 2.6s steps(6, end) infinite;
+}
+.pm-crown svg { width: 100%; height: auto; display: block; image-rendering: pixelated; }
+@keyframes pm-crown-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+/* сам логотип: золотые буквы с пиксельной тенью вниз-вправо */
+.pm-title {
+  margin: 0;
+  font-family: var(--px-font);
+  font-weight: 700;
+  font-size: clamp(42px, 5.6vw, 74px);
+  line-height: 0.92;
+  letter-spacing: 0.02em;
+  color: var(--px-gold);
+  text-shadow:
+    2px 0 0 #7a4e08,
+    0 2px 0 #7a4e08,
+    2px 2px 0 #7a4e08,
+    4px 4px 0 #4a2f04,
+    6px 6px 0 rgba(4, 8, 18, 0.85);
+  animation: pm-logo-in 0.6s steps(6, end) both;
+}
+@keyframes pm-logo-in {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: none; }
+}
+
+.pm-tagline {
+  margin: 8px 0 0;
+  font-size: 13px;
+  letter-spacing: 0.16em;
+  color: var(--px-sky);
+  text-transform: uppercase;
+  animation: pm-fade-in 0.5s 0.15s steps(4, end) both;
+}
+.pm-tagline span { color: var(--px-gold); padding: 0 2px; }
+
+.pm-best-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 5px 10px;
+  background: rgba(10, 18, 36, 0.75);
+  border: 2px solid #2b4278;
+  box-shadow: 3px 3px 0 rgba(4, 8, 18, 0.6);
+  animation: pm-fade-in 0.5s 0.25s steps(4, end) both;
+}
+.pm-best-icon { color: var(--px-gold); font-size: 15px; }
+.pm-best {
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  color: #ffe6a6;
+  white-space: nowrap;
+}
+
+.pm-head-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+
+/* вкладки: прямоугольные «кнопки-табы» */
+.pm-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  background: rgba(8, 14, 30, 0.82);
+  border: 2px solid #24365f;
+  box-shadow: 3px 3px 0 rgba(4, 8, 18, 0.6);
+}
+.pm-tab {
+  font-family: var(--px-font);
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: 0.1em;
+  color: var(--px-muted);
+  background: transparent;
+  border: 2px solid transparent;
+  padding: 8px 16px 7px;
+  cursor: pointer;
+  transition: color 0.1s steps(2), background 0.1s steps(2);
+}
+.pm-tab:hover { color: #fff; background: rgba(56, 189, 248, 0.12); }
+.pm-tab:active { transform: translateY(2px); }
+.pm-tab.active {
+  color: #06111f;
+  background: var(--px-gold);
+  border-color: #ffe6a6;
+  box-shadow: inset 0 -3px 0 #b87a10, 0 0 0 2px #0a1224;
+  text-shadow: none;
+}
+
+.pm-icon-btn {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  color: var(--px-sky);
+  background: rgba(10, 18, 36, 0.85);
+  border: 2px solid #35508c;
+  cursor: pointer;
+  box-shadow: 3px 3px 0 rgba(4, 8, 18, 0.6);
+  transition: transform 0.08s steps(2), background 0.1s steps(2);
+}
+.pm-icon-btn svg { width: 22px; height: 22px; image-rendering: pixelated; }
+.pm-icon-btn:hover { background: rgba(56, 189, 248, 0.18); }
+.pm-icon-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 rgba(4, 8, 18, 0.6); }
+
+/* ------------------------------------------------------------ заголовки */
+.pm-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  color: var(--px-sky);
+  text-transform: uppercase;
+}
+.pm-h::before {
+  content: '';
+  width: 6px;
+  height: 14px;
+  background: var(--px-sky);
+  box-shadow: 2px 2px 0 rgba(4, 8, 18, 0.6);
+}
+.pm-h-map { margin-top: 14px; }
+.pm-keys {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: #0a1224;
+  background: #2b4278;
+  color: #cfe0ff;
+  padding: 1px 5px 0;
+}
+.pm-keys-on { background: #1b3d2c; color: #9ff0bd; }
+
+/* --------------------------------------------------------------- сетка */
+.pm-main {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.pm-mode-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+/* ------------------------------------------------------------ карточки */
+.pm-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  font-family: var(--px-font);
+  color: var(--px-text);
+  background: linear-gradient(180deg, var(--px-panel-2), var(--px-panel));
+  border: 2px solid var(--px-line);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.07),
+    inset 0 -4px 0 rgba(4, 8, 18, 0.35),
+    4px 4px 0 rgba(4, 8, 18, 0.65);
+  cursor: pointer;
+  padding: 12px 14px;
+  min-height: 86px;
+  transition: transform 0.09s steps(2), box-shadow 0.12s steps(3), border-color 0.12s steps(2);
+  animation: pm-card-in 0.42s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  animation-delay: calc(var(--i, 0) * 60ms + 120ms);
+  will-change: transform, opacity;
+}
+@keyframes pm-card-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+
+.pm-card:hover {
+  transform: translate(-1px, -2px);
+  border-color: var(--px-line-hi);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -4px 0 rgba(4, 8, 18, 0.35),
+    6px 6px 0 rgba(4, 8, 18, 0.7);
+}
+.pm-card:active { transform: translate(2px, 2px); box-shadow: 2px 2px 0 rgba(4, 8, 18, 0.7); }
+
+.pm-card-icon {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  color: var(--px-sky);
+  background: #0c1730;
+  border: 2px solid #24365f;
+  box-shadow: inset 0 -3px 0 rgba(4, 8, 18, 0.5);
+}
+.pm-card-icon .px-icon { width: 30px; height: 30px; }
+
+.pm-card-body { min-width: 0; flex: 1; display: block; }
+.pm-card-title {
+  display: block;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.05;
+  color: #fff;
+  text-shadow: 2px 2px 0 rgba(4, 8, 18, 0.8);
+}
+.pm-card-lines {
+  margin: 5px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  font-size: 12.5px;
+  color: var(--px-muted);
+}
+.pm-card-lines li::before { content: '▪ '; color: #45618f; }
+.pm-card small { display: block; margin-top: 3px; font-size: 12.5px; color: var(--px-muted); }
+
+.pm-card-tag {
+  position: absolute;
+  top: -9px;
+  right: 8px;
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  padding: 1px 6px 0;
+  color: #06111f;
+  background: var(--px-sky);
+  box-shadow: 2px 2px 0 rgba(4, 8, 18, 0.7);
+}
+.pm-card-check {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  color: #06111f;
+  background: transparent;
+  border: 2px solid #2b4278;
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 0.12s steps(2), transform 0.12s steps(3);
+}
+
+/* выбранный режим — голубая рамка и свечение */
+.pm-mode-card.sel {
+  border-color: var(--px-sky);
+  background: linear-gradient(180deg, #1d3f6b, #14294a);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -4px 0 rgba(4, 8, 18, 0.35),
+    4px 4px 0 rgba(4, 8, 18, 0.7),
+    0 0 0 2px rgba(127, 212, 255, 0.25),
+    0 0 18px rgba(56, 189, 248, 0.55);
+  animation: pm-card-in 0.42s cubic-bezier(0.2, 0.9, 0.3, 1) both,
+             pm-frame-flicker 2.6s steps(2, end) infinite;
+  animation-delay: calc(var(--i, 0) * 60ms + 120ms), 0s;
+}
+.pm-mode-card.sel .pm-card-icon { color: #06111f; background: var(--px-sky); border-color: #bfeaff; }
+.pm-mode-card.sel .pm-card-title { color: #d8f4ff; }
+.pm-mode-card.sel .pm-card-check {
+  opacity: 1;
+  transform: scale(1);
+  background: var(--px-sky);
+  border-color: #bfeaff;
+  box-shadow: 2px 2px 0 rgba(4, 8, 18, 0.7);
+  animation: pm-check-pop 0.3s steps(4, end) both;
+}
+@keyframes pm-check-pop {
+  from { transform: scale(0.3) rotate(-20deg); }
+  to { transform: scale(1) rotate(0); }
+}
+/* «мерцание» активной рамки: не плавное, а шагами — как на старых экранах */
+@keyframes pm-frame-flicker {
+  0%, 100% { filter: brightness(1); }
+  46% { filter: brightness(1.03); }
+  48% { filter: brightness(1.16); }
+  52% { filter: brightness(1.04); }
+}
+
+/* сложность: розовая рамка у выбранной */
+.pm-diff-list { display: flex; flex-direction: column; gap: 10px; }
+.pm-diff-card { min-height: 66px; padding: 9px 12px; }
+.pm-diff-card .pm-card-icon { width: 40px; height: 40px; }
+.pm-diff-card .pm-card-icon .px-icon { width: 26px; height: 26px; }
+.pm-diff-card .pm-card-title { font-size: 18px; }
+.pm-diff-card.sel {
+  border-color: var(--px-pink);
+  background: linear-gradient(180deg, #4a2140, #2d1430);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -4px 0 rgba(4, 8, 18, 0.35),
+    4px 4px 0 rgba(4, 8, 18, 0.7),
+    0 0 0 2px rgba(255, 107, 157, 0.28),
+    0 0 18px rgba(255, 107, 157, 0.5);
+  animation: pm-card-in 0.42s cubic-bezier(0.2, 0.9, 0.3, 1) both,
+             pm-frame-flicker 2.8s steps(2, end) infinite;
+  animation-delay: calc(var(--i, 0) * 60ms + 120ms), 0s;
+}
+.pm-diff-card.sel .pm-card-icon { color: #2d0a1a; background: var(--px-pink); border-color: #ffc2d6; }
+.pm-diff-card.sel .pm-card-title { color: #ffd6e6; }
+
+/* карты: три плитки в ряд */
+.pm-map-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.pm-map-card {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-height: 92px;
+  padding: 9px 10px;
+}
+.pm-map-card .pm-card-icon { width: 100%; height: 40px; }
+.pm-map-card .pm-card-icon .px-icon { width: 26px; height: 26px; }
+.pm-map-card .pm-card-title { font-size: 13.5px; letter-spacing: 0; line-height: 1.15; }
+.pm-map-card .pm-card-season {
+  display: inline-block;
+  margin-top: 3px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: #9fd4ff;
+  text-transform: uppercase;
+}
+.pm-map-card .pm-card-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 18px;
+  height: 18px;
+  font-size: 12px;
+}
+.pm-map-card.sel {
+  border-color: var(--px-blue);
+  background: linear-gradient(180deg, #1a3a63, #122647);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -4px 0 rgba(4, 8, 18, 0.35),
+    4px 4px 0 rgba(4, 8, 18, 0.7),
+    0 0 14px rgba(56, 189, 248, 0.5);
+  animation: pm-card-in 0.42s cubic-bezier(0.2, 0.9, 0.3, 1) both,
+             pm-frame-flicker 3s steps(2, end) infinite;
+  animation-delay: calc(var(--i, 0) * 60ms + 120ms), 0s;
+}
+.pm-map-card.sel .pm-card-icon { color: #06111f; background: var(--px-blue); border-color: #bfeaff; }
+.pm-map-card.sel .pm-card-check {
+  opacity: 1;
+  transform: scale(1);
+  background: var(--px-blue);
+  border-color: #bfeaff;
+}
+
+/* ------------------------------------------------------ нижний блок */
+.pm-bottom {
+  display: grid;
+  grid-template-columns: 1fr 380px;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.pm-controls {
+  background: rgba(10, 18, 36, 0.72);
+  border: 2px solid #24365f;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.05), 4px 4px 0 rgba(4, 8, 18, 0.55);
+  padding: 10px 12px 8px;
+  animation: pm-fade-in 0.5s 0.3s steps(4, end) both;
+}
+.pm-binds {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 14px;
+}
+.pm-bind {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: #c2d3ee;
+  min-width: 0;
+}
+.pm-bind em {
+  font-style: normal;
+  color: var(--px-muted);
+  margin-left: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* клавиша: маленькая пиксельная кнопка с объёмом */
+.pm-kbd {
+  flex: none;
+  min-width: 22px;
+  padding: 2px 4px 1px;
+  text-align: center;
+  font-family: var(--px-font);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: #dfeaff;
+  background: linear-gradient(180deg, #2a3f6b, #1b2b4d);
+  border: 2px solid #44608f;
+  box-shadow: inset 0 -3px 0 rgba(4, 8, 18, 0.55), 2px 2px 0 rgba(4, 8, 18, 0.6);
+}
+.pm-kbd-wide { min-width: 36px; }
+.pm-tip {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #6f86a8;
+}
+
+/* ------------------------------------------------------ кнопка «играть» */
+.pm-launch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+  animation: pm-fade-in 0.5s 0.35s steps(4, end) both;
+}
+.pm-pick-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.pm-badge {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  padding: 2px 7px 1px;
+  color: #06111f;
+  background: var(--px-sky);
+  box-shadow: 2px 2px 0 rgba(4, 8, 18, 0.7);
+  white-space: nowrap;
+}
+.pm-badge-gold { background: var(--px-gold); }
+.pm-badge-blue { background: #9fd4ff; }
+
+/* большая зелёная кнопка: объёмная тень + пиксельная рамка */
+.pm-play {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px 13px;
+  font-family: var(--px-font);
+  color: #06240f;
+  background: linear-gradient(180deg, #6ef29b, var(--px-green) 55%, var(--px-green-2));
+  border: 2px solid #b9ffd2;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.45),
+    inset 0 -6px 0 rgba(6, 40, 20, 0.45),
+    6px 6px 0 rgba(4, 8, 18, 0.75);
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 0.1s steps(2), box-shadow 0.12s steps(3), filter 0.12s steps(2);
+}
+.pm-play:hover {
+  transform: translate(-2px, -2px) scale(1.015);
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -6px 0 rgba(6, 40, 20, 0.45),
+    8px 8px 0 rgba(4, 8, 18, 0.8),
+    0 0 24px rgba(74, 222, 128, 0.65);
+}
+.pm-play:active {
+  transform: translate(3px, 3px);
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -3px 0 rgba(6, 40, 20, 0.5),
+    2px 2px 0 rgba(4, 8, 18, 0.8);
+}
+/* пиксельный блик, пробегающий по кнопке */
+.pm-play::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -30%;
+  width: 22%;
+  height: 100%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.75), transparent);
+  animation: pm-sheen 4.5s 1.2s steps(14, end) infinite;
+  pointer-events: none;
+}
+@keyframes pm-sheen {
+  0%, 55% { left: -30%; opacity: 0; }
+  60% { opacity: 0.9; }
+  85%, 100% { left: 108%; opacity: 0; }
+}
+.pm-play-arrow {
+  font-size: 22px;
+  line-height: 1;
+  animation: pm-arrow 1.2s steps(2, end) infinite;
+}
+@keyframes pm-arrow {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(4px); }
+}
+.pm-play-text { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.pm-play-text b {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  line-height: 1;
+  color: #04220e;
+  text-shadow: 1px 1px 0 rgba(255, 255, 255, 0.45), 2px 2px 0 rgba(6, 40, 20, 0.25);
+}
+.pm-play-text small {
+  font-size: 11.5px;
+  letter-spacing: 0.12em;
+  color: #0a3a1c;
+  opacity: 0.85;
+}
+.pm-play-enter {
+  flex: none;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  padding: 3px 6px 2px;
+  color: #d9ffe7;
+  background: rgba(4, 30, 14, 0.55);
+  border: 2px solid rgba(217, 255, 231, 0.45);
+}
+
+.pm-launch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pm-small {
+  font-family: var(--px-font);
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  padding: 5px 10px 4px;
+  color: #cfe0ff;
+  background: #1b2b4d;
+  border: 2px solid #44608f;
+  box-shadow: 3px 3px 0 rgba(4, 8, 18, 0.6);
+  cursor: pointer;
+}
+.pm-small:hover { background: #263a63; }
+.pm-small:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 rgba(4, 8, 18, 0.6); }
+.pm-launch-hint { font-size: 11px; color: #6f86a8; margin-left: auto; }
+.pm-ios { font-size: 11.5px; color: #9fd4ff; }
+
+.pm-foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: #5b7196;
+  padding-top: 2px;
+  text-transform: uppercase;
+}
+.pm-foot-dots { color: #35508c; }
+
+/* появление панели при смене вкладки */
+.pm-panel.pm-enter { animation: pm-panel-in 0.26s steps(5, end) both; }
+@keyframes pm-panel-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pm-fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ------------------------------------------------------- вкладка настроек */
+.pm-settings .settings-grid { gap: 12px; }
+.pm-settings .settings-card {
+  background: rgba(10, 18, 36, 0.8);
+  border: 2px solid #24365f;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.05), 4px 4px 0 rgba(4, 8, 18, 0.55);
+  color: var(--px-text);
+  padding: 12px 14px;
+}
+.pm-settings .settings-card h3 {
+  font-family: var(--px-font);
+  font-size: 15px;
+  letter-spacing: 0.14em;
+  color: var(--px-sky);
+  text-transform: uppercase;
+}
+.pm-settings .hint, .pm-settings .switch-row span, .pm-settings .range-row span {
+  font-size: 13px;
+  color: #b7c9e6;
+}
+.pm-settings .summary-line { font-size: 13px; color: #cddcf5; }
+.pm-settings .summary-line b { color: var(--px-gold); }
+.pm-settings .seg, .pm-settings .btn-small {
+  font-family: var(--px-font);
+  font-size: 13px;
+  color: #cfe0ff;
+  background: #1b2b4d;
+  border: 2px solid #44608f;
+  border-radius: 0;
+  box-shadow: 3px 3px 0 rgba(4, 8, 18, 0.6);
+  padding: 6px 10px 5px;
+}
+.pm-settings .seg.active {
+  color: #06111f;
+  background: var(--px-sky);
+  border-color: #bfeaff;
+}
+.pm-settings .switch {
+  border-radius: 0;
+  border: 2px solid #44608f;
+  background: #16224a;
+}
+.pm-settings .switch.on { background: #1f6b3a; border-color: #6ef29b; }
+.pm-settings .switch-knob {
+  border-radius: 0;
+  font-family: var(--px-font);
+  font-size: 11px;
+  background: #2f4a7d;
+  color: #dfeaff;
+}
+.pm-settings .switch.on .switch-knob { background: #6ef29b; color: #06240f; }
+.pm-settings input[type="range"] { accent-color: var(--px-sky); }
+.pm-settings .range-row output { color: var(--px-gold); font-family: var(--px-font); }
+
+.pm-done {
+  font-family: var(--px-font);
+  font-size: 17px;
+  letter-spacing: 0.12em;
+  border-radius: 0;
+  color: #06111f;
+  background: linear-gradient(180deg, #6ef29b, var(--px-green));
+  border: 2px solid #b9ffd2;
+  box-shadow:
+    inset 0 -5px 0 rgba(6, 40, 20, 0.4),
+    6px 6px 0 rgba(4, 8, 18, 0.7);
+  margin-top: 14px;
+  padding: 12px 20px;
+}
+.pm-done:hover { transform: translate(-2px, -2px); }
+.pm-done:active { transform: translate(3px, 3px); box-shadow: 2px 2px 0 rgba(4, 8, 18, 0.7); }
+
+/* ------------------------------------------------------------ адаптив */
+@media (max-width: 1080px) {
+  .pm-main { grid-template-columns: 1.4fr 1fr; }
+  .pm-bottom { grid-template-columns: 1fr 320px; }
+  .pm-play-text b { font-size: 26px; }
+}
+
+@media (max-width: 860px) {
+  /* одна колонка: режимы сверху, сложность и карты под ними */
+  .pm-main { grid-template-columns: 1fr; }
+  .pm-bottom { grid-template-columns: 1fr; }
+  .pm-side { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; align-items: start; }
+  .pm-side .pm-h-map { margin-top: 0; }
+  .pm-side .pm-map-list { grid-template-columns: 1fr; }
+  .pm-side .pm-diff-list { grid-template-columns: 1fr; }
+  .pm-head { flex-direction: column; gap: 10px; }
+  .pm-head-right { width: 100%; justify-content: space-between; }
+  .pm-binds { grid-template-columns: 1fr; }
+  .pm-launch-hint { margin-left: 0; }
+}
+
+@media (max-width: 620px) {
+  .pixel-menu { padding: 10px 10px 14px; }
+  .pixel-menu .menu-frame { inset: 3px; }
+  .pm-title { font-size: 40px; text-shadow: 2px 2px 0 #7a4e08, 4px 4px 0 #4a2f04, 6px 6px 0 rgba(4, 8, 18, 0.8); }
+  .pm-crown { width: 46px; top: 4px; }
+  .pm-tagline { font-size: 11px; letter-spacing: 0.1em; }
+  .pm-mode-grid { grid-template-columns: 1fr; gap: 10px; }
+  .pm-side { display: block; }
+  .pm-side .pm-h-map { margin-top: 14px; }
+  .pm-side .pm-map-list { grid-template-columns: repeat(3, 1fr); }
+  .pm-card { min-height: 74px; padding: 10px 11px; }
+  .pm-card-title { font-size: 19px; }
+  .pm-map-card .pm-card-title { font-size: 12px; }
+  .pm-play { padding: 12px 13px; }
+  .pm-play-text b { font-size: 26px; }
+  .pm-play-enter { display: none; }
+  .pm-tab { font-size: 13px; padding: 7px 11px 6px; }
+  .pm-icon-btn { width: 38px; height: 38px; }
+  .pm-foot { justify-content: flex-start; font-size: 10px; flex-wrap: wrap; }
+}
+
+@media (max-width: 420px) {
+  .pm-title { font-size: 34px; }
+  .pm-crown { width: 38px; }
+  .pm-card-icon { width: 38px; height: 38px; }
+  .pm-card-icon .px-icon { width: 24px; height: 24px; }
+  .pm-card-lines { font-size: 11.5px; }
+  .pm-badge { font-size: 10px; }
+}
+
+/* низкий экран (ноутбук 1280×600, телефон в альбоме) — ужимаем вертикаль */
+@media (max-height: 720px) and (min-width: 861px) {
+  .pm-title { font-size: clamp(36px, 4.4vw, 56px); }
+  .pm-card { min-height: 76px; padding: 9px 12px; }
+  .pm-card-title { font-size: 19px; }
+  .pm-map-card { min-height: 82px; }
+  .pm-play-text b { font-size: 26px; }
+  .pm-controls { padding: 8px 10px 6px; }
+  .pm-binds { font-size: 12px; }
+  .pm-tip { display: none; }
+}
+
+/* Уважение к prefers-reduced-motion: убираем всё, что движется само. */
+@media (prefers-reduced-motion: reduce) {
+  .pixel-menu .pm-crown,
+  .pixel-menu .pm-title,
+  .pixel-menu .pm-card,
+  .pixel-menu .pm-mode-card.sel,
+  .pixel-menu .pm-diff-card.sel,
+  .pixel-menu .pm-map-card.sel,
+  .pixel-menu .pm-card-check,
+  .pixel-menu .pm-play::after,
+  .pixel-menu .pm-play-arrow,
+  .pixel-menu .pm-controls,
+  .pixel-menu .pm-launch,
+  .pixel-menu .pm-panel.pm-enter,
+  .pixel-menu .pm-tagline,
+  .pixel-menu .pm-best-row {
+    animation: none !important;
+  }
+  /* фон остаётся, но статичный кадр без анимации (сам canvas не крутит rAF) */
+  .pixel-menu { background: #0a1224; }
+}
+
+/* --- 2.7.0, правки после первых снимков -------------------------------- */
+/* строчные надписи в меню: принудительный upper-case превращал их в кашу */
+.pixel-menu,
+.pixel-menu * { text-transform: none; }
+.pixel-menu .pm-title,
+.pixel-menu .pm-tab,
+.pixel-menu .pm-card-title,
+.pixel-menu .pm-card-tag,
+.pixel-menu .pm-badge,
+.pixel-menu .pm-h,
+.pixel-menu .pm-keys,
+.pixel-menu .pm-play-text b,
+.pixel-menu .pm-card-season,
+.pixel-menu .pm-small,
+.pixel-menu .pm-kbd,
+.pixel-menu .pm-play-enter,
+.pixel-menu .pm-settings h3 { text-transform: uppercase; }
+
+/* логотип: чуть меньше, чтобы не спорил с карточками; тень компактнее */
+.pixel-menu .pm-title {
+  font-size: clamp(38px, 4.6vw, 60px);
+  letter-spacing: 0.01em;
+  text-shadow:
+    2px 0 0 #7a4e08, 0 2px 0 #7a4e08, 2px 2px 0 #7a4e08,
+    4px 4px 0 #4a2f04, 5px 5px 0 rgba(4, 8, 18, 0.85);
+}
+.pixel-menu .pm-crown { width: 54px; left: 6px; }
+.pixel-menu .pm-tagline { font-size: 12px; margin-top: 6px; }
+.pixel-menu .pm-best-row { margin-top: 8px; }
+
+/* заголовки секций: трекинг меньше — кириллица не слипается */
+.pixel-menu .pm-h { letter-spacing: 0.12em; font-size: 13px; }
+.pixel-menu .pm-h::before { height: 12px; width: 5px; }
+
+/* мелкий текст: у пиксельного шрифта низкая контрастность тонких штрихов,
+   поэтому подписи чуть крупнее и светлее, чем в вебе на Manrope */
+.pixel-menu .pm-card-lines { font-size: 13px; color: #a9bddb; gap: 2px 9px; }
+.pixel-menu .pm-card small { font-size: 12.5px; color: #a9bddb; }
+.pixel-menu .pm-bind { font-size: 13px; }
+.pixel-menu .pm-bind em { color: #9fb4d4; }
+.pixel-menu .pm-tip { font-size: 12px; color: #7e93b4; }
+.pixel-menu .pm-card-tag { font-size: 10px; letter-spacing: 0.08em; }
+.pixel-menu .pm-map-card .pm-card-title { font-size: 12.5px; }
+.pixel-menu .pm-map-card .pm-card-season { font-size: 10.5px; }
+.pixel-menu .pm-best { font-size: 12.5px; }
+
+/* карточки чуть плотнее: всё меню должно влезать в 900 px по высоте */
+.pixel-menu .pm-mode-card { min-height: 82px; }
+.pixel-menu .pm-diff-card { min-height: 62px; }
+.pixel-menu .pm-map-card { min-height: 88px; }
+
+/* На невысоких экранах (ноутбук 1280×720) карточки и отступы ужимаются,
+   чтобы нижний блок с кнопкой не уезжал за экран. */
+@media (min-width: 861px) and (max-height: 900px) {
+  .pixel-menu .menu-inner { gap: 10px; }
+  .pixel-menu .pm-mode-card { min-height: 74px; padding: 9px 12px; }
+  .pixel-menu .pm-card-title { font-size: 19px; }
+  .pixel-menu .pm-diff-card { min-height: 56px; padding: 7px 11px; }
+  .pixel-menu .pm-map-card { min-height: 78px; padding: 7px 9px; }
+  .pixel-menu .pm-card-lines { font-size: 12.5px; }
+  .pixel-menu .pm-play { padding: 10px 14px; }
+  .pixel-menu .pm-play-text b { font-size: 26px; }
+  .pixel-menu .pm-controls { padding: 8px 10px 6px; }
+  .pixel-menu .pm-binds { gap: 2px 12px; }
+  .pixel-menu .pm-best-row { margin-top: 6px; padding: 4px 8px; }
+  .pixel-menu .pm-tip { display: none; }
+}
+
+@media (min-width: 861px) and (max-height: 760px) {
+  .pixel-menu .pm-title { font-size: 40px; }
+  .pixel-menu .pm-crown { width: 42px; }
+  .pixel-menu .pm-tagline { display: none; }
+  .pixel-menu .pm-mode-card { min-height: 66px; }
+  .pixel-menu .pm-card-icon { width: 38px; height: 38px; }
+  .pixel-menu .pm-card-icon .px-icon { width: 25px; height: 25px; }
+  .pixel-menu .pm-map-card { min-height: 70px; }
+  .pixel-menu .pm-play-text b { font-size: 24px; }
+}
+
+/* --- 2.7.0, читаемость пиксельного шрифта -------------------------------
+   У Pixelify Sans штрихи тонкие: до 16 px кириллица слипается в кашу.
+   Поэтому весь текст меню, кроме служебных подписей, не мельче 15–16 px —
+   это же требование «ничего не мелкого» из задания. */
+.pixel-menu .pm-card-lines,
+.pixel-menu .pm-card small,
+.pixel-menu .pm-bind,
+.pixel-menu .pm-bind em { font-size: 16px; }
+.pixel-menu .pm-kbd { font-size: 15px; min-width: 24px; padding: 3px 5px 2px; }
+.pixel-menu .pm-kbd-wide { min-width: 44px; }
+.pixel-menu .pm-tip { font-size: 15px; color: #8ba0bf; }
+.pixel-menu .pm-h { font-size: 15px; letter-spacing: 0.1em; }
+.pixel-menu .pm-keys { font-size: 13px; }
+.pixel-menu .pm-card-tag { font-size: 13px; padding: 2px 7px 1px; }
+.pixel-menu .pm-map-card .pm-card-title { font-size: 15px; }
+.pixel-menu .pm-map-card .pm-card-season { font-size: 13px; }
+.pixel-menu .pm-best { font-size: 15px; }
+.pixel-menu .pm-best-icon { font-size: 17px; }
+.pixel-menu .pm-tagline { font-size: 15px; letter-spacing: 0.08em; }
+.pixel-menu .pm-badge { font-size: 13px; padding: 3px 8px 2px; }
+.pixel-menu .pm-play-text small { font-size: 14px; }
+.pixel-menu .pm-play-enter { font-size: 13px; }
+.pixel-menu .pm-launch-hint { font-size: 13px; }
+.pixel-menu .pm-small { font-size: 14px; }
+.pixel-menu .pm-tab { font-size: 16px; }
+.pixel-menu .pm-foot { font-size: 13px; letter-spacing: 0.08em; }
+.pixel-menu .pm-ios { font-size: 14px; }
+/* настройки */
+.pixel-menu .pm-settings .hint,
+.pixel-menu .pm-settings .switch-row span,
+.pixel-menu .pm-settings .range-row span,
+.pixel-menu .pm-settings .summary-line { font-size: 15px; }
+.pixel-menu .pm-settings .settings-card h3 { font-size: 17px; }
+.pixel-menu .pm-settings .seg { font-size: 15px; padding: 7px 11px 6px; }
+.pixel-menu .pm-settings .switch-knob { font-size: 13px; }
+
+/* главные кегли: заголовки карточек и кнопка */
+.pixel-menu .pm-card-title { font-size: 24px; }
+.pixel-menu .pm-diff-card .pm-card-title { font-size: 21px; }
+.pixel-menu .pm-play-text b { font-size: 32px; }
+.pixel-menu .pm-title { font-size: clamp(42px, 5vw, 66px); }
+
+/* карточки подросли — возвращаем плотность отступами, а не мелким шрифтом */
+.pixel-menu .pm-mode-card { min-height: 96px; gap: 14px; }
+.pixel-menu .pm-diff-card { min-height: 74px; }
+.pixel-menu .pm-map-card { min-height: 100px; }
+
+@media (min-width: 861px) and (max-height: 900px) {
+  .pixel-menu .pm-card-title { font-size: 21px; }
+  .pixel-menu .pm-diff-card .pm-card-title { font-size: 19px; }
+  .pixel-menu .pm-card-lines,
+  .pixel-menu .pm-card small,
+  .pixel-menu .pm-bind,
+  .pixel-menu .pm-bind em { font-size: 15px; }
+  .pixel-menu .pm-mode-card { min-height: 84px; }
+  .pixel-menu .pm-diff-card { min-height: 64px; }
+  .pixel-menu .pm-map-card { min-height: 88px; }
+  .pixel-menu .pm-h { font-size: 14px; }
+  .pixel-menu .pm-play-text b { font-size: 28px; }
+  .pixel-menu .pm-title { font-size: 48px; }
+  .pixel-menu .pm-crown { width: 44px; }
+}
+@media (min-width: 861px) and (max-height: 780px) {
+  .pixel-menu .pm-mode-card { min-height: 74px; }
+  .pixel-menu .pm-card-lines { gap: 1px 8px; }
+  .pixel-menu .pm-card-title { font-size: 19px; }
+  .pixel-menu .pm-title { font-size: 40px; }
+  .pixel-menu .pm-tagline { font-size: 13px; }
+}
+@media (max-width: 620px) {
+  .pixel-menu .pm-card-title { font-size: 22px; }
+  .pixel-menu .pm-map-card .pm-card-title { font-size: 14px; }
+  .pixel-menu .pm-card-lines { font-size: 15px; }
+  .pixel-menu .pm-play-text b { font-size: 28px; }
+  .pixel-menu .pm-title { font-size: 38px; }
+  .pixel-menu .pm-tagline { font-size: 12px; }
+  .pixel-menu .pm-card-tag { font-size: 12px; }
+  .pixel-menu .pm-map-card .pm-card-season { font-size: 12px; }
+  .pixel-menu .pm-kbd { font-size: 14px; }
+  .pixel-menu .pm-bind { font-size: 14px; }
+}
+@media (max-width: 420px) {
+  .pixel-menu .pm-title { font-size: 33px; }
+  .pixel-menu .pm-badge { font-size: 12px; }
+  .pixel-menu .pm-card-tag { font-size: 11px; }
+}
+
+/* --- 2.7.0, финальные кегли --------------------------------------------
+   Проверено снимками: Pixelify Sans читается от 19–20 px, поэтому основной
+   текст меню — 19 px, подписи — 17, заголовки — 28. Меньше 15 px не остаётся
+   ничего, что игрок должен читать. */
+.pixel-menu .pm-card-lines,
+.pixel-menu .pm-card small,
+.pixel-menu .pm-bind,
+.pixel-menu .pm-bind em { font-size: 19px; }
+.pixel-menu .pm-kbd { font-size: 17px; min-width: 28px; padding: 3px 6px 2px; }
+.pixel-menu .pm-kbd-wide { min-width: 52px; }
+.pixel-menu .pm-tip { font-size: 17px; }
+.pixel-menu .pm-h { font-size: 17px; letter-spacing: 0.08em; }
+.pixel-menu .pm-keys { font-size: 15px; }
+.pixel-menu .pm-card-tag { font-size: 15px; padding: 2px 8px 1px; }
+.pixel-menu .pm-map-card .pm-card-title { font-size: 17px; }
+.pixel-menu .pm-map-card .pm-card-season { font-size: 15px; }
+.pixel-menu .pm-best { font-size: 17px; }
+.pixel-menu .pm-tagline { font-size: 17px; letter-spacing: 0.04em; }
+.pixel-menu .pm-badge { font-size: 15px; padding: 3px 9px 2px; }
+.pixel-menu .pm-play-text small { font-size: 16px; letter-spacing: 0.06em; }
+.pixel-menu .pm-play-enter { font-size: 15px; }
+.pixel-menu .pm-launch-hint { font-size: 15px; }
+.pixel-menu .pm-small { font-size: 16px; }
+.pixel-menu .pm-tab { font-size: 18px; }
+.pixel-menu .pm-foot { font-size: 15px; }
+.pixel-menu .pm-ios { font-size: 16px; }
+.pixel-menu .pm-settings .hint,
+.pixel-menu .pm-settings .switch-row span,
+.pixel-menu .pm-settings .range-row span,
+.pixel-menu .pm-settings .summary-line { font-size: 18px; }
+.pixel-menu .pm-settings .settings-card h3 { font-size: 20px; }
+.pixel-menu .pm-settings .seg { font-size: 18px; }
+.pixel-menu .pm-settings .switch-knob { font-size: 15px; }
+.pixel-menu .pm-card-title { font-size: 28px; }
+.pixel-menu .pm-diff-card .pm-card-title { font-size: 24px; }
+.pixel-menu .pm-play-text b { font-size: 36px; }
+
+/* карточки подросли вместе со шрифтом */
+.pixel-menu .pm-mode-card { min-height: 112px; }
+.pixel-menu .pm-diff-card { min-height: 86px; }
+.pixel-menu .pm-map-card { min-height: 116px; }
+.pixel-menu .pm-card-icon { width: 54px; height: 54px; }
+.pixel-menu .pm-card-icon .px-icon { width: 34px; height: 34px; }
+.pixel-menu .pm-diff-card .pm-card-icon { width: 46px; height: 46px; }
+.pixel-menu .pm-diff-card .pm-card-icon .px-icon { width: 30px; height: 30px; }
+.pixel-menu .pm-controls { padding: 12px 14px 10px; }
+.pixel-menu .pm-binds { gap: 6px 16px; }
+.pixel-menu .pm-play { padding: 14px 18px 13px; }
+
+@media (min-width: 861px) and (max-height: 900px) {
+  .pixel-menu .pm-card-lines,
+  .pixel-menu .pm-card small,
+  .pixel-menu .pm-bind,
+  .pixel-menu .pm-bind em { font-size: 17px; }
+  .pixel-menu .pm-card-title { font-size: 24px; }
+  .pixel-menu .pm-diff-card .pm-card-title { font-size: 21px; }
+  .pixel-menu .pm-mode-card { min-height: 96px; }
+  .pixel-menu .pm-diff-card { min-height: 72px; }
+  .pixel-menu .pm-map-card { min-height: 100px; }
+  .pixel-menu .pm-map-card .pm-card-title { font-size: 16px; }
+  .pixel-menu .pm-play-text b { font-size: 32px; }
+  .pixel-menu .pm-kbd { font-size: 16px; }
+  .pixel-menu .pm-h { font-size: 16px; }
+}
+@media (min-width: 861px) and (max-height: 780px) {
+  .pixel-menu .pm-mode-card { min-height: 84px; }
+  .pixel-menu .pm-diff-card { min-height: 64px; }
+  .pixel-menu .pm-map-card { min-height: 88px; }
+  .pixel-menu .pm-card-lines { font-size: 16px; }
+  .pixel-menu .pm-bind, .pixel-menu .pm-bind em { font-size: 16px; }
+  .pixel-menu .pm-kbd { font-size: 15px; min-width: 24px; }
+  .pixel-menu .pm-title { font-size: 42px; }
+}
+@media (max-width: 620px) {
+  .pixel-menu .pm-card-title { font-size: 24px; }
+  .pixel-menu .pm-map-card .pm-card-title { font-size: 15px; }
+  .pixel-menu .pm-card-lines,
+  .pixel-menu .pm-card small { font-size: 17px; }
+  .pixel-menu .pm-bind, .pixel-menu .pm-bind em { font-size: 17px; }
+  .pixel-menu .pm-play-text b { font-size: 30px; }
+  .pixel-menu .pm-card-tag { font-size: 13px; }
+  .pixel-menu .pm-map-card .pm-card-season { font-size: 14px; }
+  .pixel-menu .pm-badge { font-size: 13px; }
+  .pixel-menu .pm-tagline { font-size: 14px; }
+}
+
+/* --- 2.7.0: пиксельные заголовки на Handjet -----------------------------
+   Первый заход был на Pixelify Sans, но там кириллические Ш и С нарисованы
+   как латинские W и Ɔ — «ЭВРИКШОТ» читался неправильно. Handjet построен по
+   пиксельной сетке и корректно рисует кириллицу; кегли кратны 8 px. */
+.pixel-menu { --px-display: 'Handjet', 'Pixelify Sans', system-ui, sans-serif; }
+.pixel-menu .pm-title,
+.pixel-menu .pm-card-title,
+.pixel-menu .pm-play-text b,
+.pixel-menu .pm-h,
+.pixel-menu .pm-tab,
+.pixel-menu .pm-card-tag,
+.pixel-menu .pm-badge,
+.pixel-menu .pm-kbd,
+.pixel-menu .pm-play-enter,
+.pixel-menu .pm-small,
+.pixel-menu .pm-settings .settings-card h3,
+.pixel-menu .pm-done {
+  font-family: var(--px-display);
+  letter-spacing: 0.02em;
+}
+.pixel-menu .pm-title {
+  font-weight: 700;
+  font-size: clamp(56px, 6.6vw, 96px);
+  line-height: 0.8;
+  letter-spacing: 0.01em;
+}
+.pixel-menu .pm-card-title { font-weight: 700; font-size: 32px; line-height: 0.95; }
+.pixel-menu .pm-diff-card .pm-card-title { font-size: 28px; }
+.pixel-menu .pm-play-text b { font-weight: 700; font-size: 40px; }
+.pixel-menu .pm-h { font-size: 24px; letter-spacing: 0.06em; }
+.pixel-menu .pm-h::before { width: 6px; height: 18px; }
+.pixel-menu .pm-tab { font-size: 24px; letter-spacing: 0.04em; }
+.pixel-menu .pm-card-tag { font-size: 20px; padding: 1px 8px 0; }
+.pixel-menu .pm-badge { font-size: 20px; padding: 2px 9px 0; }
+.pixel-menu .pm-kbd { font-size: 24px; min-width: 32px; padding: 1px 6px 0; line-height: 1; }
+.pixel-menu .pm-kbd-wide { min-width: 64px; }
+.pixel-menu .pm-play-enter { font-size: 20px; }
+.pixel-menu .pm-small { font-size: 22px; letter-spacing: 0.04em; }
+.pixel-menu .pm-settings .settings-card h3 { font-size: 28px; letter-spacing: 0.04em; }
+.pixel-menu .pm-done { font-size: 32px; letter-spacing: 0.04em; }
+.pixel-menu .pm-map-card .pm-card-title { font-size: 20px; line-height: 1.05; }
+.pixel-menu .pm-keys { font-size: 18px; font-family: var(--px-display); }
+
+/* корона подстроена под новый логотип */
+.pixel-menu .pm-crown { width: 72px; left: 4px; top: 0; }
+
+/* карточки: шрифт заголовков выше, значит плитки чуть выше */
+.pixel-menu .pm-mode-card { min-height: 112px; }
+.pixel-menu .pm-diff-card { min-height: 84px; }
+.pixel-menu .pm-map-card { min-height: 112px; }
+@media (min-width: 861px) and (max-height: 900px) {
+  .pixel-menu .pm-title { font-size: 64px; }
+  .pixel-menu .pm-crown { width: 52px; }
+  .pixel-menu .pm-card-title { font-size: 28px; }
+  .pixel-menu .pm-diff-card .pm-card-title { font-size: 24px; }
+  .pixel-menu .pm-h { font-size: 22px; }
+  .pixel-menu .pm-h::before { height: 16px; }
+  .pixel-menu .pm-tab { font-size: 22px; }
+  .pixel-menu .pm-kbd { font-size: 22px; min-width: 28px; }
+  .pixel-menu .pm-mode-card { min-height: 96px; }
+  .pixel-menu .pm-diff-card { min-height: 72px; }
+  .pixel-menu .pm-map-card { min-height: 96px; }
+  .pixel-menu .pm-play-text b { font-size: 36px; }
+}
+@media (min-width: 861px) and (max-height: 780px) {
+  .pixel-menu .pm-title { font-size: 52px; }
+  .pixel-menu .pm-crown { width: 42px; }
+  .pixel-menu .pm-card-title { font-size: 24px; }
+  .pixel-menu .pm-diff-card .pm-card-title { font-size: 22px; }
+  .pixel-menu .pm-mode-card { min-height: 82px; }
+  .pixel-menu .pm-diff-card { min-height: 62px; }
+  .pixel-menu .pm-map-card { min-height: 84px; }
+  .pixel-menu .pm-h { font-size: 20px; }
+}
+@media (max-width: 620px) {
+  .pixel-menu .pm-title { font-size: 52px; }
+  .pixel-menu .pm-crown { width: 44px; }
+  .pixel-menu .pm-card-title { font-size: 28px; }
+  .pixel-menu .pm-diff-card .pm-card-title { font-size: 24px; }
+  .pixel-menu .pm-play-text b { font-size: 34px; }
+  .pixel-menu .pm-tab { font-size: 20px; }
+  .pixel-menu .pm-kbd { font-size: 20px; min-width: 26px; }
+  .pixel-menu .pm-h { font-size: 20px; }
+  .pixel-menu .pm-card-tag { font-size: 16px; }
+  .pixel-menu .pm-map-card .pm-card-title { font-size: 17px; }
+  .pixel-menu .pm-badge { font-size: 16px; }
+}
+@media (max-width: 420px) {
+  .pixel-menu .pm-title { font-size: 44px; }
+  .pixel-menu .pm-crown { width: 36px; }
+}
+
+/* --- 2.7.0: весь текст меню — Handjet --------------------------------
+   Pixelify Sans в мелком тексте путает цифры и строчные (30 → «ЗО», «в» → «е»),
+   а Handjet рисует и цифры, и кириллицу по одной пиксельной сетке. Поэтому
+   основной шрифт меню тоже Handjet; кегли кратны 8/4 px, чтобы пиксели не
+   размывались. */
+.pixel-menu {
+  --px-font: 'Handjet', 'Pixelify Sans', system-ui, sans-serif;
+  font-family: var(--px-font);
+}
+.pixel-menu .pm-tagline,
+.pixel-menu .pm-best,
+.pixel-menu .pm-card-lines,
+.pixel-menu .pm-card small,
+.pixel-menu .pm-card-season,
+.pixel-menu .pm-bind,
+.pixel-menu .pm-bind em,
+.pixel-menu .pm-tip,
+.pixel-menu .pm-foot,
+.pixel-menu .pm-launch-hint,
+.pixel-menu .pm-ios,
+.pixel-menu .pm-play-text small {
+  font-family: var(--px-font);
+  letter-spacing: 0.02em;
+}
+/* базовый текст: 20 px — ниже Handjet становится тонким */
+.pixel-menu .pm-card-lines,
+.pixel-menu .pm-card small,
+.pixel-menu .pm-bind,
+.pixel-menu .pm-bind em { font-size: 20px; line-height: 1.1; }
+.pixel-menu .pm-tagline { font-size: 20px; }
+.pixel-menu .pm-best { font-size: 20px; }
+.pixel-menu .pm-map-card .pm-card-season { font-size: 18px; }
+.pixel-menu .pm-tip { font-size: 18px; }
+.pixel-menu .pm-foot { font-size: 18px; }
+.pixel-menu .pm-launch-hint { font-size: 16px; }
+.pixel-menu .pm-ios { font-size: 18px; }
+.pixel-menu .pm-play-text small { font-size: 18px; }
+.pixel-menu .pm-settings .hint,
+.pixel-menu .pm-settings .switch-row span,
+.pixel-menu .pm-settings .range-row span,
+.pixel-menu .pm-settings .summary-line { font-size: 20px; }
+.pixel-menu .pm-settings .seg { font-size: 20px; }
+.pixel-menu .pm-settings .switch-knob { font-size: 18px; }
+.pixel-menu .pm-keys { font-size: 18px; }
+/* карточки чуть шире по высоте — текст крупнее */
+.pixel-menu .pm-mode-card { min-height: 116px; }
+.pixel-menu .pm-diff-card { min-height: 88px; }
+@media (min-width: 861px) and (max-height: 900px) {
+  .pixel-menu .pm-card-lines,
+  .pixel-menu .pm-card small,
+  .pixel-menu .pm-bind,
+  .pixel-menu .pm-bind em { font-size: 18px; }
+  .pixel-menu .pm-mode-card { min-height: 100px; }
+  .pixel-menu .pm-diff-card { min-height: 76px; }
+  .pixel-menu .pm-tagline { font-size: 18px; }
+}
+@media (max-width: 620px) {
+  .pixel-menu .pm-card-lines,
+  .pixel-menu .pm-card small,
+  .pixel-menu .pm-bind,
+  .pixel-menu .pm-bind em { font-size: 18px; }
+  .pixel-menu .pm-tagline { font-size: 16px; }
+}
+
+/* --- 2.7.0: сетка без пустот -------------------------------------------
+   Правая колонка (сложность + карта) выше, чем два ряда режимов, из-за чего
+   под режимами оставалась пустая дыра. Растягиваем карточки режимов на всю
+   высоту колонки: четыре большие плитки заполняют место и читаются лучше. */
+.pixel-menu .pm-main { align-items: stretch; }
+.pixel-menu .pm-col { display: flex; flex-direction: column; }
+.pixel-menu .pm-mode-grid { flex: 1; grid-auto-rows: 1fr; }
+.pixel-menu .pm-mode-card {
+  height: 100%;
+  align-items: flex-start;
+  padding-top: 18px;
+}
+.pixel-menu .pm-mode-card .pm-card-icon { margin-top: 2px; }
+.pixel-menu .pm-mode-card .pm-card-body { align-self: center; }
+
+/* нижний блок: панель управления и запуск одной высоты */
+.pixel-menu .pm-bottom { align-items: stretch; }
+.pixel-menu .pm-controls { display: flex; flex-direction: column; }
+.pixel-menu .pm-binds { flex: 1; align-content: start; }
+.pixel-menu .pm-launch { justify-content: center; }
+
+/* --- 2.7.0: баланс колонок (правка после снимков) ----------------------
+   Растягивать карточки режимов на всю высоту колонки оказалось плохо: при
+   1280×720 они становились пустыми «ваннами». Теперь наоборот — режимы
+   держат свой размер, а свободное место занимают плитки карт: они и так
+   информативнее, если дать им больше высоты. */
+.pixel-menu .pm-mode-grid { flex: 0 0 auto; grid-auto-rows: auto; }
+.pixel-menu .pm-mode-card {
+  height: auto;
+  align-items: center;
+  padding-top: 12px;
+}
+.pixel-menu .pm-mode-card .pm-card-body { align-self: auto; }
+.pixel-menu .pm-side { justify-content: flex-start; }
+.pixel-menu .pm-map-list { flex: 1; grid-auto-rows: 1fr; }
+.pixel-menu .pm-map-card { height: 100%; }
+.pixel-menu .pm-map-card .pm-card-icon { flex: 1; min-height: 48px; }
+
+/* выравниваем верх карточек режимов и сложностей: у них одинаковая строка сетки */
+@media (min-width: 861px) {
+  .pixel-menu .pm-main { align-items: start; }
+  .pixel-menu .pm-mode-grid { align-content: start; }
+}
+
+/* --- 2.7.0: мобильная сетка ---------------------------------------------
+   Старые медиа-запросы задавали .tab-panel и .pick-columns фиксированные
+   колонки, из-за чего на телефоне карточки выстраивались в два столбца и
+   правый обрезался. В пиксельном меню переключаем сетки явно и только
+   одним столбцом — ничего не наезжает и не уезжает за экран. */
+@media (max-width: 860px) {
+  .pixel-menu .pm-main { grid-template-columns: minmax(0, 1fr); }
+  .pixel-menu .pm-side { display: block; }
+  .pixel-menu .pm-map-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .pixel-menu .pm-mode-grid { grid-template-columns: minmax(0, 1fr); }
+  .pixel-menu .pm-side .pm-map-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pixel-menu .pm-map-card { min-height: 0; padding: 8px 9px; }
+  .pixel-menu .pm-map-card .pm-card-icon { flex: none; min-height: 0; height: 40px; }
+  .pixel-menu .pm-card-lines { display: block; }
+  .pixel-menu .pm-card-lines li { display: inline; margin-right: 10px; }
+  .pixel-menu .pm-bottom { grid-template-columns: minmax(0, 1fr); }
+  .pixel-menu .pm-mode-card { min-height: 0; padding: 12px; gap: 12px; }
+}
+@media (max-width: 400px) {
+  .pixel-menu .pm-side .pm-map-list { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .pixel-menu .pm-map-card .pm-card-title { font-size: 18px; }
+}
+
+/* --- 2.7.0: на телефоне карточки режимов в один столбец ------------------
+   Выше медиа-запрос срабатывал, но специфичность .pm-mode-grid (0,1,0)
+   проигрывала более позднему правилу из блока 2.6.0. Здесь селектор
+   усилен — на узком экране точно один столбец, без обрезки и наложений. */
+@media (max-width: 620px) {
+  .pixel-menu .pm-mode-grid { grid-template-columns: minmax(0, 1fr) !important; }
+}
+@media (max-width: 860px) {
+  .pixel-menu .pm-main,
+  .pixel-menu .pm-main.pm-main { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* --- 2.7.0: телефон, финальная подгонка ---------------------------------
+   На узком экране каждая карточка режима — горизонтальная строка: иконка
+   слева, название и характеристики справа. Так четыре режима помещаются
+   почти без прокрутки, а не растягиваются на 400 px каждый. */
+@media (max-width: 620px) {
+  .pixel-menu .pm-mode-card {
+    min-height: 0;
+    padding: 10px 12px 11px;
+    display: grid;
+    grid-template-columns: 46px 1fr auto;
+    grid-template-areas: 'icon title check' 'lines lines lines';
+    align-items: center;
+    gap: 4px 10px;
+  }
+  .pixel-menu .pm-mode-card .pm-card-icon {
+    grid-area: icon;
+    width: 46px;
+    height: 46px;
+  }
+  .pixel-menu .pm-mode-card .pm-card-body { display: contents; }
+  .pixel-menu .pm-mode-card .pm-card-title { grid-area: title; font-size: 30px; }
+  .pixel-menu .pm-mode-card .pm-card-check { grid-area: check; }
+  .pixel-menu .pm-mode-card .pm-card-lines {
+    grid-area: lines;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+  }
+  .pixel-menu .pm-mode-card .pm-card-lines li { display: inline; margin: 0; }
+  .pixel-menu .pm-mode-card .pm-card-tag { top: -8px; right: 10px; }
+  /* карты: три плитки в ряд, подпись под иконкой */
+  .pixel-menu .pm-map-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 8px 8px 9px;
+  }
+  .pixel-menu .pm-map-card .pm-card-icon { width: 100%; height: 34px; }
+  .pixel-menu .pm-map-card .pm-card-icon .px-icon { width: 22px; height: 22px; }
+  .pixel-menu .pm-map-card .pm-card-title { font-size: 16px; line-height: 1.05; }
+  .pixel-menu .pm-map-card .pm-card-season { font-size: 14px; margin-top: 1px; }
+  /* сложности: та же строка «иконка + текст» */
+  .pixel-menu .pm-diff-card { min-height: 0; padding: 9px 11px; }
+  .pixel-menu .pm-diff-card .pm-card-title { font-size: 26px; }
+  .pixel-menu .pm-diff-card .pm-card-icon { width: 42px; height: 42px; }
+  .pixel-menu .pm-diff-card .pm-card-icon .px-icon { width: 26px; height: 26px; }
+  /* панель управления — в две колонки, чтобы не тянулась вниз */
+  .pixel-menu .pm-controls { padding: 10px 11px 8px; }
+  .pixel-menu .pm-binds { grid-template-columns: 1fr 1fr; gap: 3px 10px; }
+  .pixel-menu .pm-bind { font-size: 17px; }
+  .pixel-menu .pm-kbd { font-size: 18px; min-width: 22px; padding: 1px 4px 0; }
+  .pixel-menu .pm-kbd-wide { min-width: 41px; }
+  .pixel-menu .pm-tip { display: none; }
+  .pixel-menu .pm-play { padding: 12px 14px; }
+  .pixel-menu .pm-play-text b { font-size: 34px; }
+  .pixel-menu .pm-launch-actions { justify-content: space-between; }
+}
+@media (max-width: 400px) {
+  .pixel-menu .pm-binds { grid-template-columns: 1fr; }
+  .pixel-menu .pm-map-card .pm-card-title { font-size: 15px; }
+}
+
+/* --- 2.7.0: фон не растягивается ---------------------------------------
+   Canvas сцены имеет соотношение 480:270. На телефоне он растягивался по
+   высоте и луна превращалась в овал. object-fit: cover обрезает сцену, а не
+   деформирует: пиксели остаются квадратными на любом экране. */
+.pixel-menu .menu-bg {
+  object-fit: cover;
+  object-position: 50% 62%;
+  width: 100%;
+  height: 100%;
+}
+
+/* --- 2.7.0: мелкие знаки из запасного шрифта ---------------------------
+   «★» и «✕» нет ни в Handjet, ни в Pixelify, поэтому браузер брал их из
+   системного шрифта — они выбивались из пиксельной картинки. Заменяем на
+   квадратные знаки, нарисованные рамками и повёрнутыми полосками. */
+.pm-best-icon {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  font-size: 0;
+  background: var(--px-gold);
+  box-shadow:
+    inset 0 0 0 3px #0d1530,
+    0 0 0 2px var(--px-gold);
+  transform: rotate(45deg);
+  flex: none;
+}
+.pm-best-row { align-items: center; }
+/* крестик в иконке сложности; на кнопке «Настройки» он тоже используется */
+.px-icon-x { color: inherit; }
+
+/* --- 2.7.0: итоговая раскладка -----------------------------------------
+   Порядок как в задании: слева четыре режима и под ними панель управления,
+   справа сложность, карты и внизу справа большая кнопка «Играть». Так все
+   четыре зоны читаются сверху вниз и ничего не пересекается. */
+.pixel-menu .pm-main {
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.pixel-menu .pm-modes,
+.pixel-menu .pm-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pixel-menu .pm-controls { margin-top: 8px; }
+.pixel-menu .pm-launch { margin-top: 12px; }
+.pixel-menu .pm-main { align-items: start; }
+.pixel-menu .pm-side .pm-h { margin-bottom: 2px; }
+.pixel-menu .pm-side .pm-h-map { margin-top: 10px; }
+
+/* на телефоне — одна колонка: режимы, управление, сложность, карты, играть */
+@media (max-width: 860px) {
+  .pixel-menu .pm-main { grid-template-columns: minmax(0, 1fr) !important; }
+  .pixel-menu .pm-side { display: flex; }
+}
+
+/* --- 2.7.0: верх шапки ------------------------------------------------
+   На лэптопе (1280×720) строка «Пока без рекорда» вставала рядом с логотипом
+   и наезжала на него — держим её отдельной строкой под теглайном. */
+.pixel-menu .pm-brand { display: flex; flex-direction: column; align-items: flex-start; gap: 0; }
+.pixel-menu .pm-logo { display: block; }
+.pixel-menu .pm-best-row { margin-top: 8px; }
+@media (max-height: 780px) and (min-width: 861px) {
+  .pixel-menu .pm-head { padding-bottom: 2px; }
+  .pixel-menu .pm-best-row { margin-top: 6px; }
+}
+
+/* --- 2.7.0: плотная посадка для невысоких экранов ----------------------
+   1280×720 и 1366×768 — самый частый размер окна. Здесь все элементы меню
+   ужимаются по высоте (шрифты и отступы), но остаются читаемыми: меню
+   целиком влезает в экран без прокрутки и без обрезки кнопки «Играть». */
+@media (min-width: 861px) and (max-height: 800px) {
+  .pixel-menu { padding: 10px 14px 8px; }
+  .pixel-menu .menu-inner { gap: 8px; }
+  .pixel-menu .pm-title { font-size: 46px; }
+  .pixel-menu .pm-crown { width: 38px; top: 2px; }
+  .pixel-menu .pm-tagline { display: none; }
+  .pixel-menu .pm-best-row { margin-top: 4px; padding: 2px 8px; }
+  .pixel-menu .pm-best { font-size: 17px; }
+  .pixel-menu .pm-h { font-size: 19px; margin-bottom: 4px; }
+  .pixel-menu .pm-h::before { height: 14px; width: 5px; }
+  .pixel-menu .pm-keys { font-size: 15px; }
+  .pixel-menu .pm-mode-card { min-height: 78px; padding: 7px 11px; gap: 10px; }
+  .pixel-menu .pm-card-title { font-size: 23px; }
+  .pixel-menu .pm-card-lines,
+  .pixel-menu .pm-card small { font-size: 16px; }
+  .pixel-menu .pm-card-icon { width: 40px; height: 40px; }
+  .pixel-menu .pm-card-icon .px-icon { width: 26px; height: 26px; }
+  .pixel-menu .pm-card-tag { font-size: 15px; top: -8px; }
+  .pixel-menu .pm-diff-card { min-height: 56px; padding: 6px 10px; }
+  .pixel-menu .pm-diff-card .pm-card-title { font-size: 20px; }
+  .pixel-menu .pm-diff-list { gap: 7px; }
+  .pixel-menu .pm-map-card { min-height: 66px; padding: 6px 8px; gap: 3px; }
+  .pixel-menu .pm-map-card .pm-card-icon { height: 30px; }
+  .pixel-menu .pm-map-card .pm-card-icon .px-icon { width: 22px; height: 22px; }
+  .pixel-menu .pm-map-card .pm-card-title { font-size: 16px; }
+  .pixel-menu .pm-map-card .pm-card-season { font-size: 13px; }
+  .pixel-menu .pm-controls { padding: 7px 10px 6px; margin-top: 2px; }
+  .pixel-menu .pm-binds { gap: 2px 12px; }
+  .pixel-menu .pm-bind,
+  .pixel-menu .pm-bind em { font-size: 16px; }
+  .pixel-menu .pm-kbd { font-size: 17px; min-width: 24px; padding: 0 5px; }
+  .pixel-menu .pm-kbd-wide { min-width: 46px; }
+  .pixel-menu .pm-tip { display: none; }
+  .pixel-menu .pm-launch { margin-top: 6px; gap: 6px; }
+  .pixel-menu .pm-badge { font-size: 15px; padding: 1px 7px 0; }
+  .pixel-menu .pm-play { padding: 8px 13px; }
+  .pixel-menu .pm-play-text b { font-size: 30px; }
+  .pixel-menu .pm-play-text small { font-size: 15px; }
+  .pixel-menu .pm-launch-hint { display: none; }
+  .pixel-menu .pm-foot { font-size: 14px; }
+  .pixel-menu .pm-tab { font-size: 19px; padding: 6px 13px 5px; }
+  .pixel-menu .pm-icon-btn { width: 36px; height: 36px; }
+}
+
+/* --- 2.7.0: левая колонка без пустой полосы ----------------------------
+   Правая колонка (сложность + карта + «Играть») выше двух рядов режимов,
+   поэтому под панелью управления оставалась пустая полоса в треть экрана.
+   Растягиваем сами карточки режимов: они становятся крупными плитками,
+   заголовок и иконка подрастают — это главный выбор игрока, ему и место.
+   Панель управления при этом держит свой размер, а клавиши в ней по-прежнему
+   крупные: в просторной панели они разносятся по высоте, а не жмутся к верху. */
+@media (min-width: 861px) {
+  .pixel-menu .pm-col.pm-modes { display: flex; flex-direction: column; align-self: stretch; }
+  .pixel-menu .pm-mode-grid { flex: 0 0 auto; gap: 14px; }
+  /* прижимаем панель управления к низу колонки: её низ встаёт на одну
+     линию с кнопкой «Играть», а свободное место уходит в отступ */
+  .pixel-menu .pm-controls { margin-top: auto; }
+}
+
+/* --- 2.7.0: крупные плитки режимов на большом экране -------------------
+   На 1440×900 и выше карточки режимов растягиваются на свободную высоту,
+   поэтому внутренности укрупняются: иначе в плитке образуется пустая
+   середина, а текст выглядит мелким относительно её размера. */
+@media (min-width: 861px) and (min-height: 820px) {
+  .pixel-menu .pm-mode-grid { flex: 1 1 auto; grid-auto-rows: 1fr; }
+  .pixel-menu .pm-mode-card {
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+  }
+  .pixel-menu .pm-mode-card .pm-card-icon { flex: 0 0 auto; }
+  .pixel-menu .pm-mode-card .pm-card-icon svg { width: 40px; height: 40px; }
+  .pixel-menu .pm-mode-card .pm-card-title { font-size: 30px; }
+  .pixel-menu .pm-mode-card .pm-card-lines { font-size: 16px; }
+  .pixel-menu .pm-kbd { min-height: 24px; padding: 2px 6px; font-size: 15px; }
+}
+
+/* --- 2.7.0: низкие экраны (1024×600 и подобные) ------------------------
+   Плотный режим на 720px по высоте ещё оставлял прокрутку в 51px на 600px.
+   Здесь ужимаем отступы, панели и кнопки — кегли подписей остаются 12–14px,
+   то есть читаемыми (правило задания «ничего мелкого»). Скрываем только
+   декоративные украшения: точку-разделитель в подвале и стрелки уменьшаем,
+   но не убираем. */
+@media (min-width: 861px) and (max-height: 660px) {
+  .pixel-menu { padding: 6px 14px 5px; }
+  .pixel-menu .pm-head { padding: 0 0 2px; min-height: 0; }
+  .pixel-menu .pm-logo { font-size: 24px; }
+  .pixel-menu .pm-best-row { font-size: 12px; margin-top: 2px; padding: 1px 8px; }
+  .pixel-menu .pm-tab { min-height: 30px; padding: 2px 10px; }
+  .pixel-menu .pm-h, .pixel-menu .pm-col-title { font-size: 14px; }
+  .pixel-menu .pm-mode-grid { flex: 1 1 auto; grid-auto-rows: 1fr; }
+  .pixel-menu .pm-mode-card { min-height: 46px; padding: 4px 10px; align-items: center; }
+  .pixel-menu .pm-mode-card .pm-card-icon { flex: 0 0 auto; }
+  .pixel-menu .pm-mode-card .pm-card-title { font-size: 26px; }
+  .pixel-menu .pm-mode-card .pm-card-lines { font-size: 13px; }
+  .pixel-menu .pm-diff-card { min-height: 38px; padding: 2px 8px; }
+  .pixel-menu .pm-diff-card .pm-card-note { font-size: 12px; }
+  .pixel-menu .pm-diff-list { gap: 3px; }
+  .pixel-menu .pm-map-card { padding: 2px 6px; }
+  .pixel-menu .pm-map-card .pm-card-icon { min-height: 20px; flex: 0 0 auto; }
+  .pixel-menu .pm-launch { gap: 2px; }
+  .pixel-menu .pm-play { min-height: 38px; }
+  .pixel-menu .pm-controls { padding: 6px 10px 4px; }
+  .pixel-menu .pm-controls-title { margin-bottom: 2px; }
+  .pixel-menu .pm-binds { row-gap: 0; }
+  .pixel-menu .pm-bind, .pixel-menu .pm-bind em { font-size: 14px; }
+  .pixel-menu .pm-kbd { min-height: 17px; padding: 1px 4px; font-size: 12px; }
+  .pixel-menu .pm-foot { padding: 2px 0 0; font-size: 12px; }
+  .pixel-menu .pm-foot-dots { display: none; }
+}
+
+/* --- 2.7.0: настройки без прокрутки на ноутбуке -----------------------
+   Вкладка настроек — шесть карточек и большая кнопка «Назад к игре».
+   На 1280×720 и 1024×600 сетка вылезала вниз и кнопка уходила под срез,
+   хотя всё содержимое помещается: ужимаем отступы карточек и кнопки,
+   кегли подписей оставляем не меньше 13px. */
+@media (min-width: 701px) and (max-height: 800px) {
+  .pixel-menu .pm-settings .settings-grid { gap: 8px; }
+  .pixel-menu .pm-settings .settings-card { padding: 8px 11px; }
+  .pixel-menu .pm-settings .settings-card h3 { margin-bottom: 6px; }
+  .pixel-menu .pm-settings .switch-row { margin-top: 6px; }
+  .pixel-menu .pm-settings .range-row { margin-top: 6px; }
+  .pixel-menu .pm-settings .hint { margin-top: 4px; }
+  .pixel-menu .pm-done { margin-top: 8px; padding: 8px 18px; }
+}
+
+/* ещё ниже (1024×600): карточки настроек ужимаются, но подписи остаются 12px */
+@media (min-width: 701px) and (max-height: 660px) {
+  .pixel-menu .pm-settings .settings-card { padding: 6px 10px; }
+  .pixel-menu .pm-settings .settings-card h3 { font-size: 14px; margin-bottom: 4px; }
+  .pixel-menu .pm-settings .hint { font-size: 12px; margin-top: 3px; line-height: 1.25; }
+  .pixel-menu .pm-settings .switch-row { margin-top: 4px; }
+  .pixel-menu .pm-settings .range-row { margin-top: 4px; }
+  .pixel-menu .pm-settings .seg, .pixel-menu .pm-settings .btn-small { padding: 4px 8px 3px; font-size: 12px; }
+  .pixel-menu .pm-done { padding: 6px 16px; font-size: 24px; }
+}
