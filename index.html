@@ -27,9 +27,8 @@
     <div class="intro-beam"></div>
     <div class="intro-vanish">
       <div class="intro-stage">
-        <div class="intro-mark" aria-hidden="true">
-          <svg viewBox="0 0 64 64"><path d="M32 4 58 17v30L32 60 6 47V17Z" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M32 16 48 24v16l-16 8-16-8V24Z" fill="currentColor" opacity=".16"/><path d="M24 24h16M24 32h12M24 40h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
-        </div>
+        <!-- Логотип: минималистичный цветок (форма — shared/gamedata.json → brand) -->
+        <div class="intro-mark brand-flower" aria-hidden="true" data-flower></div>
         <h1 class="intro-title"><span>EVRIK</span> <b>COMPANY</b></h1>
         <div class="intro-rule" aria-hidden="true"></div>
         <p class="intro-sub">представляет</p>
@@ -47,13 +46,7 @@
     <div class="menu-inner">
       <div class="menu-top">
       <header class="brand">
-        <div class="logo-mark">
-          <svg viewBox="0 0 64 64" aria-hidden="true">
-            <path d="M32 4 58 17v30L32 60 6 47V17Z" fill="none" stroke="#ffd166" stroke-width="3" />
-            <path d="M32 16 48 24v16l-16 8-16-8V24Z" fill="#ffd166" opacity=".18" />
-            <path d="M24 24h16M24 32h12M24 40h16" stroke="#ffd166" stroke-width="3.5" stroke-linecap="round" />
-          </svg>
-        </div>
+        <div class="logo-mark" data-flower></div>
         <div class="brand-text">
           <h1>ЭВРИК<span>ШОТ</span></h1>
           <p class="tagline"><i></i> 30 бойцов · шторм · стройка</p>

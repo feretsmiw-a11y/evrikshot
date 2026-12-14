@@ -58,8 +58,10 @@ export class MenuUI {
     const host = $('mode-list');
     if (!host) return;
     host.innerHTML = '';
-    for (const m of Object.values(MODES)) {
+    [...Object.values(MODES)].forEach((m, i) => {
       const card = el('button', 'pick-card');
+      // «лесенка» появления: каждая карточка въезжает чуть позже предыдущей
+      card.style.setProperty('--i', String(i));
       card.dataset.mode = m.id;
       card.type = 'button';
       card.innerHTML = `
@@ -71,15 +73,16 @@ export class MenuUI {
         <span class="pick-mark">✓</span>`;
       card.addEventListener('click', () => this.pick('mode', m.id));
       host.appendChild(card);
-    }
+    });
   }
 
   buildDifficultyCards() {
     const host = $('difficulty-list');
     if (!host) return;
     host.innerHTML = '';
-    for (const d of Object.values(DIFFICULTIES)) {
+    [...Object.values(DIFFICULTIES)].forEach((d, i) => {
       const card = el('button', `pick-card diff-${d.id}`);
+      card.style.setProperty('--i', String(i));
       card.dataset.difficulty = d.id;
       card.type = 'button';
       card.innerHTML = `
@@ -88,7 +91,7 @@ export class MenuUI {
         <span class="pick-mark">✓</span>`;
       card.addEventListener('click', () => this.pick('difficulty', d.id));
       host.appendChild(card);
-    }
+    });
   }
 
   /** Карты: зелёный остров, снежный остров и метель (зима — 2.3.0). */
@@ -96,9 +99,10 @@ export class MenuUI {
     const host = $('map-list');
     if (!host) return;
     host.innerHTML = '';
-    for (const m of Object.values(MAPS)) {
+    [...Object.values(MAPS)].forEach((m, i) => {
       const season = SEASONS[m.season] || SEASONS.summer;
       const card = el('button', `pick-card map-card-${m.season.replace('_', '-')}`);
+      card.style.setProperty('--i', String(i));
       card.dataset.map = m.id;
       card.type = 'button';
       card.innerHTML = `
@@ -110,7 +114,7 @@ export class MenuUI {
         <span class="pick-mark">✓</span>`;
       card.addEventListener('click', () => this.pick('map', m.id));
       host.appendChild(card);
-    }
+    });
   }
 
   buildQualityOptions() {
@@ -248,8 +252,12 @@ export class MenuUI {
   // ---------------------------------------------------------------- действия
   pick(key, id) {
     settings.set(key, id);
+    // повторный выбор той же карточки не должен перезапускать «дыхание» —
+    // перезапускаем анимацию появления только когда выбор реально сменился
+    const changed = this._lastPick !== `${key}:${id}`;
+    this._lastPick = `${key}:${id}`;
     this.apply();
-    this.refresh();
+    this.refresh({ replay: changed });
   }
 
   setTab(tab) {
@@ -276,16 +284,35 @@ export class MenuUI {
   }
 
   // ------------------------------------------------------------ отрисовка
-  refresh() {
+  /**
+   * Обновить выделение карточек и подписи.
+   * replay=true перезапускает анимацию «галочки» у вновь выбранной карточки —
+   * без этого CSS-анимация не играет повторно, если карточка уже была выбрана.
+   */
+  refresh({ replay = false } = {}) {
     const v = settings.values || {};
+    const markSel = (el, on) => {
+      const was = el.classList.contains('sel');
+      el.classList.toggle('sel', on);
+      if (on && replay && el !== this._lastSel) {
+        const mark = el.querySelector('.pick-mark');
+        if (mark) {
+          mark.style.animation = 'none';
+          void mark.offsetWidth; // сброс кадра — иначе анимация не перезапустится
+          mark.style.animation = '';
+        }
+      }
+      if (on) this._lastSel = el;
+      return was;
+    };
     for (const c of document.querySelectorAll('[data-mode]')) {
-      c.classList.toggle('sel', c.dataset.mode === v.mode);
+      markSel(c, c.dataset.mode === v.mode);
     }
     for (const c of document.querySelectorAll('[data-difficulty]')) {
-      c.classList.toggle('sel', c.dataset.difficulty === v.difficulty);
+      markSel(c, c.dataset.difficulty === v.difficulty);
     }
     for (const c of document.querySelectorAll('[data-map]')) {
-      c.classList.toggle('sel', c.dataset.map === v.map);
+      markSel(c, c.dataset.map === v.map);
     }
     for (const b of document.querySelectorAll('[data-quality]')) {
       b.classList.toggle('active', b.dataset.quality === v.quality);

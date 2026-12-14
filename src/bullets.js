@@ -69,40 +69,99 @@ export class Bullets {
   draw(ctx, camera, opts = {}) {
     ctx.save();
     ctx.lineCap = 'round';
+    // При близком расстоянии трассер строится из градиента (дорого), при
+    // большом числе пуль — из трёх отрезков с падающей прозрачностью.
+    const useGradient = this.list.length <= 14;
     for (const b of this.list) {
-      const tx = b.x - b.vx * 0.016;
-      const ty = b.y - b.vy * 0.016;
-      ctx.strokeStyle = b.color;
+      const sp = Math.hypot(b.vx, b.vy) || 1;
+      // длина хвоста привязана к скорости: быстрая пуля тянет длинный след
+      const len = Math.min(46, Math.max(12, sp * 0.028));
+      const tailX = b.x - (b.vx / sp) * len;
+      const tailY = b.y - (b.vy / sp) * len;
+      const w = b.big ? 4.2 : 2.6;
+
+      // 1) широкое мягкое свечение
       ctx.shadowColor = b.color;
-      ctx.shadowBlur = 10;
-      ctx.lineWidth = b.big ? 4 : 2.4;
-      ctx.globalAlpha = 0.35;
-      ctx.beginPath();
-      ctx.moveTo(tx, ty);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+      ctx.shadowBlur = b.big ? 16 : 10;
+      if (useGradient) {
+        const g = ctx.createLinearGradient(tailX, tailY, b.x, b.y);
+        g.addColorStop(0, 'rgba(255,255,255,0)');
+        g.addColorStop(0.55, this._rgba(b.color, 0.35));
+        g.addColorStop(1, this._rgba(b.color, 0.95));
+        ctx.strokeStyle = g;
+        ctx.globalAlpha = 0.85;
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.moveTo(tailX, tailY);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = b.color;
+        for (let i = 0; i < 3; i++) {
+          const f0 = i / 3;
+          const f1 = (i + 1) / 3;
+          ctx.globalAlpha = 0.2 + f0 * 0.5;
+          ctx.lineWidth = w;
+          ctx.beginPath();
+          ctx.moveTo(b.x - (b.x - tailX) * (1 - f0), b.y - (b.y - tailY) * (1 - f0));
+          ctx.lineTo(b.x - (b.x - tailX) * (1 - f1), b.y - (b.y - tailY) * (1 - f1));
+          ctx.stroke();
+        }
+      }
+
+      // 2) яркое ядро — сама пуля
       ctx.globalAlpha = 1;
-      ctx.lineWidth = b.big ? 2.6 : 1.6;
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#fffdf2';
+      ctx.lineWidth = b.big ? 1.9 : 1.2;
       ctx.beginPath();
-      ctx.moveTo(b.x - b.vx * 0.007, b.y - b.vy * 0.007);
+      ctx.moveTo(b.x - (b.vx / sp) * 6, b.y - (b.vy / sp) * 6);
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = '#fff';
+
+      // 3) светящаяся головка
+      const r = b.big ? 4.4 : 2.8;
+      const head = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, r * 2.2);
+      head.addColorStop(0, 'rgba(255,255,255,0.95)');
+      head.addColorStop(0.35, this._rgba(b.color, 0.8));
+      head.addColorStop(1, this._rgba(b.color, 0));
+      ctx.fillStyle = head;
       ctx.beginPath();
-      ctx.arc(b.x, b.y, b.big ? 2.4 : 1.5, 0, TAU);
+      ctx.arc(b.x, b.y, r * 2.2, 0, TAU);
       ctx.fill();
     }
     if (opts.hitMarkers === false) { ctx.restore(); return; }
+    // Попадание: кольцо расширяется и бледнеет, плюс короткий «плюс» из искр.
     for (const m of this.marks) {
       const k = m.life / m.max;
-      ctx.globalAlpha = k * 0.8;
+      const e = 1 - k;
+      ctx.globalAlpha = k * k * 0.95;
       ctx.strokeStyle = '#ffe9a8';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.6 * k + 0.4;
       ctx.beginPath();
-      ctx.arc(m.x, m.y, 3 + (1 - k) * 9, 0, TAU);
+      ctx.arc(m.x, m.y, 3 + e * 12, 0, TAU);
       ctx.stroke();
+      if (e < 0.45) {
+        ctx.globalAlpha = (1 - e / 0.45) * 0.8;
+        ctx.beginPath();
+        const d = 4 + e * 10;
+        ctx.moveTo(m.x - d, m.y); ctx.lineTo(m.x + d, m.y);
+        ctx.moveTo(m.x, m.y - d); ctx.lineTo(m.x, m.y + d);
+        ctx.stroke();
+      }
     }
     ctx.restore();
+  }
+
+  /** Быстрый rgba из #rrggbb — без парсинга в каждом кадре. */
+  _rgba(hex, a) {
+    this._cache = this._cache || {};
+    let rgb = this._cache[hex];
+    if (!rgb) {
+      const h = hex.replace('#', '');
+      rgb = `${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)}`;
+      this._cache[hex] = rgb;
+    }
+    return `rgba(${rgb},${a})`;
   }
 }

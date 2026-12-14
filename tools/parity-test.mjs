@@ -169,6 +169,44 @@ check(/320 : 235/.test(gameText), 'веб: скорость 235 / бег 320');
 check(gameText.includes('0.16') && pyText.includes('0.16'), 'рывок: длительность 0.16 с');
 check(gameText.includes('1.6') && pyText.includes('1.6'), 'рывок: кулдаун 1.6 с');
 
+// ---------------------------------------------- 6. логотип (2.6.0)
+console.log('паритет: логотип-цветок');
+const brand = data.brand;
+check(!!brand && brand.petals >= 5, `блок brand описан: ${brand?.petals} лепестков`);
+check(brand.petalOuter > brand.petalInner && brand.petalWidth > 0,
+  'лепесток: внешний радиус больше внутреннего', `${brand.petalInner} < ${brand.petalOuter}`);
+
+// веб-функция формы должна читать те же числа из gamedata
+const brandModule = await import(join(root, 'src', 'brand.js'));
+check(brandModule.BRAND.petals === brand.petals, 'веб берёт число лепестков из gamedata');
+const petals = brandModule.flowerPetals();
+check(petals.length === brand.petals && petals.every((p) => p.length > 8),
+  'веб: у каждого лепестка есть контур');
+// все точки в пределах сетки 64×64 — иначе знак обрежется в иконке
+const flat = petals.flat();
+check(flat.every(([x, y]) => x >= -0.5 && x <= 64.5 && y >= -0.5 && y <= 64.5),
+  'веб: цветок целиком в сетке 64×64',
+  `x ${Math.min(...flat.map((p) => p[0])).toFixed(1)}..${Math.max(...flat.map((p) => p[0])).toFixed(1)}, ` +
+  `y ${Math.min(...flat.map((p) => p[1])).toFixed(1)}..${Math.max(...flat.map((p) => p[1])).toFixed(1)}`);
+
+// настольная версия читает тот же блок и считает ту же геометрию
+check(/BRAND = GAMEDATA\["brand"\]/.test(pyText), 'десктоп читает brand из shared/gamedata.json');
+check(pyText.includes('def draw_brand_flower('), 'десктоп: функция рисования цветка');
+check(!/pygame\.draw\.polygon\(scene, \(\*col, int\(235 \* mark_a\)\), pts, 3\)/.test(pyText),
+  'десктоп: в заставке больше нет эмблемы-щита');
+
+// иконки Android рисуют тот же цветок, а не старый щит
+const iconTool = readText('tools/make-android-icons.mjs');
+check(iconTool.includes('BRAND.petals') && iconTool.includes('inFlower'),
+  'иконки Android строятся по brand.petals');
+check(!iconTool.includes('шестиугольный щит') && !iconTool.includes('const ringPts = hex(44)'),
+  'иконки Android: щит удалён');
+
+// в разметке логотип и заставка используют общий контур data-flower
+const htmlText = readText('index.html');
+check((htmlText.match(/data-flower/g) || []).length >= 2, 'index.html: цветок в меню и в заставке');
+check(!htmlText.includes('M32 4 58 17v30L32 60 6 47V17Z'), 'index.html: SVG-щит удалён');
+
 console.log('');
 if (failures) {
   console.error(`ПАРИТЕТ НАРУШЕН: ${failures} расхождени(й). Все платформы обязаны совпадать.`);

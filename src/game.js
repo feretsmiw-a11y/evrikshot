@@ -665,9 +665,15 @@ export class Game {
   }
 
   _muzzleFx(x, y, angle, w) {
+    // Вспышка у ствола: большое пятно + кольцо. У дробовика кольцо шире и
+    // живёт дольше — по нему сразу видно, что стреляли в упор.
+    const big = w.id === 'shotgun' || w.id === 'lmg';
     this.particles.spawn(x, y, {
       vx: Math.cos(angle) * 40, vy: Math.sin(angle) * 40, life: 0.07,
-      size: w.id === 'shotgun' ? 14 : 8, color: '#ffe066', glow: true, drag: 10, shape: 'circle',
+      size: big ? 14 : 8, color: '#ffe066', glow: true, drag: 10, shape: 'circle',
+    });
+    this.particles.wave(x, y, {
+      color: '#ffe066', r0: 3, r1: big ? 30 : 16, life: big ? 0.26 : 0.18, width: big ? 2.6 : 1.6,
     });
   }
 
@@ -860,6 +866,7 @@ export class Game {
         this.particles.text(p.x, p.y - 36, `+${item.amount} щит`, '#59a8ff', 14);
       }
       this.particles.burst(p.x, p.y, 10, { color: '#66b3ff', life: 0.5, size: 3, glow: true, speed: 100 });
+      this.particles.wave(p.x, p.y, { color: '#66b3ff', r0: 8, r1: 44, life: 0.42, width: 2.2 });
       return true;
     }
     if (item.itemId === 'medkit') {
@@ -875,6 +882,7 @@ export class Game {
         this.particles.text(p.x, p.y - 36, `+${item.amount} HP`, '#5ee07a', 14);
       }
       this.particles.burst(p.x, p.y, 10, { color: '#6ee7a0', life: 0.5, size: 3, glow: true, speed: 100 });
+      this.particles.wave(p.x, p.y, { color: '#6ee7a0', r0: 8, r1: 44, life: 0.42, width: 2.2 });
       return true;
     }
     return false;

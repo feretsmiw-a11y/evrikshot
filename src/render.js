@@ -463,6 +463,7 @@ export class Renderer {
 
     // bullets + particles
     game.bullets.draw(ctx, game.camera, { hitMarkers: this.hitMarkers });
+    game.particles.drawWaves(ctx);
     game.particles.draw(ctx);
     if (this.damageNumbers !== false) game.particles.drawTexts(ctx);
 

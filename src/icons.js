@@ -1,5 +1,6 @@
-// Icon generator: draws the game emblem with the Canvas API and returns PNG
-// bytes, so no binary assets need to live in the repo.
+// Иконки приложения: цветок ЭВРИКШОТ рисуется Canvas-ом и отдаётся как PNG,
+// поэтому в репозитории не нужно держать бинарных ассетов. Форма общая с
+// меню/заставкой — см. src/brand.js и shared/gamedata.json (блок brand).
 
 function canvas(size) {
   const c = document.createElement('canvas');
@@ -8,12 +9,18 @@ function canvas(size) {
   return c;
 }
 
+import { drawFlower, BRAND } from './brand.js';
+
+/**
+ * Знак игры для иконок: минималистичный цветок на тёмном фоне.
+ * Форма общая с меню и заставкой (shared/gamedata.json → brand).
+ */
 function drawEmblem(ctx, size, { maskable = false, mono = false } = {}) {
   const s = size / 128;
   ctx.save();
   ctx.scale(s, s);
 
-  // background
+  // фон: тёмный градиент; в maskable режиме он уходит под обрезку системы
   if (!maskable) {
     const g = ctx.createLinearGradient(0, 0, 128, 128);
     if (mono) {
@@ -39,52 +46,18 @@ function drawEmblem(ctx, size, { maskable = false, mono = false } = {}) {
     ctx.fillRect(0, 0, 128, 128);
   }
 
-  const inset = maskable ? 1.0 : 1.0;
+  // тёплое свечение за цветком — знак не «висит» в пустоте
+  const halo = ctx.createRadialGradient(64, 62, 4, 64, 62, 58);
+  halo.addColorStop(0, mono ? 'rgba(190,200,214,0.20)' : 'rgba(255,209,102,0.24)');
+  halo.addColorStop(1, 'rgba(255,209,102,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, 128, 128);
 
-  // hexagon shield
-  const cx = 64, cy = 64, R = 44 * inset;
-  ctx.beginPath();
-  for (let i = 0; i < 6; i++) {
-    const a = (Math.PI / 3) * i - Math.PI / 2;
-    const x = cx + Math.cos(a) * R;
-    const y = cy + Math.sin(a) * R * 1.05;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-  const gold = mono ? '#c9d1da' : '#ffd166';
-  ctx.strokeStyle = gold;
-  ctx.lineWidth = 6;
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-
-  ctx.save();
-  ctx.globalAlpha = 0.16;
-  ctx.fillStyle = gold;
-  ctx.fill();
-  ctx.restore();
-
-  // inner chevrons (fort-wall motif)
-  ctx.strokeStyle = gold;
-  ctx.lineWidth = 5.5;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(44, 46);
-  ctx.lineTo(84, 46);
-  ctx.moveTo(44, 62);
-  ctx.lineTo(72, 62);
-  ctx.moveTo(44, 78);
-  ctx.lineTo(84, 78);
-  ctx.stroke();
-
-  // little ramp arrow bottom-right
-  ctx.fillStyle = mono ? '#eef2f7' : '#ffffff';
-  ctx.beginPath();
-  ctx.moveTo(80, 92);
-  ctx.lineTo(94, 92);
-  ctx.lineTo(94, 78);
-  ctx.closePath();
-  ctx.fill();
+  // сам цветок: в обычной иконке крупно, в maskable — с запасом на обрезку
+  const flower = maskable ? 84 : 96;
+  const color = mono ? '#e4eaf2' : BRAND.petalColor;
+  ctx.translate(64 - flower / 2, 64 - flower / 2);
+  drawFlower(ctx, flower, { color, coreColor: mono ? 'rgba(13,23,40,0.6)' : 'rgba(210,150,50,0.55)' });
 
   ctx.restore();
 }
