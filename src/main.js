@@ -32,7 +32,7 @@ mountFlowerMarks();
 buildFavicons();
 injectManifest(iconPNG);
 // В APK сервис-воркер не нужен и мешает обновлениям — см. isNativeApp().
-registerServiceWorker('2.7.0');
+registerServiceWorker('2.7.1');
 const install = setupInstallPrompt();
 document.addEventListener('app-installable', () => {
   document.getElementById('install-btn')?.classList.remove('hidden');

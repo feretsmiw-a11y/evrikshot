@@ -30,9 +30,11 @@ for _stream in (sys.stdout, sys.stderr):
 
 HERE = Path(__file__).resolve().parent
 NAME = "evrikshot"
-VERSION = "2.7.0"
+VERSION = "2.7.1"
 ENTRY = HERE / "game.py"
 SHARED = HERE.parent / "shared"          # общие данные платформ — кладём в сборку
+FONTS = HERE.parent / "fonts"            # Handjet для пиксельного меню
+FONT_FILES = ("handjet-500.ttf", "handjet-700.ttf")
 
 
 def os_tag() -> str:
@@ -83,8 +85,18 @@ def main() -> int:
         "--exclude-module",
         "nuitka",
         "--add-data", f"{SHARED}{os.pathsep}shared",
-        str(ENTRY),
     ]
+    # В сборку кладём только два объединённых TTF Handjet (кириллица + латиница):
+    # остальные веб-сабсеты в настольной версии не нужны
+    fonts_dir = build / "fonts"
+    fonts_dir.mkdir(parents=True, exist_ok=True)
+    for name in FONT_FILES:
+        src = FONTS / name
+        if src.exists():
+            shutil.copy2(src, fonts_dir / name)
+    if any((fonts_dir / name).exists() for name in FONT_FILES):
+        args[-1:-1] = ["--add-data", f"{fonts_dir}{os.pathsep}fonts"]
+    args.append(str(ENTRY))
     icon = HERE / ("icon.ico" if platform.system() == "Windows" else "icon.png")
     if icon.exists():
         args[-1:-1] = ["--icon", str(icon)]
