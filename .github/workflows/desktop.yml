@@ -4,6 +4,19 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to build
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+      release_tag:
+        description: Existing release tag to attach the Windows archive to
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -15,13 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            asset: linux-x64
-          - os: windows-latest
-            asset: windows-x64
-          - os: macos-latest
-            asset: macos
+        include: ${{ fromJSON(inputs.platform == 'windows' && '[{"os":"windows-latest","asset":"windows-x64"}]' || '[{"os":"ubuntu-latest","asset":"linux-x64"},{"os":"windows-latest","asset":"windows-x64"},{"os":"macos-latest","asset":"macos"}]') }}
 
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +68,12 @@ jobs:
               tail -45 selftest-fast.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            diagnostics=$(grep -E 'FAIL|ПРОВАЛЕНО|ИСКЛЮЧЕНИЕ|Traceback|Error:|Exception:' selftest-fast.log | tail -20 || true)
+            if [ -z "$diagnostics" ]; then
+              diagnostics=$(tail -20 selftest-fast.log)
+            fi
+            diagnostics=$(printf '%s' "$diagnostics" | tr '\r\n' ' ' | sed -e 's/%/%25/g' -e 's/::/%3A%3A/g' -e 's/,/%2C/g')
+            echo "::error title=Headless self-test diagnostics::$diagnostics"
             exit 1
           fi
 
@@ -96,9 +109,10 @@ jobs:
           if-no-files-found: error
 
       - name: Attach to GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && matrix.os == 'windows-latest') }}
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
           files: desktop/dist/evrikshot-v*.zip
           fail_on_unmatched_files: false
           generate_release_notes: false
