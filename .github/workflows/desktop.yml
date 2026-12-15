@@ -54,6 +54,7 @@ jobs:
           SDL_AUDIODRIVER: dummy
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
+          PYTHONHASHSEED: '0'
         shell: bash
         run: |
           set -o pipefail
@@ -84,6 +85,7 @@ jobs:
           SDL_AUDIODRIVER: dummy
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
+          PYTHONHASHSEED: '0'
         shell: bash
         run: python desktop/selftest.py
 
