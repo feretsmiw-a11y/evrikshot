@@ -637,7 +637,7 @@ def test_all_maps_render() -> None:
 
 
 def test_bots_never_push_walls() -> None:
-    """Боты не должны «давить» в стену: направление движения всегда физически свободно."""
+    """Бот не должен застревать у стены: проверяем и blocked-вектор, и отсутствие прогресса."""
     print("боты не упираются в препятствия:")
     g = G.Game(seed=5)
     g.start()
@@ -645,21 +645,30 @@ def test_bots_never_push_walls() -> None:
     p = g.player
     p.hp = p.max_hp = 1e9
     press = {}
+    last_pos = {a.id: (a.x, a.y) for a in g.players if a.is_bot}
     worst = 0.0
     for _ in range(60 * 45):
         g.update(1 / 60, inp)
         for a in g.players:
             if not a.alive or a is p:
                 continue
+            prev = last_pos.get(a.id, (a.x, a.y))
+            moved = G.dist(a.x, a.y, prev[0], prev[1])
+            last_pos[a.id] = (a.x, a.y)
             sp = math.hypot(a.vx, a.vy)
             if sp > 60:
                 ahead = (a.x + a.vx / sp * 22, a.y + a.vy / sp * 22)
-                if g.world.blocked(ahead[0], ahead[1], a.r * 0.85):
+                # Вектор скорости может смотреть в стену, пока бот скользит вдоль неё.
+                # Считаем залипанием только blocked-направление без реального смещения.
+                if g.world.blocked(ahead[0], ahead[1], a.r * 0.85) and moved < 0.5:
                     press[a.id] = press.get(a.id, 0.0) + 1 / 60
                     worst = max(worst, press[a.id])
                 else:
                     press[a.id] = 0.0
-    check("никто не давит в стену дольше 1 с", worst <= 1.0, f"максимум {worst:.1f} c")
+            else:
+                press[a.id] = 0.0
+    check("бот не залипает у стены без прогресса дольше 1 с",
+          worst <= 1.0, f"максимум {worst:.1f} c")
 
     # направление, которое выбирает навигация, свободно по физике
     g2 = G.Game(seed=9)
