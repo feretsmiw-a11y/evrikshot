@@ -5,40 +5,47 @@ import { MAP_W, MAP_H } from './mapgen.js';
 import { BUILD_PIECES } from './build.js';
 import { STORM_PHASES } from './game.js';
 import { ITEMS } from './weapons.js';
-import { HERO, heroPalette, skinById } from './skins.js';
+import { BATTLE_HERO, heroPalette, skinById } from './skins.js';
 import { drawWeaponSprite } from './weapon-model.js';
 
 const GROUND_SCALE = 0.5;
 const BATTLE_HERO_CACHE = new Map();
 
-/** Один и тот же силуэт из shared/gamedata.json используется в лобби и в бою. */
-function battleHeroSprite(skinId) {
-  const id = skinById(skinId).id;
-  if (BATTLE_HERO_CACHE.has(id)) return BATTLE_HERO_CACHE.get(id);
+function battleHeroFrame(grid, cols, rows, palette) {
   const body = document.createElement('canvas');
-  body.width = HERO.cols;
-  body.height = HERO.rows;
+  body.width = cols;
+  body.height = rows;
   const ctx = body.getContext('2d');
-  const palette = heroPalette(skinById(id));
-  (HERO.grid || []).forEach((row, y) => {
-    for (let x = 0; x < row.length; x++) {
-      const ch = row[x];
-      const color = palette[ch];
-      if (!color || ch === '.') continue;
+  (grid || []).forEach((row, y) => {
+    for (let x = 0; x < Math.min(cols, row.length); x++) {
+      const color = palette[row[x]];
+      if (!color || row[x] === '.') continue;
       ctx.fillStyle = color;
       ctx.fillRect(x, y, 1, 1);
     }
   });
   const flash = document.createElement('canvas');
-  flash.width = HERO.cols;
-  flash.height = HERO.rows;
+  flash.width = cols;
+  flash.height = rows;
   const fctx = flash.getContext('2d');
   fctx.drawImage(body, 0, 0);
   fctx.globalCompositeOperation = 'source-in';
   fctx.fillStyle = '#fff';
-  fctx.fillRect(0, 0, HERO.cols, HERO.rows);
+  fctx.fillRect(0, 0, cols, rows);
   fctx.globalCompositeOperation = 'source-over';
-  const sprite = { body, flash };
+  return { body, flash };
+}
+
+/** Боевой спрайт с отдельными кадрами шага из shared/gamedata.json. */
+function battleHeroSprite(skinId) {
+  const skin = skinById(skinId);
+  const id = skin.id;
+  if (BATTLE_HERO_CACHE.has(id)) return BATTLE_HERO_CACHE.get(id);
+  const palette = heroPalette(skin);
+  const { cols, rows } = BATTLE_HERO;
+  const idle = battleHeroFrame(BATTLE_HERO.idle, cols, rows, palette);
+  const walk = (BATTLE_HERO.walk || []).map((frame) => battleHeroFrame(frame, cols, rows, palette));
+  const sprite = { idle, walk: walk.length ? walk : [idle] };
   BATTLE_HERO_CACHE.set(id, sprite);
   return sprite;
 }
@@ -1527,7 +1534,8 @@ export class Renderer {
 
     for (const p of list) {
       const isYou = p === game.player;
-      const bob = Math.sin(p.stepPhase * 2) * (p.moving ? 2.2 : 0);
+      const walking = p.walking ?? p.moving;
+      const bob = Math.sin(p.stepPhase * 2) * (walking ? 0.8 : 0);
       ctx.save();
       ctx.translate(p.x, p.y + bob);
 
@@ -1599,23 +1607,23 @@ export class Renderer {
         ctx.restore();
       }
 
-      // В бою и в лобби рисуется один силуэт из shared/gamedata.json.
-      // Поворот направляет шлем героя по курсу прицела, а не меняет его форму.
+      // Боец остаётся вертикальным и не ложится при повороте прицела;
+      // направляется только оружие. При движении чередуем кадры ног.
       const hero = battleHeroSprite(p.skinId);
+      const walkPhase = ((Number(p.stepPhase) || 0) % TAU + TAU) % TAU;
+      const frameIndex = walking ? Math.floor((walkPhase / TAU) * hero.walk.length) : -1;
+      const pose = frameIndex < 0 ? hero.idle : hero.walk[frameIndex];
       const spriteH = p.r * 2.25;
-      const spriteW = spriteH * HERO.cols / HERO.rows;
+      const spriteW = spriteH * BATTLE_HERO.cols / BATTLE_HERO.rows;
       const spriteBox = [-spriteW / 2, -spriteH / 2, spriteW, spriteH];
-      ctx.save();
-      ctx.rotate(p.angle + Math.PI / 2);
       const smoothing = ctx.imageSmoothingEnabled;
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(hero.body, ...spriteBox);
+      ctx.drawImage(pose.body, ...spriteBox);
       if (p.hurtT > 0) {
         ctx.globalAlpha = Math.min(1, Math.max(0, p.hurtT) * 0.9);
-        ctx.drawImage(hero.flash, ...spriteBox);
+        ctx.drawImage(pose.flash, ...spriteBox);
       }
       ctx.imageSmoothingEnabled = smoothing;
-      ctx.restore();
 
       // Оружие лежит поверх спрайта и следует тому же углу прицеливания.
       const w = p.weapon;

@@ -174,8 +174,15 @@ def skin_pair(skin_id):
     return (s["main"], s["accent"])
 
 
-# Пиксельный герой лобби: сетка 24×25 из shared/gamedata.json (тот же рисунок в вебе).
+# Пиксельный герой лобби и отдельные боевые кадры из общего файла данных.
 HERO = GAMEDATA.get("hero") or {"cols": 24, "rows": 25, "grid": [], "palette": {}}
+BATTLE_HERO = GAMEDATA.get("battleHero") or {
+    "cols": HERO.get("cols", 24),
+    "rows": HERO.get("rows", 25),
+    "idle": HERO.get("grid", []),
+    "walk": [],
+    "palette": HERO.get("palette", {}),
+}
 
 
 def hero_palette(skin):
@@ -1024,6 +1031,7 @@ class Actor:
         self.hurt_t = 0.0
         self.step_phase = random.uniform(0, 6.28)
         self.moving = False
+        self.walking = False
         self.in_storm = False
         self.alert_t = 0.0
         self.stuck_t = 0.0
@@ -1713,7 +1721,9 @@ class Game:
                 a.stuck_t = 0
         else:
             a.stuck_t = 0
-        a.step_phase += speed * dt * 0.06
+        moved = dist(a.x, a.y, px0, py0)
+        a.walking = moved > max(0.2, dt * 25)
+        a.step_phase += moved * 0.06
 
     def collide(self, a, walls=None):
         for p in self.world.props_near(a.x, a.y, 70):
@@ -4222,7 +4232,6 @@ class View:
         self._splat_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._body_cache = {}
         self._tree_cache = {}
-        self._rot_cache = {}
         self._decals = {}        # x,y -> (тип, слой) следы на земле (кровь, гильзы)
         self._splats = []        # ограниченный список для отрисовки
         self._leaf_t = 0.0
@@ -5577,15 +5586,33 @@ class View:
         return tiny.render("…", True, color)
 
     def _actor_hero_sprite(self, a):
-        """Тот же hero.grid, что в веб-лобби, отмасштабированный под бойца."""
-        import menu_pixel as MP
-        width = max(1, int(round(a.r * 2.16)))
+        """Боевой кадр из shared/gamedata.json: вертикальный idle или шаг."""
+        walk_frames = BATTLE_HERO.get("walk") or []
+        if getattr(a, "walking", False) and walk_frames:
+            phase = (a.step_phase % math.tau) / math.tau
+            frame_index = min(len(walk_frames) - 1, int(phase * len(walk_frames)))
+            grid = walk_frames[frame_index]
+            pose_key = frame_index
+        else:
+            grid = BATTLE_HERO.get("idle") or HERO.get("grid") or []
+            pose_key = "idle"
+
+        cols = max(1, int(BATTLE_HERO.get("cols", 24)))
+        rows = max(1, int(BATTLE_HERO.get("rows", 25)))
         height = max(1, int(round(a.r * 2.25)))
-        key = ("hero-battle", a.skin_id, width, height)
+        width = max(1, int(round(height * cols / rows)))
+        key = ("hero-battle", a.skin_id, pose_key, width, height)
         cached = self._body_cache.get(key)
         if cached is not None:
             return cached
-        source = MP._hero_sprite(a.skin_id, 1)
+
+        palette = hero_palette(skin_by_id(a.skin_id))
+        source = pygame.Surface((cols, rows), pygame.SRCALPHA)
+        for y, row in enumerate(grid[:rows]):
+            for x, ch in enumerate(row[:cols]):
+                color = palette.get(ch)
+                if color and ch != ".":
+                    source.set_at((x, y), (*color, 255))
         body = pygame.transform.scale(source, (width, height))
         mask = pygame.mask.from_surface(body).to_surface(
             setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
@@ -5597,8 +5624,9 @@ class View:
         if not (-90 < sx < WIDTH + 90 and -90 < sy < HEIGHT + 90):
             return
         r = a.r
+        walking = getattr(a, "walking", False)
         step = math.sin(a.step_phase * 2)
-        bob = step * (2.4 if a.moving else 0.4)
+        bob = step * (0.8 if walking else 0.0)
         bob -= 3 if a.dash_t > 0 else 0
         sy += bob
         # направление взгляда
@@ -5622,23 +5650,16 @@ class View:
             pygame.draw.line(self.screen, (int(104 + 125 * k), int(175 + 75 * k), 255),
                              tail, head, max(1, int(3 * k)))
 
-        # Общий с лобби пиксельный персонаж из shared/gamedata.json.
-        # Поворачиваем его головой по курсу; больше нет отдельной круглой модели.
+        # Вертикальный боевой спрайт не вращается вслед за прицелом — меняются
+        # только кадры шага, а оружие отдельно смотрит в сторону цели.
         body, mask = self._actor_hero_sprite(a)
-        q = int(round(math.degrees(ang) / 6.0)) * 6
-        rot_key = ("hero", id(body), q)
-        rot = self._rot_cache.get(rot_key)
-        if rot is None:
-            rot = pygame.transform.rotate(body, -q - 90)
-            if len(self._rot_cache) > 1000:
-                self._rot_cache.clear()
-            self._rot_cache[rot_key] = rot
         center = (int(sx), int(sy))
-        self.screen.blit(rot, rot.get_rect(center=center))
+        body_rect = body.get_rect(center=center)
+        self.screen.blit(body, body_rect)
         if a.hurt_t > 0:
-            flash = pygame.transform.rotate(mask, -q - 90)
+            flash = mask.copy()
             flash.set_alpha(int(min(1.0, max(0.0, a.hurt_t) / 0.35) * 190))
-            self.screen.blit(flash, flash.get_rect(center=center))
+            self.screen.blit(flash, body_rect)
 
         # Оружие рисуется поверх общего героя и следует углу прицеливания.
         if a.weapon:

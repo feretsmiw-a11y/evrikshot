@@ -3,8 +3,9 @@
 // Единый источник правды — shared/gamedata.json:
 //   • skins — 12 раскрасок: основной цвет костюма и акцент (пояс, капюшон,
 //     рюкзак);
-//   • hero  — пиксельная сетка 24×26: одна и та же фигура рисуется в лобби,
-//     в заставке и на настольной версии (desktop/menu_pixel.py).
+//   • hero — статичная пиксельная сетка лобби и заставки;
+//   • battleHero — вертикальный игровой спрайт с idle и кадрами ходьбы,
+//     одинаковый для веба и настольной версии.
 //
 // В игре скин игрока берётся из настроек (settings.skin), боты носят остальные
 // раскраски по кругу — как и раньше.
@@ -14,6 +15,13 @@ import { shade } from './utils.js';
 
 export const SKIN_LIST = DATA.skins || [];
 export const HERO = DATA.hero || { cols: 24, rows: 26, grid: [], palette: {} };
+export const BATTLE_HERO = DATA.battleHero || {
+  cols: HERO.cols,
+  rows: HERO.rows,
+  idle: HERO.grid,
+  walk: [],
+  palette: HERO.palette,
+};
 export const DEFAULT_SKIN = 'crimson';
 
 export const SKIN_BY_ID = Object.fromEntries(SKIN_LIST.map((s) => [s.id, s]));

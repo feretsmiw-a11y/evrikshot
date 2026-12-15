@@ -228,6 +228,7 @@ export class Game {
         hurtT: 0,
         stepPhase: Math.random() * TAU,
         moving: false,
+        walking: false,
         sprinting: false,
         bobT: Math.random() * TAU,
         jumpZ: 0,
@@ -2074,7 +2075,9 @@ export class Game {
       p.stuckT = 0;
     }
 
-    p.stepPhase += Math.hypot(p.vx, p.vy) * dt * 0.06;
+    const moved = Math.hypot(p.x - px0, p.y - py0);
+    p.walking = moved > Math.max(0.2, dt * 25);
+    p.stepPhase += moved * 0.06;
   }
 
   // Занято ли место: та же геометрия, что в _collideEntity (деревья, стены, сундуки).
