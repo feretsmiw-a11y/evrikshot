@@ -10,6 +10,8 @@ const WEAPON_DESC = {
   sniper: 'Один выстрел — одна история',
   lmg: 'Лента патронов и много шума',
   deagle: 'Шесть патронов, каждый решает',
+  marksman: 'Точный карабин для средней и дальней дистанции',
+  crossbow: 'Тихий арбалет с тяжёлым болтом',
 };
 
 
@@ -31,6 +33,10 @@ export const WEAPONS = Object.fromEntries(
 );
 
 export const GUN_IDS = Object.keys(WEAPONS);
+export const ITEMS = Object.fromEntries(
+  Object.entries(gamedata.items || {}).map(([id, item]) => [id, { ...item, id }]),
+);
+export const LOOT_TABLE = gamedata.loot || {};
 
 function rollRarity() {
   let total = 0;

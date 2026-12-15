@@ -32,7 +32,7 @@ const data = readJSON('shared/gamedata.json');
 // ---------------------------------------------------------------- 1. веб
 console.log('паритет: веб ↔ shared/gamedata.json');
 globalThis.window = globalThis.window || { devicePixelRatio: 1, innerWidth: 1280, innerHeight: 720, addEventListener: () => {} };
-const { WEAPONS, RARITIES, GUN_IDS } = await import(join(root, 'src', 'weapons.js'));
+const { WEAPONS, RARITIES, GUN_IDS, ITEMS, LOOT_TABLE } = await import(join(root, 'src', 'weapons.js'));
 
 check(Object.keys(WEAPONS).length === Object.keys(data.weapons).length,
   'одинаковый список оружия', `${Object.keys(WEAPONS)} vs ${Object.keys(data.weapons)}`);
@@ -47,7 +47,52 @@ for (const [id, w] of Object.entries(data.weapons)) {
   // отрисовка оружия в руках должна иметь размеры
   check(['sx', 'sy', 'len'].every((k) => typeof web[k] === 'number'), `${id}: размеры для отрисовки`);
 }
-check(GUN_IDS.length === 7, 'в игре 7 стволов', `сейчас ${GUN_IDS.length}`);
+check(GUN_IDS.length === Object.keys(data.weapons).length,
+  `в игре ${Object.keys(data.weapons).length} стволов`, `сейчас ${GUN_IDS.length}`);
+check(['marksman', 'crossbow'].every((id) => GUN_IDS.includes(id)),
+  'новые карабин и арбалет зарегистрированы');
+const webAudio = readText('src/audio.js');
+const webGameSource = readText('src/game.js');
+const desktopSource = readText('desktop/game.py');
+check(webGameSource.includes("input.hit('KeyG')") && webGameSource.includes("input.hit('KeyH')"),
+  'веб: аптечка и щит используются клавишами G/H');
+check(desktopSource.includes('pygame.K_g') && desktopSource.includes('pygame.K_h'),
+  'десктоп: аптечка и щит используются клавишами G/H');
+check(desktopSource.includes('get("useDuration", 1.5)'),
+  'десктоп берёт длительность расходника из shared/gamedata.json');
+for (const id of ['marksman', 'crossbow']) {
+  check(webAudio.includes(`case '${id}':`), `веб: отдельный звук для ${id}`);
+  check(desktopSource.includes(`self.sounds["${id}"]`), `десктоп: отдельный звук для ${id}`);
+}
+check(webAudio.includes('heal() {') && desktopSource.includes('self.sounds["heal"]'),
+  'веб и десктоп имеют звук завершения лечения/восстановления щита');
+const webItems = Object.fromEntries(Object.entries(ITEMS).map(([id, { id: _itemId, ...item }]) => [id, item]));
+check(JSON.stringify(webItems) === JSON.stringify(data.items), 'веб: предметы совпадают с общими данными');
+check(JSON.stringify(LOOT_TABLE) === JSON.stringify(data.loot), 'веб: таблица лута совпадает с общими данными');
+const lootWeight = Object.values(LOOT_TABLE.weights || {}).reduce((sum, weight) => sum + weight, 0);
+check(Math.abs(lootWeight - 1) < 1e-9, 'веса обычного лута суммируются в 1', String(lootWeight));
+check(['medkit', 'shield', 'ammo', 'adrenaline'].every((id) => Object.hasOwn(ITEMS, id)),
+  'все четыре предмета определены для веба');
+{
+  const { rollLoot, rollChestLoot } = await import(join(root, 'src', 'mapgen.js'));
+  const originalRandom = Math.random;
+  const withRandom = (values, fn) => {
+    let i = 0;
+    Math.random = () => values[Math.min(i++, values.length - 1)];
+    try { return fn(); } finally { Math.random = originalRandom; }
+  };
+  const weapon = withRandom([0.1, 0.1, 0.1], () => rollLoot());
+  const medkit = withRandom([0.7, 0.1], () => rollLoot());
+  const ammo = withRandom([0.82], () => rollLoot());
+  const adrenaline = withRandom([0.98], () => rollLoot());
+  const chest = withRandom([0.95, 0.1, 0.1, 0.9], () => rollChestLoot());
+  check(weapon.type === 'weapon' && GUN_IDS.includes(weapon.id), 'лут выбрасывает оружие из общего списка');
+  check(medkit.type === 'item' && medkit.id === 'medkit', 'таблица лута выдаёт аптечку');
+  check(ammo.type === 'ammo' && ammo.id === 'ammo', 'таблица лута выдаёт боезапас');
+  check(adrenaline.type === 'item' && adrenaline.id === 'adrenaline', 'таблица лута выдаёт адреналин');
+  check(chest.length === 2 && chest[0].type === 'weapon' && chest[1].id === 'adrenaline',
+    'сундук гарантирует оружие и выбирает вторую награду по общей таблице');
+}
 
 const webRar = RARITIES.map((r) => [r.id, r.label, r.color, r.mult, r.weight]);
 const dataRar = data.rarities.map((r) => [r.id, r.label, r.color, r.mult, r.weight]);
@@ -92,6 +137,9 @@ print(json.dumps({
   "hero_rows": len(m.HERO.get("grid") or []),
   "hero_cols": len((m.HERO.get("grid") or [""])[0]),
   "default_skin": m.DEFAULT_SKIN,
+  "weapon_styles": sorted(m.WEAPONS_STYLE),
+  "items": m.ITEMS,
+  "loot": m.LOOT_TABLE,
 }, ensure_ascii=False))
 `], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 } catch (err) {
@@ -108,6 +156,10 @@ if (pyOut) {
   const py = JSON.parse(pyOut);
   check(Object.keys(py.weapons).length === Object.keys(data.weapons).length,
     'десктоп: столько же стволов', `${Object.keys(py.weapons)}`);
+  check(JSON.stringify(py.items) === JSON.stringify(data.items), 'десктоп: предметы совпадают с общими данными');
+  check(JSON.stringify(py.loot) === JSON.stringify(data.loot), 'десктоп: таблица лута совпадает с общими данными');
+  check(['marksman', 'crossbow'].every((id) => py.weapon_styles.includes(id)),
+    'десктоп: новые стволы имеют отдельные силуэты');
   for (const [id, w] of Object.entries(data.weapons)) {
     const dw = py.weapons[id];
     if (!dw) { bad(`десктоп: оружие ${id}`); continue; }
@@ -159,6 +211,11 @@ console.log('паритет: набор настроек');
   check(offLimit?.label === 'Без лимита', 'в вебе режим подписан «Без лимита»', offLimit?.label);
   const gText = readText('desktop/game.py');
   check(/БЕЗ ЛИМИТА/.test(gText), 'на десктопе та же подпись «БЕЗ ЛИМИТА»');
+  const fpsHint = 'В браузере видимые кадры ограничены герцовкой экрана';
+  check(readText('index.html').includes(fpsHint),
+    'веб объясняет ограничение видимых кадров герцовкой дисплея');
+  check(readText('desktop/menu_pixel.py').includes('Видимая частота не выше герцовки дисплея'),
+    'десктоп объясняет ограничение видимых кадров герцовкой дисплея');
   // «без лимита» = 0 кадров ограничения; раньше 0 молча превращался в 60
   check(/or 0\)/.test(gText) && !/fps_limit", 60\) or 60/.test(gText),
     'десктоп читает fps_limit=0 как «без лимита», а не как 60');

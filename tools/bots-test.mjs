@@ -179,7 +179,50 @@ function drive(game, bot, goal, frames) {
   if (!atWall) fail('A* считает стену дома проходимой (бот пойдёт сквозь кирпич)');
 }
 
-// 6) Застревание в геометрии: бота впихнули внутрь дерева — он должен выйти.
+// 6) Регрессия у угла стены: старый A* считал клетку проходимой из-за
+//    свободной пробы в углу, а затем направлял бота в заблокированный центр
+//    клетки. Путь должен состоять только из физически свободных узлов и рёбер.
+{
+  const { game, bot } = makeWorld();
+  game.buildingWalls = [{ x: 1500, y: 1500, w: 220, h: 14 }];
+  game._navCache = null;
+  game._navCacheVersion = -1;
+  game.builds.version++;
+  const start = { x: 1400, y: 1450 };
+  const goal = { x: 1800, y: 1550 };
+  const path = game._navPath(start.x, start.y, goal.x, goal.y);
+  if (!path || path.length < 2) fail('A* не построил обход тонкой стены');
+  else {
+    const blockedNodes = path.filter((p) => game._blocked(p.x, p.y, bot.r));
+    let blockedEdges = 0;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (!game._freeAhead(a.x, a.y, Math.atan2(b.y - a.y, b.x - a.x), d, bot.r)) blockedEdges++;
+    }
+    console.log(`угол стены: ${path.length} точек, заблокированных узлов ${blockedNodes.length}, рёбер ${blockedEdges}`);
+    if (blockedNodes.length || blockedEdges) fail('маршрут ведёт в физически непроходимую клетку/ребро');
+    if (Math.hypot(path.at(-1).x - goal.x, path.at(-1).y - goal.y) > 30) {
+      fail('обход не доходит до точки за стеной');
+    }
+  }
+  // Непроходимая цель кэшируется, а не вызывает A* каждый кадр.
+  const originalPath = game._navPath;
+  let attempts = 0;
+  game._navPath = () => { attempts++; return null; };
+  bot.ai.nav = null;
+  for (let i = 0; i < 12; i++) {
+    game.time += STEP;
+    game._navRoute(bot, 1800, 1550);
+  }
+  if (attempts !== 1) fail(`пустой маршрут искался ${attempts} раз за 0.2 с`);
+  game.time += 0.9;
+  game._navRoute(bot, 1800, 1550);
+  if (attempts !== 2) fail('пустой маршрут не обновился по тайм-ауту');
+  game._navPath = originalPath;
+}
+
+// 7) Застревание в геометрии: бота впихнули внутрь дерева — он должен выйти.
 {
   const { game, bot } = makeWorld();
   game.props = [{ x: 900, y: 900, r: 26, kind: 'tree', hp: 90, maxHp: 90 }];
@@ -192,7 +235,89 @@ function drive(game, bot, goal, frames) {
   if (r.travelled < 250) fail('бот не вышел из препятствия (невидимый блок)');
 }
 
-// 7) Живая катка: бот не должен «стоять» в режиме, где обязан двигаться.
+// 8) Восприятие: цель за стеной/деревом не обнаруживается даже после выстрела;
+//    после появления линии обзора она снова становится доступной.
+{
+  const { game, bot, house } = makeWorld();
+  const player = game.player;
+  place(bot, house.x - 200, house.y + house.h / 2);
+  player.alive = true;
+  player.x = house.x + house.w + 200;
+  player.y = bot.y;
+  player.alertT = 0.9;
+  if (game._canSee(bot, player)) fail('линия видимости проходит сквозь стену дома');
+  if (game._botFindTarget(bot) !== null) fail('бот обнаружил игрока сквозь стену по alertT');
+
+  player.x = bot.x + 110;
+  player.y = bot.y - 120;
+  if (!game._canSee(bot, player) || game._botFindTarget(bot) !== player) {
+    fail('бот не обнаруживает видимого игрока');
+  }
+
+  game.buildingWalls = [];
+  game.props = [{ x: (bot.x + player.x) / 2, y: (bot.y + player.y) / 2,
+    r: 30, kind: 'tree', hp: 90, maxHp: 90 }];
+  if (game._canSee(bot, player) || game._botFindTarget(bot) !== null) {
+    fail('бот видит противника сквозь дерево');
+  }
+  game.props[0].hp = 0;
+  if (!game._canSee(bot, player) || game._botFindTarget(bot) !== player) {
+    fail('разрушенная преграда продолжает блокировать обзор');
+  }
+
+  // За стеной бот должен смотреть на lastSeen и не использовать текущие
+  // координаты движущейся цели для упреждения.
+  game.props = [];
+  game.buildingWalls = [{ x: 1500, y: 1400, w: 14, h: 200 }];
+  bot.x = 1400; bot.y = 1500; bot.vx = 0; bot.vy = 0;
+  player.x = 1600; player.y = 1500; player.alive = true;
+  bot.ai.mode = 'fight';
+  bot.ai.enemy = player;
+  bot.ai.lastSeen = { x: 1400, y: 1380 };
+  bot.ai.blindT = 0;
+  bot.ai.retreatTo = null;
+  let predicted = false;
+  const predictAim = game._predictAim;
+  game._predictAim = () => { predicted = true; return 0; };
+  game._botAct(bot, STEP);
+  game._predictAim = predictAim;
+  if (predicted) fail('бот использовал текущие координаты игрока за стеной');
+  console.log('восприятие: стена/дерево блокируют цель, скрытая цель остаётся lastSeen');
+}
+
+// 9) Сундук — физическое препятствие и для обхода, не только для рендера.
+{
+  const { game, bot } = makeWorld();
+  const chest = { x: 900, y: 900, opened: false,
+    rect: { x: 882, y: 882, w: 36, h: 36 } };
+  game.chests = [chest];
+  place(bot, 840, 900);
+  if (!game._blocked(chest.x, chest.y, bot.r * 0.75)) fail('сундук не блокирует физику');
+  if (game._freeAhead(bot.x, bot.y, 0, 120, bot.r)) fail('проверка пути не видит сундук');
+  const steer = game._steer(0, bot.x, bot.y, 80, 1040, 900, bot);
+  if (!game._freeAhead(bot.x, bot.y, steer, 26, bot.r)) fail('обход сундука выбрал заблокированное направление');
+  place(bot, 840, 900);
+  const r = drive(game, bot, { x: 1040, y: 900 }, 60 * 8);
+  if (r.travelled < 120 || r.dist > 160) fail('бот застрял при обходе сундука');
+  console.log(`сундук: прямой путь закрыт, обход ${r.travelled.toFixed(0)} px, до цели ${r.dist.toFixed(0)} px`);
+}
+
+// 10) Вскрытие отмечает время крышки и включает pop-анимацию обеих наград.
+{
+  const { game } = makeWorld();
+  const player = game.player;
+  player.x = 1100; player.y = 1100;
+  game.time = 2.5;
+  const chest = { x: 1100, y: 1100, opened: false };
+  game.chests = [chest];
+  game._tryPickup(player);
+  const rewards = game.loot.filter((item) => item.popAt === game.time);
+  if (!chest.opened || chest.openedAt !== game.time) fail('открытие сундука не запустило анимацию крышки');
+  if (rewards.length !== 2) fail(`награды сундука не получили pop-анимацию: ${rewards.length}/2`);
+  console.log('сундук: крышка и две награды получают единый старт анимации');
+}
+
+// 11) Живая катка: бот не должен «стоять» в режиме, где обязан двигаться.
 //    Раньше в шторме он ставил цель внутрь дома и замирал — 600+ таких
 //    залипаний за две минуты. Теперь считаем все залипания и требуем ноль.
 {

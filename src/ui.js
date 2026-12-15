@@ -4,6 +4,17 @@ import { RARITIES } from './weapons.js';
 
 const $ = (id) => document.getElementById(id);
 
+/** Синхронизирует обе статические SVG-иконки кнопки звука и её доступное имя. */
+export function syncSoundButton(button, muted) {
+  if (!button) return;
+  const isMuted = !!muted;
+  button.classList.toggle('is-muted', isMuted);
+  button.setAttribute('aria-pressed', String(isMuted));
+  const label = isMuted ? 'Включить звук' : 'Выключить звук';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
 /** Сколько секунд после победы идёт взрыв и «ПОБЕДА!», прежде чем появится статистика. */
 export const WIN_STATS_DELAY = 10;
 
@@ -25,6 +36,9 @@ export class UI {
       resultStats: $('result-stats'),
       resultBody: $('result-body'),
       resultCount: $('result-count'),
+      resultEpitaph: $('result-epitaph'),
+      resultProgress: $('result-progress-fill'),
+      resultProgressWrap: $('result-progress'),
       hpName: $('hp-name'),
       resultPanel: document.querySelector('#result .result-panel'),
       resultBtn: $('result-btn'),
@@ -68,6 +82,7 @@ export class UI {
   }
 
   showState(state) {
+    if (state !== 'won') this.cancelVictorySequence();
     this.els.menu.classList.toggle('hidden', state !== 'menu');
     // Пиксельное небо за меню анимируется только пока меню на экране.
     if (typeof this.onState === 'function') this.onState(state);
@@ -76,52 +91,77 @@ export class UI {
     this.els.hud.classList.toggle('hidden', state === 'menu');
   }
 
-  /** Победа: сначала взрыв и «ПОБЕДА!», статистика — через WIN_STATS_DELAY. */
+  cancelVictorySequence() {
+    if (this._winTimer != null) clearInterval(this._winTimer);
+    this._winTimer = null;
+    this.els.resultProgressWrap?.classList.add('hidden');
+  }
+
+  /** Победа: сначала кинематографичный момент, затем итоги и быстрый реванш. */
   playVictorySequence(game) {
+    this.cancelVictorySequence();
     const win = game.state === 'won';
-    // класс снимаем и возвращаем, чтобы все CSS-анимации сцены проигрались заново
-    this.els.resultPanel?.classList.remove('win');
-    if (!win) {
-      this.els.result?.classList.remove('win');
-      return;
-    }
-    this.els.result?.classList.add('win');
+    const result = this.els.result;
     const panel = this.els.resultPanel;
-    if (panel) {
-      void panel.offsetWidth;      // reflow: перезапуск анимаций
-      panel.classList.add('win');
-    }
     const body = this.els.resultBody;
     const count = this.els.resultCount;
+
+    // Разрываем старую сцену ДО повторного включения win: иначе CSS FX могли
+    // остаться в конечном кадре с прошлой победы и не проиграться заново.
+    panel?.classList.remove('win', 'stats-shown');
+    result?.classList.remove('win', 'stats-shown');
+    if (result) void result.offsetWidth;
+
+    if (!win) {
+      body?.classList.remove('waiting');
+      body?.classList.add('shown');
+      count?.classList.add('hidden');
+      if (this.els.resultBtn) this.els.resultBtn.textContent = 'Ещё попытка';
+      return;
+    }
+
+    result?.classList.add('win');
+    panel?.classList.add('win');
+    if (panel) void panel.offsetWidth;
     body?.classList.remove('shown');
     body?.classList.add('waiting');
-    this.els.resultPanel?.classList.remove('stats-shown');
     count?.classList.remove('hidden');
-    clearInterval(this._winTimer);
+    this.els.resultProgressWrap?.classList.remove('hidden');
+    if (this.els.resultProgress) this.els.resultProgress.style.transform = 'scaleX(0)';
+    this.els.resultProgressWrap?.setAttribute('aria-valuenow', '0');
+    if (this.els.resultBtn) this.els.resultBtn.textContent = 'Показать итоги';
+
     const started = performance.now();
     const total = WIN_STATS_DELAY;
     const tick = () => {
-      const left = Math.max(0, total - (performance.now() - started) / 1000);
-      if (count) count.innerHTML = `статистика через <b>${left.toFixed(1)}</b> c`;
-      if (left <= 0) {
-        clearInterval(this._winTimer);
-        this.revealStats();
+      if (game.state !== 'won') {
+        this.cancelVictorySequence();
+        return;
       }
+      const left = Math.max(0, total - (performance.now() - started) / 1000);
+      const progress = 1 - left / total;
+      if (count) count.innerHTML = `ИТОГИ ЧЕРЕЗ <b>${left.toFixed(1)} с</b> · нажми, чтобы открыть`;
+      if (this.els.resultProgress) this.els.resultProgress.style.transform = `scaleX(${progress})`;
+      this.els.resultProgressWrap?.setAttribute('aria-valuenow', String(Math.round(progress * 100)));
+      if (left <= 0) this.revealStats();
     };
     tick();
     this._winTimer = setInterval(tick, 100);
   }
 
-  /** Показать статистику сразу (по клику/Enter). */
+  /** Показать статистику сразу (по клику/Enter), не оставляя старый таймер. */
   revealStats() {
-    clearInterval(this._winTimer);
+    this.cancelVictorySequence();
     const body = this.els.resultBody;
-    if (!body) return;
+    if (!body || (!body.classList.contains('waiting') && body.classList.contains('shown'))) return;
     body.classList.remove('waiting');
     body.classList.add('shown');
-    // на низком экране пьедестал уступает место статистике (место видно в карточках)
+    this.els.result?.classList.add('stats-shown');
     this.els.resultPanel?.classList.add('stats-shown');
     this.els.resultCount?.classList.add('hidden');
+    if (this.game.state === 'won' && this.els.resultBtn) {
+      this.els.resultBtn.textContent = 'Играть снова';
+    }
   }
 
   showResult(game) {
@@ -140,8 +180,13 @@ export class UI {
     const diff = this.game.difficultyPreset;
     const tag = [mode?.label, diff?.label].filter(Boolean).join(' · ');
     this.els.resultSub.textContent = win
-      ? `Ты последний выживший на острове.${tag ? ` ${tag}.` : ''}`
+      ? `Ты последний выживший${tag ? ` · ${tag}` : ''}.`
       : `Место ${r.place} из ${this.game.players.length}${tag ? ` · ${tag}` : ''}.`;
+    if (this.els.resultEpitaph) {
+      this.els.resultEpitaph.textContent = win
+        ? 'Шторм стих. Остров запомнит, что ты не отступил.'
+        : '';
+    }
     const m = Math.floor(r.time / 60);
     const s = Math.floor(r.time % 60).toString().padStart(2, '0');
     const total = Math.max(1, this.game.players.length);

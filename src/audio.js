@@ -114,6 +114,14 @@ class Sfx {
         this.noise({ dur: 0.12, gain: 0.3, freq: 1800, sweepTo: 500, q: 0.9 });
         this.tone({ freq: 240, to: 80, type: 'square', dur: 0.1, gain: 0.12 });
         break;
+      case 'marksman':
+        this.noise({ dur: 0.2, gain: 0.36, freq: 2500, sweepTo: 520, q: 0.75 });
+        this.tone({ freq: 370, to: 78, type: 'sawtooth', dur: 0.17, gain: 0.14 });
+        break;
+      case 'crossbow':
+        this.noise({ dur: 0.11, gain: 0.2, freq: 1450, sweepTo: 470, q: 1.6 });
+        this.tone({ freq: 560, to: 290, type: 'triangle', dur: 0.16, gain: 0.12 });
+        break;
       default: // pistol
         this.noise({ dur: 0.11, gain: 0.3, freq: 1600, sweepTo: 500, q: 1 });
         this.tone({ freq: 260, to: 90, type: 'triangle', dur: 0.09, gain: 0.1 });
@@ -165,6 +173,10 @@ class Sfx {
   }
   pickup() {
     this.tone({ freq: 700, to: 1100, type: 'sine', dur: 0.12, gain: 0.12 });
+  }
+  heal() {
+    this.tone({ freq: 392, to: 523, type: 'triangle', dur: 0.12, gain: 0.15 });
+    this.tone({ freq: 523, to: 659, type: 'triangle', dur: 0.12, gain: 0.15, delay: 0.1 });
   }
   eliminate() {
     this.tone({ freq: 880, type: 'triangle', dur: 0.1, gain: 0.12 });

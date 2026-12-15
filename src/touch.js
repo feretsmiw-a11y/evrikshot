@@ -2,6 +2,7 @@
 // Left stick moves, right stick aims and auto-fires (as in Fortnite mobile).
 
 import { TAU } from './utils.js';
+import { ITEMS } from './weapons.js';
 
 const BTN = {
   build: { label: 'СТРОЙ', key: 'B' },
@@ -107,15 +108,24 @@ export class TouchControls {
       { id: 'floor', ...BTN.floor, x: colB, y: row1, r: r * 0.85 },
       { id: 'ramp', ...BTN.ramp, x: colB, y: row2, r: r * 0.85 },
     ];
+    // Расходники доступны отдельными кнопками рядом с левым стиком и во всех режимах.
+    const itemR = Math.max(17, 21 * u);
+    const itemX = this.moveBase.x + this.stickR + itemR + 10;
+    const itemGap = Math.max(10, itemR * 0.75);
+    const medY = this.moveBase.y - this.stickR - itemR * 0.35;
+    this.itemButtons = [
+      { id: 'medkit', label: 'МЕД', key: 'G', x: itemX, y: medY, r: itemR, color: ITEMS.medkit.color },
+      { id: 'shield', label: 'ЩИТ', key: 'H', x: itemX, y: medY - 2 * itemR - itemGap, r: itemR, color: ITEMS.shield.color },
+    ];
   }
 
   _activeButtons() {
     const inBuild = !!this.game?.player?.buildMode;
-    if (inBuild) {
-      return this.buttons.filter((b) => b.id === 'build' || b.id === 'pickup' || b.id === 'reload')
-        .concat(this.subButtons);
-    }
-    return this.buttons;
+    const actions = inBuild
+      ? this.buttons.filter((b) => b.id === 'build' || b.id === 'pickup' || b.id === 'reload')
+        .concat(this.subButtons)
+      : this.buttons;
+    return actions.concat(this.itemButtons);
   }
 
   // ---------------------------------------------------------------- input
@@ -211,6 +221,12 @@ export class TouchControls {
       case 'pickup':
         input.pressOnce('KeyF');
         break;
+      case 'medkit':
+        input.pressOnce('KeyG');
+        break;
+      case 'shield':
+        input.pressOnce('KeyH');
+        break;
       case 'dash':
         input.pressOnce('Space');
         break;
@@ -293,32 +309,54 @@ export class TouchControls {
 
     const drawBtn = (b) => {
       const isBuildMode = !!p?.buildMode;
-      const highlight =
+      const itemButton = b.id === 'medkit' || b.id === 'shield';
+      const count = itemButton ? (p?.items?.[b.id] || 0) : 0;
+      const using = itemButton && p?.useKind === b.id && p.useT > 0;
+      const ready = count > 0;
+      const highlight = using ||
         (b.id === 'build' && isBuildMode) ||
         (b.id === 'pick' && p && !isBuildMode && p.picking === 'pickaxe') ||
         (b.id === 'gun' && p && !isBuildMode && p.picking === 'weapon') ||
         (b.id === 'wall' && p && p.buildMode && p.buildPiece === 'wall') ||
         (b.id === 'floor' && p && p.buildMode && p.buildPiece === 'floor') ||
         (b.id === 'ramp' && p && p.buildMode && p.buildPiece === 'ramp');
+      ctx.globalAlpha = itemButton && !ready && !using ? 0.68 : 1;
       ctx.beginPath();
       ctx.arc(b.x, b.y, b.r, 0, TAU);
-      ctx.fillStyle = highlight ? 'rgba(255,209,102,0.88)' : 'rgba(12,18,28,0.62)';
+      ctx.fillStyle = highlight ? 'rgba(255,209,102,0.88)' : 'rgba(12,18,28,0.72)';
       ctx.fill();
-      ctx.strokeStyle = highlight ? '#fff3cf' : 'rgba(255,255,255,0.3)';
+      ctx.strokeStyle = highlight ? '#fff3cf' : itemButton ? b.color : 'rgba(255,255,255,0.3)';
       ctx.lineWidth = 2;
       ctx.stroke();
-      ctx.fillStyle = highlight ? '#241a03' : '#eef4fb';
-      // подпись не должна вылезать за круг: у длинных слов («ОРУЖИЕ») кегль меньше
-      let size = Math.round(b.r * 0.44);
-      ctx.font = `900 ${size}px system-ui, sans-serif`;
-      const maxW = b.r * 1.62;
-      while (size > 6 && ctx.measureText(b.label).width > maxW) {
-        size -= 1;
-        ctx.font = `900 ${size}px system-ui, sans-serif`;
-      }
+      ctx.fillStyle = highlight ? '#241a03' : (itemButton && ready ? b.color : '#eef4fb');
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(b.label, b.x, b.y + 1);
+      if (itemButton) {
+        ctx.font = `900 ${Math.max(7, Math.round(b.r * 0.42))}px system-ui, sans-serif`;
+        ctx.fillText(b.label, b.x, b.y - b.r * 0.18);
+        ctx.font = `900 ${Math.max(8, Math.round(b.r * 0.48))}px system-ui, sans-serif`;
+        ctx.fillText(String(count), b.x, b.y + b.r * 0.42);
+        if (using) {
+          const duration = ITEMS[b.id].useDuration || 1.5;
+          const progress = Math.max(0, Math.min(1, 1 - p.useT / duration));
+          ctx.strokeStyle = b.color;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, b.r - 3, -Math.PI / 2, -Math.PI / 2 + TAU * progress);
+          ctx.stroke();
+        }
+      } else {
+        // подпись не должна вылезать за круг: у длинных слов («ОРУЖИЕ») кегль меньше
+        let size = Math.round(b.r * 0.44);
+        ctx.font = `900 ${size}px system-ui, sans-serif`;
+        const maxW = b.r * 1.62;
+        while (size > 6 && ctx.measureText(b.label).width > maxW) {
+          size -= 1;
+          ctx.font = `900 ${size}px system-ui, sans-serif`;
+        }
+        ctx.fillText(b.label, b.x, b.y + 1);
+      }
+      ctx.globalAlpha = 1;
     };
     for (const b of this._activeButtons()) drawBtn(b);
     ctx.restore();

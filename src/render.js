@@ -4,8 +4,57 @@ import { clamp, TAU, rgba, shade, randRange, lerp, formatTime, roundRect } from 
 import { MAP_W, MAP_H } from './mapgen.js';
 import { BUILD_PIECES } from './build.js';
 import { STORM_PHASES } from './game.js';
+import { ITEMS } from './weapons.js';
+import { HERO, heroPalette, skinById } from './skins.js';
+import { drawWeaponSprite } from './weapon-model.js';
 
 const GROUND_SCALE = 0.5;
+const BATTLE_HERO_CACHE = new Map();
+
+/** Один и тот же силуэт из shared/gamedata.json используется в лобби и в бою. */
+function battleHeroSprite(skinId) {
+  const id = skinById(skinId).id;
+  if (BATTLE_HERO_CACHE.has(id)) return BATTLE_HERO_CACHE.get(id);
+  const body = document.createElement('canvas');
+  body.width = HERO.cols;
+  body.height = HERO.rows;
+  const ctx = body.getContext('2d');
+  const palette = heroPalette(skinById(id));
+  (HERO.grid || []).forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x];
+      const color = palette[ch];
+      if (!color || ch === '.') continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  });
+  const flash = document.createElement('canvas');
+  flash.width = HERO.cols;
+  flash.height = HERO.rows;
+  const fctx = flash.getContext('2d');
+  fctx.drawImage(body, 0, 0);
+  fctx.globalCompositeOperation = 'source-in';
+  fctx.fillStyle = '#fff';
+  fctx.fillRect(0, 0, HERO.cols, HERO.rows);
+  fctx.globalCompositeOperation = 'source-over';
+  const sprite = { body, flash };
+  BATTLE_HERO_CACHE.set(id, sprite);
+  return sprite;
+}
+
+function pixelPanel(ctx, x, y, w, h, fill, frame, thickness = 2) {
+  const left = Math.round(x), top = Math.round(y), width = Math.round(w), height = Math.round(h);
+  const cut = 2;
+  ctx.fillStyle = fill;
+  ctx.fillRect(left + cut, top, width - cut * 2, height);
+  ctx.fillRect(left, top + cut, width, height - cut * 2);
+  ctx.fillStyle = frame;
+  ctx.fillRect(left + cut, top, width - cut * 2, thickness);
+  ctx.fillRect(left + cut, top + height - thickness, width - cut * 2, thickness);
+  ctx.fillRect(left, top + cut, thickness, height - cut * 2);
+  ctx.fillRect(left + width - thickness, top + cut, thickness, height - cut * 2);
+}
 
 export class Renderer {
   constructor(canvas) {
@@ -15,6 +64,8 @@ export class Renderer {
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.ground = null;
     this.groundSeed = null;
+    this.propSpriteCache = new Map();
+    this._buildingPropCache = false;
     this.vw = 0;
     this.vh = 0;
     this.time = 0;
@@ -358,11 +409,8 @@ export class Renderer {
         g.lineTo(b.w * s, i * 30 * s);
         g.stroke();
       }
-      // interior furniture blobs
-      g.fillStyle = 'rgba(150,120,92,0.35)';
-      const seedRand = ((b.x * 13 + b.y * 7) % 100) / 100;
-      g.fillRect(b.w * s * 0.15, b.h * s * (0.55 + seedRand * 0.1), 30 * s, 18 * s);
-      g.fillRect(b.w * s * 0.6, b.h * s * 0.18, 22 * s, 22 * s);
+      // Floor stays uncluttered: old translucent furniture patches read as
+      // unexplained floating rectangles in the middle of combat screenshots.
       g.restore();
     }
 
@@ -433,8 +481,8 @@ export class Renderer {
     // lakes shimmer
     this._drawWaterShimmer(ctx, game, view);
 
-    // ground details: zone labels
-    this._drawZoneLabels(ctx, game, view);
+    // Название текущей зоны остаётся под миникартой; большие полупрозрачные
+    // подписи мира убраны, чтобы не закрывать центр игрового поля.
 
     // loot, chests
     this._drawLoot(ctx, game, view);
@@ -611,22 +659,63 @@ export class Renderer {
     ctx.restore();
   }
 
-  _drawZoneLabels(ctx, game, view) {
+  _drawAdrenalineLoot(ctx, item, time, pop = 1) {
+    const pulse = 0.78 + Math.sin(time * 3.6 + (item.bob || 0)) * 0.08;
+    const bob = Math.sin(time * 3 + (item.bob || 0)) * 2.5;
     ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const z of game.map.zones) {
-      if (z.x < view.x - 300 || z.x > view.x + view.w + 300) continue;
-      if (z.y < view.y - 300 || z.y > view.y + view.h + 300) continue;
-      // на снегу зелёная подпись не читается — берём холодный тёмно-синий
-      const winterZone = game.map.season === 'winter' || game.map.season === 'winter_night';
-      ctx.font = '900 34px system-ui, sans-serif';
-      ctx.fillStyle = winterZone ? 'rgba(58,78,110,0.32)' : 'rgba(38,74,50,0.30)';
-      ctx.fillText(z.name.toUpperCase(), z.x, z.y - 10);
-      ctx.font = '800 15px system-ui, sans-serif';
-      ctx.fillStyle = winterZone ? 'rgba(58,78,110,0.24)' : 'rgba(38,74,50,0.22)';
-      ctx.fillText('— ' + z.name.toUpperCase() + ' —', z.x, z.y + 20);
-    }
+    ctx.translate(item.x, item.y + bob - 20 * (1 - pop));
+    ctx.globalAlpha = 0.2 + 0.8 * pop;
+    ctx.scale(pulse * (0.72 + 0.28 * pop), pulse * (0.72 + 0.28 * pop));
+
+    // Тёплое внутреннее свечение и небольшой ромб под предметом.
+    const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 26);
+    glow.addColorStop(0, 'rgba(255,221,128,0.42)');
+    glow.addColorStop(0.48, 'rgba(255,158,67,0.18)');
+    glow.addColorStop(1, 'rgba(255,145,45,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 26, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(17,12,26,0.58)';
+    ctx.beginPath();
+    ctx.ellipse(0, 13, 11, 4.5, 0, 0, TAU);
+    ctx.fill();
+
+    // Объёмная ампула: стеклянная колба, пурпурный раствор, крышка и игла.
+    ctx.rotate(-0.48);
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = '#f5ecff';
+    ctx.beginPath();
+    ctx.moveTo(-3.4, -8);
+    ctx.lineTo(3.4, -8);
+    ctx.lineTo(3.4, 5.8);
+    ctx.quadraticCurveTo(3.4, 8.4, 0, 9.2);
+    ctx.quadraticCurveTo(-3.4, 8.4, -3.4, 5.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#a947dc';
+    ctx.beginPath();
+    ctx.moveTo(-2, 0.2);
+    ctx.lineTo(2, 0.2);
+    ctx.lineTo(2, 5.8);
+    ctx.quadraticCurveTo(2, 7, 0, 7.4);
+    ctx.quadraticCurveTo(-2, 7, -2, 5.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fff8e8';
+    roundRect(ctx, -4.5, -10.5, 9, 3.2, 1.2);
+    ctx.fill();
+    ctx.fillStyle = '#d7c9e8';
+    ctx.fillRect(-2.4, -13, 4.8, 2.6);
+    ctx.beginPath();
+    ctx.moveTo(-1, 9);
+    ctx.lineTo(1, 9);
+    ctx.lineTo(0, 14.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.fillRect(-1.8, -6, 1, 4.5);
+
     ctx.restore();
   }
 
@@ -634,9 +723,17 @@ export class Renderer {
     const t = this.time;
     for (const l of game.loot) {
       if (l.x < view.x || l.x > view.x + view.w || l.y < view.y || l.y > view.y + view.h) continue;
+      const popT = l.popAt == null ? 1 : clamp((t - l.popAt) / 0.36, 0, 1);
+      const pop = popT < 1 ? 1 - Math.pow(1 - popT, 3) : 1;
+      if (l.type === 'item' && l.itemId === 'adrenaline' && !l.taken && !l.expired) {
+        this._drawAdrenalineLoot(ctx, l, t, pop);
+        continue;
+      }
       const bob = Math.sin(t * 3 + l.bob) * 2.5;
       ctx.save();
-      ctx.translate(l.x, l.y + bob);
+      ctx.translate(l.x, l.y + bob - 20 * (1 - pop));
+      ctx.globalAlpha = 0.2 + 0.8 * pop;
+      ctx.scale(0.72 + 0.28 * pop, 0.72 + 0.28 * pop);
       if (l.type === 'weapon') {
         const col = l.weapon.color;
         // glow beam
@@ -652,18 +749,10 @@ export class Renderer {
         ctx.ellipse(0, 12 - bob, 13, 5, 0, 0, TAU);
         ctx.fill();
         ctx.rotate(-0.35 + Math.sin(t * 2 + l.bob) * 0.06);
-        // weapon silhouette
-        ctx.fillStyle = col;
-        ctx.strokeStyle = 'rgba(20,20,30,0.55)';
-        ctx.lineWidth = 1.4;
+        // Один и тот же узнаваемый силуэт используется в руках и в луте.
         const st = l.weapon.stats;
-        const len = st.len * 0.7;
-        roundRect(ctx, -len / 2, -3.2, len, 6.4, 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(-len / 2 + 2, 0, 3, 0, TAU);
-        ctx.fill();
+        const len = Math.max(20, st.len * 0.78);
+        drawWeaponSprite(ctx, l.weapon, -len / 2, 0, len);
         // ammo badge
         ctx.rotate(0.35);
         ctx.fillStyle = 'rgba(10,12,20,0.72)';
@@ -702,6 +791,47 @@ export class Renderer {
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText('+', 0, 0);
+        } else if (l.itemId === 'ammo') {
+          ctx.fillStyle = '#76541f';
+          roundRect(ctx, -10, -7, 20, 14, 3);
+          ctx.fill();
+          ctx.fillStyle = col;
+          roundRect(ctx, -8, -5, 16, 10, 2);
+          ctx.fill();
+          ctx.fillStyle = '#fff5d7';
+          for (const x of [-4, 0, 4]) {
+            ctx.beginPath();
+            ctx.moveTo(x - 1.5, 3);
+            ctx.lineTo(x - 1.5, -1);
+            ctx.lineTo(x, -4);
+            ctx.lineTo(x + 1.5, -1);
+            ctx.lineTo(x + 1.5, 3);
+            ctx.closePath();
+            ctx.fill();
+          }
+        } else if (l.itemId === 'medkit') {
+          // Жёсткий аптечный футляр: светлая кромка, красная крышка и ручка.
+          ctx.fillStyle = shade(col, -0.55);
+          roundRect(ctx, -10, -7, 20, 15, 3);
+          ctx.fill();
+          ctx.fillStyle = '#f4f7fc';
+          roundRect(ctx, -8.5, -6, 17, 13, 2.5);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(24,33,46,0.72)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = shade(col, -0.12);
+          roundRect(ctx, -6.5, -4.6, 13, 9.6, 2);
+          ctx.fill();
+          ctx.fillStyle = shade(col, 0.22);
+          ctx.fillRect(-5.4, -3.7, 10.8, 1.1);
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(-1.45, -2.8, 2.9, 6);
+          ctx.fillRect(-3, -1.25, 6, 2.5);
+          ctx.strokeStyle = '#d6dfec';
+          ctx.lineWidth = 1.4;
+          roundRect(ctx, -3.1, -9, 6.2, 3.2, 1.4);
+          ctx.stroke();
         } else {
           roundRect(ctx, -9, -6, 18, 13, 3);
           ctx.fill();
@@ -719,6 +849,9 @@ export class Renderer {
       if (c.x < view.x || c.x > view.x + view.w || c.y < view.y || c.y > view.y + view.h) continue;
       ctx.save();
       ctx.translate(c.x, c.y);
+      const openedAt = Number.isFinite(c.openedAt) ? c.openedAt : t - 1;
+      const openT = c.opened ? clamp((t - openedAt) / 0.4, 0, 1) : 0;
+      const openEase = 1 - Math.pow(1 - openT, 3);
       if (!c.opened) {
         const pulse = 0.6 + Math.sin(t * 3) * 0.2;
         const grd = ctx.createRadialGradient(0, 0, 0, 0, 0, 40);
@@ -728,11 +861,15 @@ export class Renderer {
         ctx.beginPath();
         ctx.arc(0, 0, 40, 0, TAU);
         ctx.fill();
-        ctx.fillStyle = 'rgba(0,0,0,0.25)';
-        ctx.beginPath();
-        ctx.ellipse(0, 14, 17, 6, 0, 0, TAU);
-        ctx.fill();
-        // chest body
+      } else if (openT < 1) {
+        this._glow(ctx, 0, -5, 38, '#ffd166', 0.42 * (1 - openT));
+      }
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath();
+      ctx.ellipse(0, 14, 17, 6, 0, 0, TAU);
+      ctx.fill();
+
+      if (!c.opened) {
         ctx.fillStyle = '#8b5a2b';
         roundRect(ctx, -17, -12, 34, 24, 4);
         ctx.fill();
@@ -742,20 +879,50 @@ export class Renderer {
         ctx.fillStyle = '#f2c14e';
         ctx.fillRect(-17, -4, 34, 4);
         ctx.fillRect(-4, -12, 8, 24);
+      } else {
+        ctx.fillStyle = '#6b4722';
+        roundRect(ctx, -17, -4, 34, 16, 4);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(24,16,9,0.9)';
+        roundRect(ctx, -12, -5, 24, 9, 2);
+        ctx.fill();
+        if (openT < 1) {
+          ctx.fillStyle = rgba('#ffd166', 0.34 * (1 - openT));
+          roundRect(ctx, -9, -4, 18, 6, 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#c8943a';
+        ctx.fillRect(-14, 3, 4, 8);
+        ctx.fillRect(10, 3, 4, 8);
+        ctx.fillRect(-16, 5, 32, 3);
+      }
+
+      // The lid swings back over 0.4 seconds; no per-frame animation state is needed.
+      ctx.save();
+      ctx.translate(0, -7);
+      ctx.rotate(-1.12 * openEase);
+      ctx.fillStyle = c.opened ? '#6b4722' : '#8b5a2b';
+      roundRect(ctx, -17, -6, 34, 11, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#5a3617';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(-17, -1, 34, 3);
+      ctx.fillRect(-4, -6, 8, 11);
+      ctx.restore();
+
+      ctx.textAlign = 'center';
+      if (!c.opened) {
         ctx.fillStyle = '#ffe9a8';
         roundRect(ctx, -2.5, 2, 5, 6, 1.5);
         ctx.fill();
         ctx.fillStyle = 'rgba(255,255,255,0.85)';
         ctx.font = '900 10px system-ui';
-        ctx.textAlign = 'center';
-        ctx.fillText('F', 0, -22);
-      } else {
-        ctx.fillStyle = '#6b4722';
-        roundRect(ctx, -17, -4, 34, 16, 4);
-        ctx.fill();
+        ctx.fillText('F', 0, -22 + Math.sin(t * 5 + c.x) * 1.2);
+      } else if (openT > 0.65) {
         ctx.fillStyle = '#ffd166';
         ctx.font = '900 11px system-ui';
-        ctx.textAlign = 'center';
         ctx.fillText('пусто', 0, -20);
       }
       ctx.restore();
@@ -871,6 +1038,61 @@ export class Renderer {
     }
   }
 
+  _getPropSprite(prop, game) {
+    if (!['tree', 'rock', 'crate', 'barrel'].includes(prop.kind)
+      || typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+
+    const season = prop.kind === 'rock' ? game.map.season : '';
+    const key = JSON.stringify([prop.kind, prop.r, prop.c, !!prop.snow, season,
+      prop.kind === 'tree' ? (prop.sway ?? 0) : 0]);
+    let sprite = this.propSpriteCache.get(key);
+    if (sprite) {
+      // Недавно использованные спрайты остаются в кэше, а смена карты не даёт
+      // расти ему без ограничений.
+      this.propSpriteCache.delete(key);
+      this.propSpriteCache.set(key, sprite);
+      return sprite;
+    }
+
+    const r = Math.max(1, Number(prop.r) || 1);
+    const tree = prop.kind === 'tree';
+    const marginX = tree ? 2.15 * r + 4 : r + 8;
+    const marginY = tree ? 1.15 * r + 4 : r + 8;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(tree ? 4.3 * r + 8 : 2 * r + 16);
+    canvas.height = Math.ceil(tree ? 3.5 * r + 8 : 2 * r + 16);
+    const spriteCtx = canvas.getContext('2d');
+    if (!spriteCtx) return null;
+
+    try {
+      spriteCtx.translate(marginX, marginY);
+      const cachedProp = {
+        ...prop,
+        x: 0,
+        y: 0,
+        // Повреждение меняется в игре, а его лёгкий hit-flash рисуется отдельно.
+        hp: prop.maxHp ?? prop.hp,
+        maxHp: prop.maxHp ?? prop.hp,
+      };
+      this._buildingPropCache = true;
+      this._drawProps(spriteCtx, { props: [cachedProp], map: game.map },
+        { x: -r - 1, y: -r - 1, w: 2 * r + 2, h: 2 * r + 2 });
+    } catch {
+      return null;
+    } finally {
+      this._buildingPropCache = false;
+    }
+
+    sprite = { canvas, anchorX: marginX, anchorY: marginY };
+    // Ограниченный LRU: спрайты между рендер-кадрами переиспользуются, но
+    // долгие матчи с разными картами/сезонами не накапливают canvas бесконечно.
+    while (this.propSpriteCache.size >= 128) {
+      this.propSpriteCache.delete(this.propSpriteCache.keys().next().value);
+    }
+    this.propSpriteCache.set(key, sprite);
+    return sprite;
+  }
+
   _drawProps(ctx, game, view, minY = null) {
     const t = this.time;
     for (const p of game.props) {
@@ -878,10 +1100,33 @@ export class Renderer {
       if (minY != null && p.y <= minY) continue;
       if (p.x + p.r < view.x || p.x - p.r > view.x + view.w) continue;
       if (p.y + p.r < view.y || p.y - p.r > view.y + view.h) continue;
+      if (!this._buildingPropCache) {
+        const sprite = this._getPropSprite(p, game);
+        if (sprite) {
+          ctx.save();
+          if (p.kind === 'tree') {
+            // Крона и ствол вращаются одной лёгкой амплитудой. Дорогая заливка,
+            // тень и детали дерева уже запечены в спрайте.
+            ctx.translate(p.x, p.y);
+            ctx.rotate(Math.sin(t * 1.4 + (p.sway || 0)) * 0.05);
+            ctx.drawImage(sprite.canvas, -sprite.anchorX, -sprite.anchorY);
+            if (p.hp < p.maxHp) {
+              ctx.fillStyle = 'rgba(255,255,255,0.22)';
+              ctx.beginPath();
+              ctx.arc(0, 0, p.r * 1.1, 0, TAU);
+              ctx.fill();
+            }
+          } else {
+            ctx.drawImage(sprite.canvas, p.x - sprite.anchorX, p.y - sprite.anchorY);
+          }
+          ctx.restore();
+          continue;
+        }
+      }
       ctx.save();
       ctx.translate(p.x, p.y);
       if (p.kind === 'tree') {
-        const sway = Math.sin(t * 1.4 + (p.sway || 0)) * 0.05;
+        const sway = this._buildingPropCache ? 0 : Math.sin(t * 1.4 + (p.sway || 0)) * 0.05;
         // мягкая тень под кроной (радиальная, а не эллипс-плашка)
         ctx.save();
         ctx.translate(p.r * 0.35, p.r * 0.9);
@@ -1028,37 +1273,121 @@ export class Renderer {
           ctx.fill();
         }
       } else if (p.kind === 'crate') {
+        const r = p.r;
         ctx.fillStyle = 'rgba(0,0,0,0.24)';
-        ctx.fillRect(-p.r + 4, -p.r + 6, p.r * 2, p.r * 2);
-        ctx.fillStyle = p.c;
-        ctx.fillRect(-p.r, -p.r, p.r * 2, p.r * 2);
-        ctx.strokeStyle = '#6d4b24';
-        ctx.lineWidth = 2.5;
-        ctx.strokeRect(-p.r, -p.r, p.r * 2, p.r * 2);
+        ctx.fillRect(-r + 4, -r + 6, r * 2, r * 2);
+        // bevelled front plane with a darker right/bottom edge for depth
+        ctx.fillStyle = shade(p.c, -0.42);
         ctx.beginPath();
-        ctx.moveTo(-p.r, -p.r);
-        ctx.lineTo(p.r, p.r);
-        ctx.moveTo(p.r, -p.r);
-        ctx.lineTo(-p.r, p.r);
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(255,255,255,0.12)';
-        ctx.fillRect(-p.r + 2, -p.r + 2, p.r * 2 - 4, 3);
-      } else if (p.kind === 'barrel') {
-        ctx.fillStyle = 'rgba(0,0,0,0.24)';
-        ctx.beginPath();
-        ctx.ellipse(4, 5, p.r * 1.05, p.r * 0.65, 0, 0, TAU);
+        ctx.moveTo(-r, -r + 2);
+        ctx.lineTo(r - 1, -r + 2);
+        ctx.lineTo(r + 3, -r + 6);
+        ctx.lineTo(r + 3, r + 2);
+        ctx.lineTo(r - 1, r - 2);
+        ctx.lineTo(-r, r - 2);
+        ctx.closePath();
         ctx.fill();
-        const g = ctx.createRadialGradient(-3, -3, 1, 0, 0, p.r);
-        g.addColorStop(0, shade(p.c, 0.3));
-        g.addColorStop(1, shade(p.c, -0.25));
+        const wood = ctx.createLinearGradient(-r, -r, r, r);
+        wood.addColorStop(0, shade(p.c, 0.22));
+        wood.addColorStop(0.48, p.c);
+        wood.addColorStop(1, shade(p.c, -0.22));
+        ctx.fillStyle = wood;
+        ctx.fillRect(-r, -r, r * 2 - 3, r * 2 - 3);
+        ctx.strokeStyle = shade(p.c, -0.55);
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(-r, -r, r * 2 - 3, r * 2 - 3);
+        // Three uneven boards and a pair of reinforced diagonal braces.
+        ctx.strokeStyle = 'rgba(73,47,25,0.58)';
+        ctx.lineWidth = 1.1;
+        for (const x of [-r * 0.34, r * 0.34]) {
+          ctx.beginPath();
+          ctx.moveTo(x, -r + 4);
+          ctx.lineTo(x + (x < 0 ? 1.2 : -1.2), r - 5);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = shade(p.c, -0.48);
+        ctx.lineWidth = Math.max(2.4, r * 0.12);
+        ctx.beginPath();
+        ctx.moveTo(-r + 3, -r + 3);
+        ctx.lineTo(r - 5, r - 5);
+        ctx.moveTo(r - 5, -r + 3);
+        ctx.lineTo(-r + 3, r - 5);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,225,174,0.32)';
+        ctx.lineWidth = Math.max(0.8, r * 0.035);
+        ctx.beginPath();
+        ctx.moveTo(-r + 4, -r + 3);
+        ctx.lineTo(r - 6, r - 6);
+        ctx.moveTo(r - 6, -r + 3);
+        ctx.lineTo(-r + 4, r - 6);
+        ctx.stroke();
+        // Small metal corner plates and nail heads make it read as a crate, not a tile.
+        ctx.fillStyle = '#778394';
+        for (const [x, y] of [[-r + 3, -r + 3], [r - 8, -r + 3], [-r + 3, r - 8], [r - 8, r - 8]]) {
+          roundRect(ctx, x, y, 5, 5, 1.2);
+          ctx.fill();
+          ctx.fillStyle = '#d4dce5';
+          ctx.beginPath();
+          ctx.arc(x + 2.5, y + 2.5, 0.9, 0, TAU);
+          ctx.fill();
+          ctx.fillStyle = '#778394';
+        }
+        ctx.fillStyle = 'rgba(255,255,255,0.22)';
+        ctx.fillRect(-r + 2, -r + 2, r * 1.2, 2);
+      } else if (p.kind === 'barrel') {
+        const r = p.r;
+        ctx.fillStyle = 'rgba(0,0,0,0.24)';
+        ctx.beginPath();
+        ctx.ellipse(4, 5, r * 1.05, r * 0.65, 0, 0, TAU);
+        ctx.fill();
+        const g = ctx.createRadialGradient(-r * 0.3, -r * 0.34, 1, 0, 0, r * 1.08);
+        g.addColorStop(0, shade(p.c, 0.34));
+        g.addColorStop(0.48, p.c);
+        g.addColorStop(1, shade(p.c, -0.34));
         ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(0, 0, p.r, 0, TAU);
+        ctx.arc(0, 0, r, 0, TAU);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(30,36,44,0.7)';
-        ctx.lineWidth = 2;
+        // Top rim, inset lid, and concentric steel hoops.
+        ctx.strokeStyle = 'rgba(22,28,36,0.85)';
+        ctx.lineWidth = Math.max(2, r * 0.1);
         ctx.beginPath();
-        ctx.arc(0, 0, p.r * 0.55, 0, TAU);
+        ctx.arc(0, 0, r * 0.86, 0, TAU);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(198,211,225,0.68)';
+        ctx.lineWidth = Math.max(0.8, r * 0.035);
+        ctx.beginPath();
+        ctx.arc(-r * 0.02, -r * 0.02, r * 0.78, 0, TAU);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(35,43,54,0.72)';
+        ctx.lineWidth = Math.max(1.4, r * 0.07);
+        for (const k of [0.48, 0.68]) {
+          ctx.beginPath();
+          ctx.arc(0, 0, r * k, Math.PI * 1.05, Math.PI * 1.95);
+          ctx.stroke();
+        }
+        // Lid seams and the bung plug.
+        ctx.strokeStyle = 'rgba(25,31,39,0.48)';
+        ctx.lineWidth = Math.max(0.7, r * 0.025);
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * TAU;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * r * 0.24, Math.sin(a) * r * 0.24);
+          ctx.lineTo(Math.cos(a) * r * 0.7, Math.sin(a) * r * 0.7);
+          ctx.stroke();
+        }
+        ctx.fillStyle = shade(p.c, -0.42);
+        ctx.beginPath();
+        ctx.arc(r * 0.2, -r * 0.12, Math.max(2, r * 0.13), 0, TAU);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(225,235,245,0.75)';
+        ctx.beginPath();
+        ctx.arc(r * 0.2, -r * 0.12, Math.max(0.8, r * 0.045), 0, TAU);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+        ctx.lineWidth = Math.max(0.8, r * 0.035);
+        ctx.beginPath();
+        ctx.arc(-r * 0.13, -r * 0.14, r * 0.64, -2.55, -1.15);
         ctx.stroke();
       }
       ctx.restore();
@@ -1160,57 +1489,33 @@ export class Renderer {
     const r = ghost.rect;
     ctx.save();
     const col = ghost.ok ? '#7CFFA0' : '#FF6B6B';
-    // Призрак постройки — не плотный цветной квадрат, а лёгкая подсветка
-    // (12 %) и пунктирная пиксельная рамка: клетку видно, обзор она не закрывает.
-    ctx.globalAlpha = 0.12;
-    ctx.fillStyle = col;
-    if (ghost.piece === 'wall') {
-      roundRect(ctx, r.x + 3, r.y + 3, r.w - 6, r.h - 6, 4);
-      ctx.fill();
-    } else if (ghost.piece === 'ramp') {
-      ctx.translate(r.x + r.w / 2, r.y + r.h / 2);
-      ctx.rotate(((ghost.rot || 0) * Math.PI) / 2);
-      ctx.beginPath();
-      ctx.moveTo(-r.w / 2 + 4, r.h / 2 - 4);
-      ctx.lineTo(r.w / 2 - 4, r.h / 2 - 4);
-      ctx.lineTo(r.w / 2 - 4, -r.h / 2 + 4);
-      ctx.closePath();
-      ctx.fill();
-      ctx.globalAlpha = 0.85;
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.restore();
-      return;
-    }
-    ctx.globalAlpha = 0.9;
+    // Только четыре уголка: без заливки и полной рамки, чтобы в центре
+    // экрана больше не появлялся полупрозрачный прямоугольник.
+    ctx.globalAlpha = 0.92;
     ctx.strokeStyle = col;
-    ctx.lineWidth = 2;
-    // «пиксельный» пунктир: короткие штрихи по сторонам клетки
-    const dash = 7, gap = 5;
-    for (let d = 0; d < r.w; d += dash + gap) {
-      const len = Math.min(dash, r.w - d);
-      ctx.beginPath();
-      ctx.moveTo(r.x + d, r.y); ctx.lineTo(r.x + d + len, r.y);
-      ctx.moveTo(r.x + d, r.y + r.h); ctx.lineTo(r.x + d + len, r.y + r.h);
-      ctx.stroke();
-    }
-    for (let d = 0; d < r.h; d += dash + gap) {
-      const len = Math.min(dash, r.h - d);
-      ctx.beginPath();
-      ctx.moveTo(r.x, r.y + d); ctx.lineTo(r.x, r.y + d + len);
-      ctx.moveTo(r.x + r.w, r.y + d); ctx.lineTo(r.x + r.w, r.y + d + len);
-      ctx.stroke();
-    }
-    // уголки — ярче, чтобы клетка читалась с первого взгляда
-    const c = 9;
     ctx.lineWidth = 2.5;
+    ctx.lineCap = 'butt';
+    const c = Math.min(12, r.w * 0.22, r.h * 0.22);
     for (const [ox, oy, sx, sy] of [[0, 0, 1, 1], [r.w, 0, -1, 1], [0, r.h, 1, -1], [r.w, r.h, -1, -1]]) {
       ctx.beginPath();
       ctx.moveTo(r.x + ox + sx * c, r.y + oy);
       ctx.lineTo(r.x + ox, r.y + oy);
       ctx.lineTo(r.x + ox, r.y + oy + sy * c);
       ctx.stroke();
+    }
+    if (ghost.piece === 'ramp') {
+      ctx.save();
+      ctx.translate(r.x + r.w / 2, r.y + r.h / 2);
+      ctx.rotate(((ghost.rot || 0) * Math.PI) / 2);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-r.w * 0.28, r.h * 0.28);
+      ctx.lineTo(r.w * 0.28, -r.h * 0.28);
+      ctx.lineTo(r.w * 0.14, -r.h * 0.28);
+      ctx.moveTo(r.w * 0.28, -r.h * 0.28);
+      ctx.lineTo(r.w * 0.28, -r.h * 0.14);
+      ctx.stroke();
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -1240,6 +1545,35 @@ export class Renderer {
       ctx.fill();
       ctx.restore();
 
+      // A short directional streak makes the dash readable without spawning
+      // extra particles or allocating an off-screen surface every frame.
+      if (p.dashT > 0) {
+        const k = clamp(p.dashT / 0.16, 0, 1);
+        const length = 24 + 28 * k;
+        ctx.save();
+        ctx.rotate(p.dashAng);
+        const streak = ctx.createLinearGradient(-length, 0, -5, 0);
+        streak.addColorStop(0, 'rgba(92,178,255,0)');
+        streak.addColorStop(0.72, `rgba(92,178,255,${0.48 * k})`);
+        streak.addColorStop(1, `rgba(225,248,255,${0.84 * k})`);
+        ctx.strokeStyle = streak;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 14 * k;
+        ctx.beginPath();
+        ctx.moveTo(-length, 0);
+        ctx.lineTo(-7, 0);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(230,248,255,${0.72 * k})`;
+        ctx.lineWidth = Math.max(1, 3 * k);
+        ctx.beginPath();
+        ctx.moveTo(-length * 0.76, -5);
+        ctx.lineTo(-9, -5);
+        ctx.moveTo(-length * 0.64, 5);
+        ctx.lineTo(-9, 5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // build indicator
       if (p.buildMode) {
         ctx.strokeStyle = 'rgba(255,190,80,0.9)';
@@ -1265,43 +1599,40 @@ export class Renderer {
         ctx.restore();
       }
 
+      // В бою и в лобби рисуется один силуэт из shared/gamedata.json.
+      // Поворот направляет шлем героя по курсу прицела, а не меняет его форму.
+      const hero = battleHeroSprite(p.skinId);
+      const spriteH = p.r * 2.25;
+      const spriteW = spriteH * HERO.cols / HERO.rows;
+      const spriteBox = [-spriteW / 2, -spriteH / 2, spriteW, spriteH];
       ctx.save();
-      ctx.rotate(p.angle);
+      ctx.rotate(p.angle + Math.PI / 2);
+      const smoothing = ctx.imageSmoothingEnabled;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(hero.body, ...spriteBox);
+      if (p.hurtT > 0) {
+        ctx.globalAlpha = Math.min(1, Math.max(0, p.hurtT) * 0.9);
+        ctx.drawImage(hero.flash, ...spriteBox);
+      }
+      ctx.imageSmoothingEnabled = smoothing;
+      ctx.restore();
 
-      // weapon under arms
+      // Оружие лежит поверх спрайта и следует тому же углу прицеливания.
       const w = p.weapon;
       if (w) {
         const st = w.stats;
-        const kick = Math.max(0, 1 - (p.fireCd / Math.max(0.001, w.fireDelay)) * 0.4);
         ctx.save();
+        ctx.rotate(p.angle);
         ctx.translate(st.sx - (p.reloading ? 4 : 0), st.sy - 1);
-        ctx.fillStyle = '#2b3240';
-        roundRect(ctx, -6, -3.2, st.len + 6, 6.4, 2);
-        ctx.fill();
-        ctx.fillStyle = w.color;
-        roundRect(ctx, st.len * 0.2, -2.4, st.len * 0.55, 4.2, 1.5);
-        ctx.fill();
-        ctx.fillStyle = '#20262f';
-        roundRect(ctx, -4, 0, 6, 7, 2);
-        ctx.fill();
+        drawWeaponSprite(ctx, w, -6, 0, st.len + 6);
         ctx.restore();
       }
 
-      // arms
-      ctx.strokeStyle = shade(p.skin[0], -0.35);
-      ctx.lineWidth = 6;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-2, -8);
-      ctx.lineTo(w ? w.stats.sx - 4 : 16, -4);
-      ctx.moveTo(-2, 8);
-      ctx.lineTo(w ? w.stats.sx - 6 : 14, 4);
-      ctx.stroke();
-
-      // pickaxe in hands
+      // Кирка остаётся в руках, но не подменяет форму бойца.
       if (!p.buildMode && p.picking === 'pickaxe' && !p.isBot) {
         const swing = p.swingT > 0 ? Math.sin((1 - p.swingT) * Math.PI) * 0.7 : 0;
         ctx.save();
+        ctx.rotate(p.angle);
         ctx.translate(24, 0);
         ctx.rotate(swing - 0.2);
         ctx.strokeStyle = '#8a5a33';
@@ -1320,80 +1651,6 @@ export class Renderer {
         ctx.fill();
         ctx.restore();
       }
-
-      ctx.restore();
-
-      // тело: костюм с капюшоном, поясом и наплечниками — читается даже мелко
-      const grd = ctx.createRadialGradient(-5, -6, 2, 0, 0, p.r + 3);
-      grd.addColorStop(0, shade(p.skin[0], 0.38));
-      grd.addColorStop(0.62, p.skin[0]);
-      grd.addColorStop(1, shade(p.skin[0], -0.32));
-      ctx.fillStyle = grd;
-      ctx.beginPath();
-      ctx.arc(0, 0, p.r, 0, TAU);
-      ctx.fill();
-      // наплечники: тёмные сегменты по бокам корпуса
-      ctx.fillStyle = shade(p.skin[0], -0.42);
-      ctx.beginPath();
-      ctx.ellipse(0, -p.r * 0.72, p.r * 0.62, p.r * 0.26, 0, 0, TAU);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(0, p.r * 0.72, p.r * 0.56, p.r * 0.22, 0, 0, TAU);
-      ctx.fill();
-      // пояс с пряжкой
-      ctx.strokeStyle = shade(p.skin[1] || p.skin[0], -0.25);
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(-p.r * 0.9, p.r * 0.18);
-      ctx.lineTo(p.r * 0.9, p.r * 0.18);
-      ctx.stroke();
-      ctx.fillStyle = isYou ? '#ffd166' : '#c8d0da';
-      ctx.fillRect(-1.8, p.r * 0.05, 3.6, 5.6);
-      // капюшон: тёмная дуга у затылка
-      ctx.fillStyle = shade(p.skin[1] || p.skin[0], -0.15);
-      ctx.beginPath();
-      ctx.arc(-p.r * 0.42, 0, p.r * 0.6, Math.PI * 0.62, Math.PI * 1.38);
-      ctx.fill();
-      ctx.lineWidth = 2.4;
-      ctx.strokeStyle = isYou ? '#ffffff' : shade(p.skin[0], -0.45);
-      ctx.stroke();
-      // объём: контровой свет сверху-слева и глянцевый блик
-      ctx.save();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(255,255,255,0.42)';
-      ctx.beginPath();
-      ctx.arc(0, 0, p.r - 1.2, Math.PI * 1.02, Math.PI * 1.62);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.beginPath();
-      ctx.ellipse(-p.r * 0.34, -p.r * 0.42, p.r * 0.42, p.r * 0.26, -0.6, 0, TAU);
-      ctx.fill();
-      ctx.restore();
-
-      // backpack
-      ctx.save();
-      ctx.rotate(p.angle);
-      ctx.fillStyle = shade(p.skin[1] || p.skin[0], -0.1);
-      roundRect(ctx, -p.r - 3, -7, 9, 14, 3);
-      ctx.fill();
-      // visor
-      ctx.fillStyle = '#1c2430';
-      ctx.beginPath();
-      ctx.arc(p.r * 0.35, 0, p.r * 0.62, -0.85, 0.85);
-      ctx.arc(p.r * 0.1, 0, p.r * 0.5, 0.85, -0.85, true);
-      ctx.fill();
-      ctx.fillStyle = isYou ? 'rgba(140,220,255,0.9)' : 'rgba(255,190,120,0.75)';
-      ctx.beginPath();
-      ctx.arc(p.r * 0.42, 0, p.r * 0.3, -0.6, 0.6);
-      ctx.fill();
-      // white flash while hurt
-      if (p.hurtT > 0) {
-        ctx.fillStyle = `rgba(255,255,255,${Math.max(0, p.hurtT) * 0.9})`;
-        ctx.beginPath();
-        ctx.arc(0, 0, p.r, 0, TAU);
-        ctx.fill();
-      }
-      ctx.restore();
 
       // health bar above heads (bots)
       if (!isYou) {
@@ -1421,6 +1678,15 @@ export class Renderer {
         ctx.beginPath();
         ctx.arc(0, 0, p.r + 5, 0, TAU);
         ctx.stroke();
+      }
+      if (p.adrenalineT > 0) {
+        ctx.strokeStyle = rgba(ITEMS.adrenaline.color, 0.9);
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(0, 0, p.r + 8, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
       }
 
       // storm shimmer on player
@@ -1659,8 +1925,12 @@ export class Renderer {
       goal = 'B — режим стройки, поставь укрытие';
     } else if (p.ammo <= 10 && p.weapon && p.weapon.ammo <= 3) {
       goal = 'патроны на нуле — ищи жёлтые ящики или сундуки';
+    } else if (p.hp < 45 && !p.inStorm && (p.items?.medkit || 0) > 0) {
+      goal = 'мало здоровья: G — использовать аптечку';
     } else if (p.hp < 45 && !p.inStorm) {
-      goal = 'мало здоровья: F у аптечки или сундука';
+      goal = 'мало здоровья: подними аптечку клавишей F, затем G';
+    } else if (p.shield < 20 && (p.items?.shield || 0) > 0) {
+      goal = 'мало щита: H — использовать щит';
     }
     if (!goal) return;
     ctx.save();
@@ -1951,12 +2221,14 @@ export class Renderer {
       const active = s.type === 'build' ? p.buildMode
         : (s.type === 'weapon' ? (!p.buildMode && p.picking === 'weapon' && (p.slot ?? 0) === s.idx)
           : (!p.buildMode && p.picking === s.type));
-      ctx.fillStyle = active ? 'rgba(255,210,120,0.28)' : 'rgba(12,18,28,0.62)';
-      roundRect(ctx, x, y0, slot, slot, 12);
-      ctx.fill();
-      ctx.lineWidth = active ? 2.5 : 1.4;
-      ctx.strokeStyle = active ? '#ffd166' : 'rgba(255,255,255,0.18)';
-      ctx.stroke();
+      // Та же индиго-палитра, что и у пиксельной панели на ПК.
+      pixelPanel(ctx, x, y0, slot, slot,
+        active ? 'rgba(32,50,104,0.96)' : 'rgba(24,38,80,0.96)',
+        active ? '#ffd166' : 'rgba(43,66,120,0.98)', active ? 3 : 2);
+      if (active) {
+        ctx.fillStyle = 'rgba(255,209,102,0.10)';
+        ctx.fillRect(x + 3, y0 + 3, slot - 6, 9);
+      }
 
       if (s.type === 'pickaxe') {
         ctx.strokeStyle = '#c9d2dc';
@@ -1993,7 +2265,7 @@ export class Renderer {
           // ammo
           ctx.fillStyle = '#e6edf5';
           ctx.font = '900 12px system-ui, sans-serif';
-          ctx.fillText(`${w.ammo}/${w.magSize}`, x + slot / 2, y0 + slot - 12);
+          ctx.fillText(`${w.ammo}/${p.ammo ?? 0}`, x + slot / 2, y0 + slot - 12);
         } else {
           ctx.fillStyle = 'rgba(255,255,255,0.35)';
           ctx.font = '800 11px system-ui, sans-serif';
@@ -2030,10 +2302,9 @@ export class Renderer {
         ctx.fillText(BUILD_PIECES[p.buildPiece].label.toUpperCase(), x + slot / 2, y0 + 56);
       }
 
-      // key badge
-      ctx.fillStyle = 'rgba(255,255,255,0.14)';
-      roundRect(ctx, x + slot - 20, y0 + 4, 16, 15, 4);
-      ctx.fill();
+      // квадратный пиксельный бейдж клавиши
+      pixelPanel(ctx, x + slot - 20, y0 + 4, 16, 15,
+        'rgba(7,12,24,0.96)', 'rgba(43,66,120,0.95)', 1);
       ctx.fillStyle = '#dfe7f0';
       ctx.font = '900 10px system-ui, sans-serif';
       ctx.fillText(s.key, x + slot - 12, y0 + 12);
@@ -2053,8 +2324,8 @@ export class Renderer {
     ctx.textAlign = 'center';
     const pills = [
       [p.mats, 'МАТЕРИАЛЫ', '#ffd166'],
-      [p.items ? (p.items.medkit || 0) : 0, 'АПТЕЧКИ', '#7ef0a4'],
-      [p.items ? (p.items.shield || 0) : 0, 'ЩИТЫ', '#8ec6ff'],
+      [p.items ? (p.items.medkit || 0) : 0, 'АПТЕЧКИ · G', '#7ef0a4'],
+      [p.items ? (p.items.shield || 0) : 0, 'ЩИТЫ · H', '#8ec6ff'],
     ];
     for (let i = 0; i < 3; i++) {
       const sx = x0 + segW * i + segW / 2;
@@ -2080,7 +2351,20 @@ export class Renderer {
       ctx.font = '800 12px system-ui, sans-serif';
       ctx.fillText(`${p.weapon.name} · ${p.weapon.rarityLabel}`, this.vw / 2, y0 - 12);
     }
-    if (p.reloading) {
+    if (p.useT > 0 && p.useKind) {
+      const spec = ITEMS[p.useKind] || {};
+      const duration = spec.useDuration || 1.5;
+      const k = 1 - p.useT / duration;
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.fillText(`ИСПОЛЬЗУЕТСЯ: ${(spec.name || p.useKind).toUpperCase()}`, this.vw / 2, y0 - 34);
+      ctx.fillStyle = 'rgba(255,255,255,0.2)';
+      roundRect(ctx, this.vw / 2 - 60, y0 - 26, 120, 4, 2);
+      ctx.fill();
+      ctx.fillStyle = spec.color || '#7ef0a4';
+      roundRect(ctx, this.vw / 2 - 60, y0 - 26, 120 * clamp(k, 0, 1), 4, 2);
+      ctx.fill();
+    } else if (p.reloading) {
       ctx.fillStyle = 'rgba(255,255,255,0.85)';
       ctx.font = '800 11px system-ui, sans-serif';
       const k = 1 - p.reloadT / Math.max(0.001, p.weapon.reloadTime);
@@ -2099,8 +2383,7 @@ export class Renderer {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const w = p.weapon ? p.weapon.magSize : 0;
-    const label = p.weapon ? `${p.weapon.ammo} / ${w}` : '—';
+    const label = p.weapon ? `${p.weapon.ammo} / ${p.ammo ?? 0}` : '—';
     ctx.fillStyle = 'rgba(12,18,28,0.62)';
     roundRect(ctx, this.vw / 2 - 96, this.vh - 54, 192, 38, 12);
     ctx.fill();

@@ -7,6 +7,7 @@ import {
   settings, MODES, DIFFICULTIES, QUALITY, FPS_LIMITS, MAPS, SEASONS,
 } from './settings.js';
 import { SKIN_LIST, skinById, heroSVG } from './skins.js';
+import { syncSoundButton } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -631,6 +632,6 @@ export class MenuUI {
     setBadge('badge-map', (map.label || '').toUpperCase());
     const seasonTag = $('map-season');
     if (seasonTag) seasonTag.textContent = season.label;
-    if ($('sound-btn')) $('sound-btn').textContent = v.muted || v.volume === 0 ? '🔇' : '🔊';
+    syncSoundButton($('sound-btn'), v.muted || v.volume === 0);
   }
 }

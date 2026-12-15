@@ -3,7 +3,7 @@
 // loot spots, chests and 9 named zones.
 
 import { mulberry32, randInt, chance, clamp } from './utils.js';
-import { WEAPONS, GUN_IDS, RARITIES } from './weapons.js';
+import { WEAPONS, GUN_IDS, RARITIES, ITEMS, LOOT_TABLE } from './weapons.js';
 
 export const MAP_W = 3400;
 export const MAP_H = 3400;
@@ -235,22 +235,45 @@ function distToSeg(px, py, x1, y1, x2, y2) {
   return Math.hypot(px - (x1 + dx * t), py - (y1 + dy * t));
 }
 
-// A ground item that can be picked up.
-export function rollLoot(forceRarity = null, extraLuck = false) {
-  const roll = Math.random();
-  if (roll < 0.09) {
-    // consumable
-    const med = Math.random() < 0.5;
-    return {
-      type: 'item', id: med ? 'medkit' : 'shield',
-      name: med ? 'Аптечка' : 'Щит',
-      color: med ? '#ff5f6d' : '#59a8ff',
-      count: 1,
-    };
+// A ground item can be a weapon, a consumable, ammo, or a short-lived boost.
+function weightedId(weights, fallback) {
+  const entries = Object.entries(weights || {}).filter(([id, weight]) => ITEMS[id] && weight > 0);
+  const total = entries.reduce((sum, [, weight]) => sum + weight, 0);
+  if (!total) return fallback;
+  let roll = Math.random() * total;
+  for (const [id, weight] of entries) {
+    roll -= weight;
+    if (roll <= 0) return id;
   }
-  const rarityPick = forceRarity || rollRarityId(extraLuck);
-  const id = GUN_IDS[(Math.random() * GUN_IDS.length) | 0];
-  return { type: 'weapon', id, rarity: rarityPick };
+  return entries.at(-1)[0];
+}
+
+function groundItemData(id) {
+  const item = ITEMS[id];
+  if (!item) return null;
+  return id === 'ammo'
+    ? { type: 'ammo', id, name: item.name, color: item.color, amount: item.amount }
+    : { type: 'item', id, name: item.name, color: item.color, amount: item.amount };
+}
+
+export function rollLoot(forceRarity = null, extraLuck = false) {
+  const weights = LOOT_TABLE.weights || {};
+  const total = Object.values(weights).reduce((sum, weight) => sum + weight, 0);
+  let roll = Math.random() * (total || 1);
+  for (const [kind, weight] of Object.entries(weights)) {
+    roll -= weight;
+    if (roll > 0) continue;
+    if (kind === 'weapon') {
+      const rarityPick = forceRarity || rollRarityId(extraLuck);
+      const id = GUN_IDS[(Math.random() * GUN_IDS.length) | 0];
+      return { type: 'weapon', id, rarity: rarityPick };
+    }
+    const id = kind === 'consumable'
+      ? weightedId(LOOT_TABLE.consumables, 'medkit')
+      : kind;
+    return groundItemData(id) || groundItemData('medkit');
+  }
+  return { type: 'weapon', id: GUN_IDS[0], rarity: forceRarity || 'common' };
 }
 
 function rollRarityId(lucky) {
@@ -270,14 +293,13 @@ function rollRarityId(lucky) {
   return 'common';
 }
 
-// Chests always pay out something decent.
+// Chests guarantee a weapon and a second useful drop, now data-driven too.
 export function rollChestLoot() {
-  const out = [];
-  const lucky = true;
-  out.push({ type: 'weapon', id: GUN_IDS[(Math.random() * GUN_IDS.length) | 0], rarity: rollRarityId(lucky) });
-  if (Math.random() < 0.6) out.push({ type: 'item', id: 'shield', name: 'Щит', color: '#59a8ff', count: 1 });
-  else out.push({ type: 'item', id: 'medkit', name: 'Аптечка', color: '#ff5f6d', count: 1 });
-  return out;
+  const id = weightedId(LOOT_TABLE.chestSecondary, 'shield');
+  return [
+    { type: 'weapon', id: GUN_IDS[(Math.random() * GUN_IDS.length) | 0], rarity: rollRarityId(true) },
+    groundItemData(id) || groundItemData('shield'),
+  ];
 }
 
 export { ZONE_NAMES };

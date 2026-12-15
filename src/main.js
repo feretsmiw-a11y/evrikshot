@@ -1,7 +1,7 @@
 import { Game } from './game.js';
 import { Renderer } from './render.js';
 import { Input } from './input.js';
-import { UI } from './ui.js';
+import { UI, syncSoundButton } from './ui.js';
 import { sfx } from './audio.js';
 import { TouchControls } from './touch.js';
 import { buildFavicons, iconPNG } from './icons.js';
@@ -11,6 +11,7 @@ import { registerServiceWorker, injectManifest, setupInstallPrompt, isIOS, isSta
 import { settings } from './settings.js';
 import { MenuUI } from './menu.js';
 import { playIntro } from './intro.js';
+import { scheduleNextFrame as scheduleCappedFrame } from './frame-scheduler.js';
 
 const canvas = document.getElementById('game');
 const renderer = new Renderer(canvas);
@@ -216,15 +217,16 @@ const menu = new MenuUI({
   onPlay: () => {},
   onBack: () => ui.showState('menu'),
 });
-document.getElementById('menu').addEventListener('pointerdown', () => sfx.init(), { once: true });
-
-document.getElementById('play-btn').addEventListener('click', startGame);
-document.getElementById('result-menu-btn').addEventListener('click', () => {
+function returnToMenuFromResult() {
   ui.showState('menu');
   game.reset();
   ui.buildBestLabel();
   menu.refresh();
-});
+}
+document.getElementById('menu').addEventListener('pointerdown', () => sfx.init(), { once: true });
+
+document.getElementById('play-btn').addEventListener('click', startGame);
+document.getElementById('result-menu-btn').addEventListener('click', returnToMenuFromResult);
 // Клик по фону победы — статистика сразу, не дожидаясь десяти секунд.
 document.getElementById('result').addEventListener('click', (e) => {
   if (game.state === 'won' && e.target.id !== 'result-btn' && e.target.id !== 'result-menu-btn') {
@@ -232,14 +234,12 @@ document.getElementById('result').addEventListener('click', (e) => {
   }
 });
 document.getElementById('result-btn').addEventListener('click', () => {
-  // Сначала «Ещё раз», если статистика уже показана, иначе — просто раскрыть её.
+  // Первый клик во время кульминации открывает итоги; следующий сразу начинает матч.
   if (game.state === 'won' && ui.els.resultBody?.classList.contains('waiting')) {
     ui.revealStats();
     return;
   }
-  ui.showState('menu');
-  game.reset();
-  ui.buildBestLabel();
+  startGame();
 });
 
 // ------------------------------------------------------------------ пауза
@@ -350,10 +350,11 @@ document.getElementById('pause-settings-done').addEventListener('click', () => {
   menu.apply();
   menu.setTab('play');
 });
-document.getElementById('sound-btn').addEventListener('click', () => {
+const soundBtn = document.getElementById('sound-btn');
+soundBtn?.addEventListener('click', () => {
   const muted = settings.toggle('muted');
   sfx.setMuted(muted);
-  document.getElementById('sound-btn').textContent = muted ? '🔇' : '🔊';
+  syncSoundButton(soundBtn, muted || settings.get('volume') === 0);
 });
 
 window.addEventListener('keydown', (e) => {
@@ -362,17 +363,15 @@ window.addEventListener('keydown', (e) => {
       ui.revealStats();       // сначала показать статистику, только потом — «ещё раз»
       return;
     }
-    if (game.state === 'menu') startGame();
-    else if (game.state === 'won' || game.state === 'dead') {
-      ui.showState('menu');
-      game.reset();
-      ui.buildBestLabel();
-    }
+    if (game.state === 'menu' || game.state === 'won' || game.state === 'dead') startGame();
     return;
   }
   if (e.code === 'Escape' || e.code === 'KeyP') {
     if (game.state === 'paused') togglePause(false);
     else if (game.state === 'playing') togglePause(true);
+    else if (e.code === 'Escape' && (game.state === 'won' || game.state === 'dead')) {
+      returnToMenuFromResult();
+    }
   }
 });
 
@@ -382,9 +381,7 @@ window.__evrikBack = () => {
   if (game.state === 'playing') { togglePause(true); return 'handled'; }
   if (game.state === 'paused') { togglePause(false); return 'handled'; }
   if (game.state === 'won' || game.state === 'dead') {
-    ui.showState('menu');
-    game.reset();
-    ui.buildBestLabel();
+    returnToMenuFromResult();
     return 'handled';
   }
   return 'exit';
@@ -395,26 +392,7 @@ let last = performance.now();
 let acc = 0;
 const STEP = 1 / 60;
 let fpsSmooth = 60;
-let nextFrameAt = 0;          // ограничитель кадра из настроек
-let displayInterval = 1000 / 60;  // измеренная герцовка экрана (мс на кадр)
-
-/** Оценка герцовки экрана: короткий зонд на rAF, без отрисовки. */
-(function probeRefreshRate() {
-  if (typeof requestAnimationFrame !== 'function') return;
-  const samples = [];
-  let prev = 0;
-  const tick = (t) => {
-    if (prev) samples.push(t - prev);
-    prev = t;
-    if (samples.length < 30) requestAnimationFrame(tick);
-    else {
-      const sorted = samples.slice(5).sort((a, b) => a - b);
-      const median = sorted[Math.floor(sorted.length / 2)];
-      if (median > 2 && median < 60) displayInterval = median;
-    }
-  };
-  requestAnimationFrame(tick);
-})();
+let nextFrameAt = 0;          // целевой момент следующего кадра из настроек
 let slowFrames = 0;           // счётчик просадок для авто-качества
 
 /** Авто-качество: при длительной просадке fps сами снижаем детализацию. */
@@ -470,8 +448,10 @@ function frame(now) {
   if (game.state === 'won' || game.state === 'dead') {
     if (!ui._resultShown) {
       ui._resultShown = true;
-      ui.showResult(game);
+      // Сначала открываем слой результата, затем запускаем CSS-сцену на нём:
+      // так анимации гарантированно перезапускаются и после повторного матча.
       ui.showState(game.state);
+      ui.showResult(game);
     }
   } else {
     ui._resultShown = false;
@@ -496,39 +476,16 @@ function frame(now) {
   scheduleNextFrame(now);
 }
 
-/**
- * Планирование следующего кадра под выбранный лимит.
- *
- * Прошлая версия звала requestAnimationFrame и «ждала» до нужного момента —
- * но rAF идёт с частотой экрана (обычно 60), поэтому лимит 120 физически не
- * мог дать больше 60 кадров, а выбор «120» выглядел сломанным. Теперь:
- *  • ограничения нет        → сразу requestAnimationFrame (по герцовке);
- *  • лимит выше герцовки    → requestAnimationFrame, ограничивать нечего;
- *  • лимит 60 и ниже        → setTimeout на точный интервал + rAF после него,
- *                             чтобы кадр совпал с вертикальной синхронизацией.
- */
+/** Планирует кадр под настройку, сохраняя вертикальную синхронизацию браузера. */
 function scheduleNextFrame(now) {
-  const limit = settings.fpsLimitValue;
-  if (!limit) {
-    nextFrameAt = 0;
-    requestAnimationFrame(frame);
-    return;
-  }
-  const interval = 1000 / limit;
-  const target = Math.max(now + 0.1, nextFrameAt || now + interval);
-  nextFrameAt = target + interval;
-  const wait = target - now;
-  // rAF сам идёт не чаще герцовки экрана. Если лимит выше неё (120 на 60 Гц),
-  // ждать rAF бессмысленно — кадры выходили ровно 60, и выбор «120» выглядел
-  // сломанным. В этом случае шагаем таймером: реально 120 кадров в секунду.
-  const aboveRefresh = interval < displayInterval * 0.92;
-  const run = aboveRefresh
-    ? () => frame(performance.now())
-    : () => requestAnimationFrame(frame);
-  // запас 2 мс: дорога до кадра (таймер + rAF) сама стоит времени
-  if (wait > 1) setTimeout(run, wait - 1);
-  else if (aboveRefresh) setTimeout(run, 0);
-  else requestAnimationFrame(frame);
+  nextFrameAt = scheduleCappedFrame({
+    frame,
+    now,
+    limit: settings.fpsLimitValue,
+    nextFrameAt,
+    requestFrame: (callback) => requestAnimationFrame(callback),
+    setTimer: (callback, delay) => setTimeout(callback, delay),
+  });
 }
 
 // Меню покажет заставка (playIntro → ui.showState('menu')); игру запускаем сразу,

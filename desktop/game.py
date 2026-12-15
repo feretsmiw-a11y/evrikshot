@@ -37,8 +37,12 @@ WIDTH, HEIGHT = 1280, 720
 FPS = 60
 MAP_W, MAP_H = 3400, 3400
 CELL = 56
+NAV_CELL = 28                  # узлы маршрута мелкие, а проёмы уточняют 3×3 пробы
+NAV_CLEARANCE = 2.0            # небольшой запас от кромки препятствий
 ROAD_W = 46
 ACTOR_R = 17.0
+CHEST_BLOCK_W = 36
+CHEST_BLOCK_H = 36
 _CELL_PROBES = ((0.5, 0.5), (0.3, 0.5), (0.7, 0.5), (0.5, 0.3), (0.5, 0.7))
 TRUNK_R = 0.26          # доля радиуса кроны, которую занимает ствол (по ней считается проходимость)
 TOTAL_PLAYERS = 30
@@ -87,6 +91,8 @@ def _load_gamedata():
 
 
 GAMEDATA = _load_gamedata()
+ITEMS = GAMEDATA.get("items", {})
+LOOT_TABLE = GAMEDATA.get("loot", {})
 RARITIES = []
 for _r in GAMEDATA["rarities"]:
     _c = _r["color"].lstrip("#")
@@ -293,6 +299,32 @@ def roll_rarity(lucky=False):
     return "common"
 
 
+def _weighted_choice(weights, rng=random, fallback=None):
+    entries = [(key, float(value)) for key, value in (weights or {}).items() if float(value) > 0]
+    total = sum(value for _, value in entries)
+    if total <= 0:
+        return fallback
+    roll = rng.random() * total
+    for key, value in entries:
+        roll -= value
+        if roll <= 0:
+            return key
+    return entries[-1][0]
+
+
+def roll_loot_kind(rng=random):
+    """Выбирает тип лута по shared/gamedata.json на обеих платформах."""
+    kind = _weighted_choice(LOOT_TABLE.get("weights", {}), rng, "weapon")
+    if kind == "consumable":
+        return _weighted_choice(LOOT_TABLE.get("consumables", {}), rng, "medkit")
+    return kind
+
+
+def roll_chest_secondary(rng=random):
+    """Вторая награда сундука: предмет, патроны или адреналин из общей таблицы."""
+    return _weighted_choice(LOOT_TABLE.get("chestSecondary", {}), rng, "shield")
+
+
 class Weapon:
     __slots__ = ("id", "rarity", "name", "short", "color", "damage", "mag", "ammo",
                  "reload", "fire_delay", "spread", "pellets", "speed", "auto",
@@ -360,17 +392,20 @@ class Building:
 class GroundItem:
     x: float
     y: float
-    kind: str            # "weapon" | "shield" | "medkit"
+    kind: str            # "weapon" | "medkit" | "shield" | "ammo" | "adrenaline"
     weapon: Weapon | None = None
     bob: float = 0.0
     taken: bool = False
+    pop_at: float | None = None
 
     @property
     def color(self):
         if self.weapon:
             return self.weapon.color
-        if self.kind == "ammo":
-            return GOLD
+        item = ITEMS.get(self.kind, {})
+        color = item.get("color")
+        if color:
+            return _hex_rgb(color)
         return BLUE if self.kind == "shield" else RED
 
 
@@ -379,6 +414,7 @@ class Chest:
     x: float
     y: float
     opened: bool = False
+    opened_at: float = -1.0
 
 
 @dataclass
@@ -781,18 +817,13 @@ class World:
                        for b in self.buildings)
 
         for x, y in spots:
-            if rnd.random() > 0.92 or in_lake(x, y, 12):
+            if rnd.random() > float(LOOT_TABLE.get("spawnChance", 0.88)) or in_lake(x, y, 12):
                 continue
             if near_building(x, y, 6) and not well_inside(x, y):
                 continue
-            if rnd.random() < 0.12:
-                kind = "shield" if rnd.random() < 0.5 else "medkit"
-                self.loot.append(GroundItem(x, y, kind, None, rnd.uniform(0, 6.28)))
-            elif rnd.random() < 0.16:
-                self.loot.append(GroundItem(x, y, "ammo", None, rnd.uniform(0, 6.28)))
-            else:
-                wid = rnd.choice(list(WEAPONS))
-                self.loot.append(GroundItem(x, y, "weapon", Weapon(wid, roll_rarity()), rnd.uniform(0, 6.28)))
+            kind = roll_loot_kind(rnd)
+            weapon = Weapon(rnd.choice(list(WEAPONS)), roll_rarity()) if kind == "weapon" else None
+            self.loot.append(GroundItem(x, y, kind, weapon, rnd.uniform(0, 6.28)))
 
         # ---------- 8. стены зданий ------------------------------------------
         self.walls = []
@@ -866,14 +897,17 @@ class World:
 
         # ---------- 10b. финальный раздвиг: сундуки и лут не в геометрии ------
         def relocate(obj, tries=30, gap=0.0, others=()):
-            if not self.blocked(obj.x, obj.y, 8) and far_from(others, obj.x, obj.y, gap):
+            ignore_chest = obj if isinstance(obj, Chest) else None
+            if not self.blocked(obj.x, obj.y, 8, ignore_chest=ignore_chest) \
+                    and far_from(others, obj.x, obj.y, gap):
                 return
             for k in range(tries):
                 a = rnd.uniform(0, math.tau)
                 d = 30 + k * 16
                 nx = clamp(obj.x + math.cos(a) * d, 130, MAP_W - 130)
                 ny = clamp(obj.y + math.sin(a) * d, 130, MAP_H - 130)
-                if not self.blocked(nx, ny, 8) and far_from(others, nx, ny, gap):
+                if not self.blocked(nx, ny, 8, ignore_chest=ignore_chest) \
+                        and far_from(others, nx, ny, gap):
                     obj.x, obj.y = nx, ny
                     return
 
@@ -923,8 +957,8 @@ class World:
                 out.extend(bucket)
         return out
 
-    def blocked(self, x, y, radius=0):
-        """Точка внутри препятствия или стены? Нужно для навигации ботов."""
+    def blocked(self, x, y, radius=0, ignore_chest=None):
+        """Точка внутри препятствия, сундука или стены? Используется навигацией."""
         if x < 60 or y < 60 or x > MAP_W - 60 or y > MAP_H - 60:
             return True
         for pr in self.props_near(x, y, radius + 40):
@@ -934,6 +968,17 @@ class World:
             wx, wy, ww, wh = rect
             if wx - radius < x < wx + ww + radius and wy - radius < y < wy + wh + radius:
                 return True
+        for chest in self.chests:
+            if chest is ignore_chest:
+                continue
+            rx = chest.x - CHEST_BLOCK_W // 2
+            ry = chest.y - CHEST_BLOCK_H // 2
+            nx = clamp(x, rx, rx + CHEST_BLOCK_W)
+            ny = clamp(y, ry, ry + CHEST_BLOCK_H)
+            if (x - nx) ** 2 + (y - ny) ** 2 < radius * radius:
+                return True
+            if rx <= x <= rx + CHEST_BLOCK_W and ry <= y <= ry + CHEST_BLOCK_H:
+                return True
         return False
 
 
@@ -941,7 +986,7 @@ class World:
 # Actors
 # --------------------------------------------------------------------------
 class Actor:
-    def __init__(self, aid, x, y, is_bot, name, skin):
+    def __init__(self, aid, x, y, is_bot, name, skin, skin_id=None):
         self.id = aid
         self.x = x
         self.y = y
@@ -960,6 +1005,7 @@ class Actor:
         self.is_bot = is_bot
         self.name = name
         self.skin = skin
+        self.skin_id = skin_id or DEFAULT_SKIN
         self.weapons = [None, None]   # слоты 1 и 3 (2 — свежий пикап)
         self.slot = 0
         self.build_mode = False
@@ -1006,8 +1052,12 @@ class Actor:
         self.path_t = 0.0
         self.unstick_t = 0.0
         self.unstick_ang = 0.0
+        self.last_seen = None
+        self.last_seen_t = 0.0
+        self.blind_t = 0.0
         # расширенная боевка и прогрессия
-        self.ammo = 0            # запас патронов (без перезарядки: только из лута)
+        self.ammo = 0            # запас патронов вне магазинов
+        self.adrenaline_t = 0.0  # таймер краткого ускорения от адреналина
         self.level = 1
         self.xp = 0.0
         self.dash_cd = 0.0
@@ -1073,7 +1123,11 @@ class Game:
         self.casings: list[Particle] = []  # гильзы/пыль от шагов
         self.texts: list[FloatText] = []
         self.builds: dict[tuple[int, int, str], BuildPiece] = {}
-        self._walk_cache: dict[tuple[int, int], bool] = {}   # проходимость клеток (кэш)
+        self._walk_cache: dict[tuple[int, int], bool] = {}   # проходимость строительных клеток
+        self._nav_walk_cache: dict[tuple[int, int], bool] = {}  # физическая сетка маршрутов
+        self._nav_point_cache: dict[tuple[int, int], tuple[float, float] | None] = {}
+        self._nav_edge_cache: dict[tuple[int, int], bool] = {}
+        self._nav_neighbor_cache: dict[tuple[int, int], tuple] = {}
         self.feed: list[list] = []
         self.alive_count = TOTAL_PLAYERS
         self.kills = 0
@@ -1217,8 +1271,13 @@ class Game:
 
         pz = random.choice(zones)
         px, py = free_spawn(pz[0], pz[1], pz[2] * 0.5)
-        # раскраска игрока — выбранный в лобби скин (settings.skin), боты — по кругу
-        self.player = Actor(0, px, py, False, "Ты", skin_pair(self.setting("skin", DEFAULT_SKIN)))
+        # Раскраска игрока — выбранный в лобби скин; боты циклически берут
+        # остальные, чтобы выбранный герой не дублировался среди соперников.
+        selected_skin_id = self.setting("skin", DEFAULT_SKIN)
+        if selected_skin_id not in SKIN_BY_ID:
+            selected_skin_id = DEFAULT_SKIN
+        bot_skin_ids = [s["id"] for s in SKIN_LIST if s["id"] != selected_skin_id]
+        self.player = Actor(0, px, py, False, "Ты", skin_pair(selected_skin_id), selected_skin_id)
         self.player.weapon = Weapon("pistol", "common")
         self.player.ammo = 60 if self.difficulty != "easy" else 90
         if self.mode == "build":
@@ -1235,8 +1294,11 @@ class Game:
         for i in range(1, count):
             z = random.choice(zones)
             x, y = free_spawn(z[0], z[1], z[2] * 1.25)
-            bot = Actor(i, x, y, True, SKIN_NAMES[i % len(SKIN_NAMES)], SKINS[i % len(SKINS)])
-            bot.weapon = Weapon(random.choice(("pistol", "smg", "rifle", "shotgun", "rifle", "deagle")),
+            bot_skin_id = bot_skin_ids[(i - 1) % max(1, len(bot_skin_ids))] if bot_skin_ids else selected_skin_id
+            bot = Actor(i, x, y, True, SKIN_NAMES[i % len(SKIN_NAMES)],
+                        skin_pair(bot_skin_id), bot_skin_id)
+            bot.weapon = Weapon(random.choice(("pistol", "smg", "rifle", "shotgun", "rifle", "deagle",
+                                                "marksman", "crossbow")),
                                 random.choice(("common", "uncommon", "rare")))
             bot.ammo = random.randint(40, 110)
             bot.items["medkit"] = random.randint(0, 2)
@@ -1322,28 +1384,32 @@ class Game:
             dmg = w.damage * ((0.34 + a.accuracy * 0.22) if a.is_bot else 1.0) * lvl
             self.bullets.append(Bullet(mx, my, math.cos(ang) * w.speed, math.sin(ang) * w.speed,
                                        dmg, a.id, w.color, max_range=w.range,
-                                       falloff=w.falloff, big=w.id == "sniper"))
+                                       falloff=w.falloff, big=w.id in ("sniper", "crossbow")))
         a.vx -= math.cos(a.angle) * w.kick * (18 if a.is_bot else 26)
         a.vy -= math.sin(a.angle) * w.kick * (18 if a.is_bot else 26)
-        self.add_particles(mx, my, 4, (255, 240, 150), speed=170, life=0.13, size=2.6,
-                           angle=a.angle, spread=0.4)
-        if _view is not None and len(_view.flash_sprites) < 40:
-            ang_life = 5 + random.randint(0, 2)
-            _view.flash_sprites.append(Flash(mx, my, ang_life, ang_life))
-        # гильза летит в сторону
-        side = a.angle + math.pi / 2 + random.uniform(-0.4, 0.4)
-        self.casings.append(Particle(mx, my, math.cos(side) * random.uniform(60, 130),
-                                     math.sin(side) * random.uniform(60, 130), 0.7, 0.7,
-                                     1.6, (226, 190, 96), 6.0, 40.0))
-        if len(self.casings) > 120:
-            del self.casings[:len(self.casings) - 120]
+        if w.id == "crossbow":
+            self.add_particles(mx, my, 3, w.color, speed=120, life=0.24, size=2.2,
+                               angle=a.angle + math.pi, spread=0.18)
+        else:
+            self.add_particles(mx, my, 4, (255, 240, 150), speed=170, life=0.13, size=2.6,
+                               angle=a.angle, spread=0.4)
+            if _view is not None and len(_view.flash_sprites) < 40:
+                ang_life = 5 + random.randint(0, 2)
+                _view.flash_sprites.append(Flash(mx, my, ang_life, ang_life))
+            # гильза летит в сторону
+            side = a.angle + math.pi / 2 + random.uniform(-0.4, 0.4)
+            self.casings.append(Particle(mx, my, math.cos(side) * random.uniform(60, 130),
+                                         math.sin(side) * random.uniform(60, 130), 0.7, 0.7,
+                                         1.6, (226, 190, 96), 6.0, 40.0))
+            if len(self.casings) > 120:
+                del self.casings[:len(self.casings) - 120]
         self.shake = min(14, self.shake + (1.2 if a.is_bot else w.shake))
         if not a.is_bot:
             a.alert_t = 0.9
             for other in self.players:
                 if other.alive and other.is_bot and other is not a:
                     if dist(a.x, a.y, other.x, other.y) < 520:
-                        other.alert_t = 0.9
+                        other.alert_t = max(other.alert_t, 0.9)
         if _sfx:
             _sfx.play(w.id, dist(a.x, a.y, self.player.x, self.player.y) if self.player else 0)
 
@@ -1446,7 +1512,8 @@ class Game:
             self.player.stock["wood"] = min(400, self.player.stock["wood"] + 90)
             self.player.stock["stone"] = min(400, self.player.stock["stone"] + 30)
             self.player.mats = sum(self.player.stock.values())
-            self.player.ammo = min(400, self.player.ammo + 30)
+            ammo_cap = int(ITEMS.get("ammo", {}).get("maxAmount", 400))
+            self.player.ammo = min(ammo_cap, self.player.ammo + 30)
             self.player.shield = min(self.player.max_shield, self.player.shield + 15)
             self.add_xp(self.player, 60)
             self.hitstop = max(self.hitstop, 0.07)
@@ -1491,8 +1558,10 @@ class Game:
         w = Weapon(random.choice(list(WEAPONS)), "legendary")
         a.weapon = w
         a.weapon.ammo = w.mag
-        a.ammo = min(400, a.ammo + 90)
-        a.shield = min(a.max_shield, a.shield + 50)
+        ammo_cap = int(ITEMS.get("ammo", {}).get("maxAmount", 400))
+        a.ammo = min(ammo_cap, a.ammo + 90)
+        shield_gain = float(ITEMS.get("shield", {}).get("useAmount", ITEMS.get("shield", {}).get("amount", 50)))
+        a.shield = min(a.max_shield, a.shield + shield_gain)
         self.add_particles(sp["x"], sp["y"], 30, GOLD, speed=240, life=0.9, size=4, grav=-40)
         self.add_text(sp["x"], sp["y"] - 46, "ЛЕГЕНДАРКА!", GOLD)
         self.push_feed(f"{a.name} забрал аэродроп: {w.name}", GOLD)
@@ -1567,6 +1636,10 @@ class Game:
         self.builds[(cx, cy, layer)] = piece
         if layer == "wall":
             self._walk_cache.pop((cx, cy), None)
+            self._nav_walk_cache.clear()
+            self._nav_point_cache.clear()
+            self._nav_edge_cache.clear()
+            self._nav_neighbor_cache.clear()
         if a is self.player:
             self.stats["built"] += 1
         self.add_particles(cx * CELL + CELL / 2, cy * CELL + CELL / 2, 8, (255, 208, 138),
@@ -1586,6 +1659,10 @@ class Game:
                 del self.builds[(cx, cy, layer)]
                 if layer == "wall":
                     self._walk_cache.pop((cx, cy), None)
+                    self._nav_walk_cache.clear()
+                    self._nav_point_cache.clear()
+                    self._nav_edge_cache.clear()
+                    self._nav_neighbor_cache.clear()
             return True
         return False
 
@@ -1650,6 +1727,9 @@ class Game:
                 a.y += (a.y - p.y) / d * push
         for (wx, wy, ww, wh) in self.world.static_walls_near(a.x, a.y, a.r + 40):
             self._resolve_rect(a, wx, wy, ww, wh)
+        for c in self.world.chests:
+            self._resolve_rect(a, c.x - CHEST_BLOCK_W // 2, c.y - CHEST_BLOCK_H // 2,
+                               CHEST_BLOCK_W, CHEST_BLOCK_H)
         for (wx, wy, ww, wh, _p) in self.walls_near(a.x, a.y, a.r + 8):
             self._resolve_rect(a, wx, wy, ww, wh)
 
@@ -1680,22 +1760,8 @@ class Game:
                 a.y = ry + rh + a.r
 
     def can_see(self, a, b):
-        dx, dy = b.x - a.x, b.y - a.y
-        length = math.hypot(dx, dy)
-        if length < 1:
-            return True
-        nx, ny = dx / length, dy / length
-        for (wx, wy, ww, wh) in self.world.static_walls_near(a.x, a.y, length + 30):
-            if _ray_rect(a.x, a.y, nx, ny, wx, wy, ww, wh) < length:
-                return False
-        for (wx, wy, ww, wh, _p) in self.walls_near(a.x, a.y, length + 60):
-            if _ray_rect(a.x, a.y, nx, ny, wx, wy, ww, wh) < length:
-                return False
-        for p in self.world.props_near(a.x, a.y, length + 40):
-            if p.hp > 0 and p.r >= 15:
-                if _ray_circle(a.x, a.y, nx, ny, p.x, p.y, p.r * 0.85) < length:
-                    return False
-        return True
+        return self.can_see_point(a, b.x, b.y)
+
 
     # ---------------------------------------------------------------- update
     def update(self, dt, inputs):
@@ -1716,6 +1782,8 @@ class Game:
         for a in self.players:
             if a.alert_t > 0:
                 a.alert_t = max(0.0, a.alert_t - dt)
+            if a.adrenaline_t > 0:
+                a.adrenaline_t = max(0.0, a.adrenaline_t - dt)
 
         self.update_storm(dt)
         self.update_player(dt, inputs)
@@ -1791,7 +1859,8 @@ class Game:
         if length > 0:
             dx, dy = dx / length, dy / length
         sprint = inp["sprint"]
-        speed = (320 if sprint else 235) * (0.92 if p.build_mode else 1)
+        boost = float(ITEMS.get("adrenaline", {}).get("speedMultiplier", 1.0)) if p.adrenaline_t > 0 else 1.0
+        speed = (320 if sprint else 235) * (0.92 if p.build_mode else 1) * boost
         accel = 16 if sprint else 12
         p.vx = damp(p.vx, dx * speed, accel, dt)
         p.vy = damp(p.vy, dy * speed, accel, dt)
@@ -1815,7 +1884,7 @@ class Game:
                 continue
             ang = math.atan2(other.y - p.y, other.x - p.x)
             diff = abs((ang - inp["aim"] + math.pi) % math.tau - math.pi)
-            if diff < math.atan2(other.r + 6, max(1.0, d)) and self.clear_line(p.x, p.y, other.x, other.y, 6):
+            if diff < math.atan2(other.r + 6, max(1.0, d)) and self.can_see(p, other):
                 self.aim_target = other
                 best_d = d
         self.move_actor(p, dt, self.world.walls)
@@ -1960,6 +2029,11 @@ class Game:
                 continue
             if dist(a.x, a.y, pr.x, pr.y) < pr.r + 46:
                 pr.hp -= 34
+                if pr.hp <= 0:
+                    self._nav_walk_cache.clear()
+                    self._nav_point_cache.clear()
+                    self._nav_edge_cache.clear()
+                    self._nav_neighbor_cache.clear()
                 kind = {"tree": "wood", "rock": "stone", "crate": "wood", "barrel": "metal"}.get(pr.kind, "wood")
                 got = random.randint(12, 22) if kind == "wood" else random.randint(7, 13)
                 a.stock[kind] = min(400, a.stock.get(kind, 0) + got)
@@ -1977,13 +2051,15 @@ class Game:
         for c in self.world.chests:
             if not c.opened and dist(a.x, a.y, c.x, c.y) < 64:
                 c.opened = True
+                c.opened_at = self.time
                 self.add_particles(c.x, c.y, 18, GOLD, speed=180, life=0.7, size=3, grav=-40)
                 drops = [(c.x + math.cos(i * 1.7) * 34, c.y + math.sin(i * 1.7) * 34)
                          for i in range(2)]
                 self.world.loot.append(GroundItem(drops[0][0], drops[0][1], "weapon",
-                                                  Weapon(random.choice(list(WEAPONS)), roll_rarity(True))))
+                                                  Weapon(random.choice(list(WEAPONS)), roll_rarity(True)),
+                                                  pop_at=self.time))
                 self.world.loot.append(GroundItem(drops[1][0], drops[1][1],
-                                                  "shield" if random.random() < 0.6 else "medkit"))
+                                                  roll_chest_secondary(), pop_at=self.time))
                 self.add_text(c.x, c.y - 40, "Сундук открыт!", GOLD)
                 if _sfx:
                     _sfx.play("chest")
@@ -2004,35 +2080,53 @@ class Game:
         if item.kind == "weapon":
             return self.take_weapon(a, item)
         if item.kind == "ammo":
-            if a.ammo >= 400:
+            ammo_spec = ITEMS.get("ammo", {})
+            max_ammo = int(ammo_spec.get("maxAmount", 400))
+            if a.ammo >= max_ammo:
                 return False
-            gain = 24 if a.is_bot else 36
-            a.ammo = min(400, a.ammo + gain)
+            gain = min(int(ammo_spec.get("amount", 36)), max_ammo - a.ammo)
+            a.ammo += gain
             item.taken = True
             if not a.is_bot:
-                self.add_text(a.x, a.y - 36, f"+{gain} патронов", GOLD)
+                self.add_text(a.x, a.y - 36, f"+{gain} патронов", item.color)
                 if _sfx:
                     _sfx.play("pickup")
             return True
+        if item.kind == "adrenaline":
+            spec = ITEMS.get("adrenaline", {})
+            duration = float(spec.get("duration", 5.5))
+            if a.adrenaline_t >= duration - 0.5:
+                return False
+            a.adrenaline_t = duration
+            item.taken = True
+            if not a.is_bot:
+                bonus = round((float(spec.get("speedMultiplier", 1.0)) - 1.0) * 100)
+                self.add_text(a.x, a.y - 36, f"АДРЕНАЛИН · СКОРОСТЬ +{bonus}%", item.color)
+                if _sfx:
+                    _sfx.play("pickup")
+            self.add_particles(a.x, a.y, 12, item.color, speed=130, life=0.55, size=3, grav=-20)
+            return True
         kind = "shield" if item.kind == "shield" else "medkit"
+        spec = ITEMS.get(kind, {})
+        use_amount = float(spec.get("useAmount", spec.get("amount", 50)))
         if a.is_bot:
-            # боты лечатся сразу, чтобы ИИ не копил бесполезные аптечки
+            # Боты лечатся сразу, чтобы ИИ не копил бесполезные аптечки.
             if kind == "shield":
                 if a.shield >= a.max_shield:
                     return False
-                a.shield = min(a.max_shield, a.shield + 25)
+                a.shield = min(a.max_shield, a.shield + use_amount)
             else:
                 if a.hp >= a.max_hp:
                     return False
-                a.hp = min(a.max_hp, a.hp + 50)
+                a.hp = min(a.max_hp, a.hp + use_amount)
             item.taken = True
             return True
-        if a.items.get(kind, 0) >= 3:
+        if a.items.get(kind, 0) >= int(spec.get("maxStack", 3)):
             return False
         a.items[kind] = a.items.get(kind, 0) + 1
         item.taken = True
         name = "щит" if kind == "shield" else "аптечка"
-        self.add_text(a.x, a.y - 36, f"+1 {name} ({a.items[kind]})", BLUE if kind == "shield" else GREEN)
+        self.add_text(a.x, a.y - 36, f"+1 {name} ({a.items[kind]})", item.color)
         if _sfx:
             _sfx.play("pickup")
         return True
@@ -2080,7 +2174,7 @@ class Game:
         if kind == "shield" and a.shield >= a.max_shield:
             return False
         a.use_kind = kind
-        a.use_t = 1.5
+        a.use_t = float(ITEMS.get(kind, {}).get("useDuration", 1.5))
         a.reloading = False
         if not a.is_bot:
             self.add_text(a.x, a.y - 44, "Лечение…", GREEN if kind == "medkit" else BLUE)
@@ -2093,17 +2187,19 @@ class Game:
         if a.items.get(kind, 0) <= 0:
             return
         a.items[kind] -= 1
+        spec = ITEMS.get(kind, {})
+        amount = float(spec.get("useAmount", spec.get("amount", 50)))
+        color = _hex_rgb(spec.get("color", "#59a8ff" if kind == "shield" else "#5ee07a"))
         if kind == "shield":
-            a.shield = min(a.max_shield, a.shield + 50)
+            a.shield = min(a.max_shield, a.shield + amount)
         else:
-            a.hp = min(a.max_hp, a.hp + 65)
-        self.add_particles(a.x, a.y, 14, BLUE if kind == "shield" else GREEN,
-                           speed=110, life=0.6, size=3, grav=-90)
+            a.hp = min(a.max_hp, a.hp + amount)
+        self.add_particles(a.x, a.y, 14, color, speed=110, life=0.6, size=3, grav=-90)
         if a is self.player:
-            self.add_text(a.x, a.y - 40, "+50 щита" if kind == "shield" else "+65 HP",
-                          BLUE if kind == "shield" else GREEN)
+            label = f"+{int(amount)} щита" if kind == "shield" else f"+{int(amount)} HP"
+            self.add_text(a.x, a.y - 40, label, color)
             if _sfx:
-                _sfx.play("pickup")
+                _sfx.play("heal")
 
     def update_loot(self, dt):
         if self.supply:
@@ -2119,6 +2215,8 @@ class Game:
         self.world.loot = [l for l in self.world.loot if not l.taken]
         for l in self.world.loot:
             l.bob += dt * 2.2
+            if l.pop_at is not None and self.time - l.pop_at >= 0.4:
+                l.pop_at = None
         for b in self.players:
             if not b.is_bot or not b.alive:
                 continue
@@ -2205,6 +2303,11 @@ class Game:
                 color = piece.color
             elif prop:
                 prop.hp -= b.damage
+                if prop.hp <= 0:
+                    self._nav_walk_cache.clear()
+                    self._nav_point_cache.clear()
+                    self._nav_edge_cache.clear()
+                    self._nav_neighbor_cache.clear()
                 color = (122, 196, 127) if prop.kind == "tree" else (170, 178, 186)
             else:
                 color = (214, 203, 179)
@@ -2222,7 +2325,8 @@ class Game:
         """Комфортная дистанция боя под текущее оружие: дробовик — в упор, снайперка — издалека."""
         if not w:
             return 220.0
-        return {"shotgun": 120.0, "smg": 175.0, "sniper": 620.0, "deagle": 300.0}.get(w.id, 330.0)
+        return {"shotgun": 120.0, "smg": 175.0, "sniper": 620.0, "marksman": 500.0,
+                "crossbow": 420.0, "deagle": 300.0}.get(w.id, 330.0)
 
     def bot_damage_score(self, w):
         """Насколько оружие «злое» для бота: урон в секунду с поправкой на редкость."""
@@ -2258,13 +2362,13 @@ class Game:
             y = clamp(b.y + math.sin(a) * d, 140, MAP_H - 140)
             if dist(x, y, s["x"], s["y"]) > s["r"] * 0.82:
                 continue
-            if self.world.blocked(x, y, b.r + 6):
+            if self.body_blocked(x, y, b.r + 6):
                 continue
             score = 0.0
             if prefer is not None:
-                score += dist(x, y, prefer[0], prefer[1]) / 100.0      # farther from enemy
+                score += dist(x, y, prefer[0], prefer[1]) / 100.0      # farther from last-known threat
             for mate in self.players:
-                if mate is b or not mate.alive:
+                if mate is b or not mate.alive or not self.can_see(b, mate):
                     continue
                 score += max(0.0, 520 - dist(x, y, mate.x, mate.y)) / 40.0
             if score > best:
@@ -2272,44 +2376,48 @@ class Game:
         return spot or self.pick_roam_target(b, radius)
 
     def bot_cover_spot(self, b, enemy, radius=260):
-        """Точка, откуда враг не виден: за домом/деревом, но близко к бою."""
+        """Точка вне поля зрения из последней видимой позиции противника."""
+        ex, ey = (enemy.x, enemy.y) if hasattr(enemy, "x") else enemy
         best, best_d = None, 1e18
         for _ in range(18):
             a = random.uniform(0, math.tau)
             d = random.uniform(60, radius)
             x = clamp(b.x + math.cos(a) * d, 140, MAP_W - 140)
             y = clamp(b.y + math.sin(a) * d, 140, MAP_H - 140)
-            if self.world.blocked(x, y, b.r + 6):
+            if self.body_blocked(x, y, b.r + 6):
                 continue
-            if self.can_see_point(enemy, x, y):
+            if self.can_see_point((ex, ey), x, y):
                 continue
             dd = dist(b.x, b.y, x, y)
             # предпочитаем укрытие, из которого можно быстро выйти в бой
-            dd += abs(dist(x, y, enemy.x, enemy.y) - 320) * 0.4
+            dd += abs(dist(x, y, ex, ey) - 320) * 0.4
             if dd < best_d:
                 best_d, best = dd, (x, y)
         return best
 
     def can_see_point(self, a, x, y):
-        """Видит ли боец из (a.x, a.y) точку (x, y)? Те же преграды, что в can_see."""
-        dx, dy = x - a.x, y - a.y
+        """Проверка зрения: один набор стен и крупных props для целей и точек."""
+        ax, ay = (a.x, a.y) if hasattr(a, "x") else a
+        dx, dy = x - ax, y - ay
         length = math.hypot(dx, dy)
         if length < 1:
             return True
         nx, ny = dx / length, dy / length
-        for (wx, wy, ww, wh) in self.world.static_walls_near(a.x, a.y, length + 30):
-            if _ray_rect(a.x, a.y, nx, ny, wx, wy, ww, wh) < length:
+        for (wx, wy, ww, wh) in self.world.static_walls_near(ax, ay, length + 30):
+            if _ray_rect(ax, ay, nx, ny, wx, wy, ww, wh) < length:
                 return False
-        for (wx, wy, ww, wh, _p) in self.walls_near(a.x, a.y, length + 60):
-            if _ray_rect(a.x, a.y, nx, ny, wx, wy, ww, wh) < length:
+        for (wx, wy, ww, wh, _p) in self.walls_near(ax, ay, length + 60):
+            if _ray_rect(ax, ay, nx, ny, wx, wy, ww, wh) < length:
+                return False
+        for prop in self.world.props_near(ax, ay, length + 40):
+            if prop.hp > 0 and prop.r >= 15 \
+                    and _ray_circle(ax, ay, nx, ny, prop.x, prop.y, prop.r * 0.85) < length:
                 return False
         return True
 
     def bot_loot_need(self, b):
         """Что боту сейчас нужнее всего — ищем цель в пределах видимости."""
         need_weapon = self.bot_damage_score(b.weapon) < 150
-        if b.ammo < 30 or (b.weapon and b.weapon.ammo <= 2):
-            pass
         best, best_d = None, 1e18
         for item in self.world.loot:
             if item.taken:
@@ -2321,9 +2429,12 @@ class Game:
             if item.kind == "weapon" and need_weapon:
                 value = 380 + self.bot_damage_score(item.weapon) * 0.9
             elif item.kind == "ammo":
-                value = 320 if b.ammo < 60 else 120
+                max_ammo = float(ITEMS.get("ammo", {}).get("maxAmount", 400))
+                value = 340 if b.ammo < max_ammo * 0.6 else 80
             elif item.kind in ("medkit", "shield"):
                 value = 300 if (b.hp < 80 or b.shield < 60) else 90
+            elif item.kind == "adrenaline" and b.adrenaline_t <= 0.5:
+                value = 220
             if value <= 0:
                 continue
             score = d - value
@@ -2343,11 +2454,13 @@ class Game:
             if not self.can_see_point(b, c.x, c.y):
                 continue
             c.opened = True
+            c.opened_at = self.time
             self.add_particles(c.x, c.y, 16, GOLD, speed=170, life=0.7, size=3, grav=-40)
             self.world.loot.append(GroundItem(c.x + 26, c.y + 12, "weapon",
-                                              Weapon(random.choice(list(WEAPONS)), roll_rarity(True))))
+                                              Weapon(random.choice(list(WEAPONS)), roll_rarity(True)),
+                                              pop_at=self.time))
             self.world.loot.append(GroundItem(c.x - 26, c.y + 12,
-                                              "shield" if random.random() < 0.6 else "medkit"))
+                                              roll_chest_secondary(), pop_at=self.time))
             b.chest_cd = 3.0
             return True
         return False
@@ -2412,29 +2525,35 @@ class Game:
             elif b.last_seen_t >= 7.0:
                 b.last_seen = None
 
+        known_enemy = (b.enemy.x, b.enemy.y) if b.enemy and b.enemy.alive \
+            and self.can_see(b, b.enemy) else b.last_seen
+
         # лечиться выгоднее, чем драться, если есть чем и бой не «в упор»
         want = self.bot_wants_heal(b)
         pressed = bool(b.enemy and b.enemy.alive
                        and dist(b.x, b.y, b.enemy.x, b.enemy.y) < 260
-                       and self.can_see_point(b, b.enemy.x, b.enemy.y))
+                       and self.can_see(b, b.enemy))
         if want and (not pressed or b.hp < b.max_hp * 0.35):
             if self.bot_start_heal(b, want):
                 b.mode = "heal"
-                if b.enemy:
-                    b.retreat_to = self.bot_cover_spot(b, b.enemy) or \
-                        self.bot_pick_spot(b, 320, prefer=(b.enemy.x, b.enemy.y))
+                if known_enemy is not None:
+                    b.retreat_to = self.bot_cover_spot(b, known_enemy) or \
+                        self.bot_pick_spot(b, 320, prefer=known_enemy)
                 else:
                     b.retreat_to = None
 
-        # лут: идём к самому ценному в округе
-        if b.mode != "fight" or (b.enemy and dist(b.x, b.y, b.enemy.x, b.enemy.y) > 520):
+        # лут: расстояние до скрытой цели считаем по последней известной точке.
+        if b.mode != "fight" or known_enemy is None \
+                or dist(b.x, b.y, known_enemy[0], known_enemy[1]) > 520:
             if getattr(b, "loot_target", None) is None or b.loot_target.taken:
                 b.loot_target = self.bot_loot_need(b)
 
         # конец игры: боты идут выдавливать последних, а не гуляют
         alive_foes = [p for p in self.players if p.alive and p is not b]
         if len(alive_foes) <= 6 and b.mode not in ("fight", "storm", "heal"):
-            nearest = min(alive_foes, key=lambda p: (p.x - b.x) ** 2 + (p.y - b.y) ** 2) if alive_foes else None
+            visible_foes = [p for p in alive_foes if self.can_see(b, p)]
+            nearest = min(visible_foes, key=lambda p: (p.x - b.x) ** 2 + (p.y - b.y) ** 2) \
+                if visible_foes else None
             if nearest:
                 b.mode = "hunt"
                 b.target = (nearest.x, nearest.y)
@@ -2454,7 +2573,7 @@ class Game:
             b.target = self.pick_roam_target(b)
 
     def bot_find_target(self, b):
-        """Кого бот считает угрозой: ближайший живой в радиусе обзора с линией видимости."""
+        """Выбирает только видимые цели; невидимого врага заменяет last_seen."""
         best = None
         best_score = 1e18
         reach = 700.0
@@ -2462,15 +2581,9 @@ class Game:
             if other is b or not other.alive:
                 continue
             d = dist(b.x, b.y, other.x, other.y)
-            if d > reach:
+            if d > reach or not self.can_see(b, other):
                 continue
-            # игрок, который только что стрелял, слышен даже за стеной
-            heard = other is self.player and (other.alert_t > 0 or getattr(b, "heard_player", 0) > 0)
-            visible = self.can_see(b, other)
-            if not visible and not heard and other is not b.enemy:
-                continue
-            # ближе — важнее; тот, кто уже стреляет по нам, — приоритетнее
-            score = d - (140 if other is b.enemy else 0) - (260 if heard else 0)
+            score = d - (140 if other is b.enemy else 0)
             if score < best_score:
                 best_score, best = score, other
         return best
@@ -2490,8 +2603,12 @@ class Game:
 
         if mode == "fight" and b.enemy and b.enemy.alive:
             e = b.enemy
-            d = dist(b.x, b.y, e.x, e.y)
-            ang = math.atan2(e.y - b.y, e.x - b.x)
+            visible = self.can_see(b, e)
+            target_pos = (e.x, e.y) if visible else (b.last_seen or
+                          (b.x + math.cos(b.angle) * 120, b.y + math.sin(b.angle) * 120))
+            actual_d = dist(b.x, b.y, e.x, e.y)
+            d = dist(b.x, b.y, target_pos[0], target_pos[1])
+            ang = math.atan2(target_pos[1] - b.y, target_pos[0] - b.x)
             ideal = self.bot_weapon_ideal(w)
             toward = 1 if d > ideal + 40 else -1 if d < ideal - 60 else 0
 
@@ -2499,7 +2616,9 @@ class Game:
             empty = (w is None) or (w.ammo <= 0)
             hurt = b.hp < b.max_hp * 0.32 and b.shield <= 0
             if (empty or hurt) and getattr(b, "retreat_to", None) is None:
-                b.retreat_to = self.bot_cover_spot(b, e)
+                b.retreat_to = self.bot_cover_spot(b, target_pos)
+                if b.retreat_to is None:
+                    b.retreat_to = self.bot_pick_spot(b, 300, prefer=target_pos)
 
             b.strafe_t -= dt
             if b.strafe_t <= 0:
@@ -2507,11 +2626,11 @@ class Game:
                 b.strafe_dir *= -1
 
             if getattr(b, "retreat_to", None) or empty:
-                goal = b.retreat_to or self.bot_pick_spot(b, 300, prefer=(e.x, e.y))
+                goal = b.retreat_to or self.bot_pick_spot(b, 300, prefer=target_pos)
                 if dist(b.x, b.y, goal[0], goal[1]) < 46:
                     b.retreat_to = None
-                    goal = self.bot_pick_spot(b, 260, prefer=(e.x, e.y))
-                ang_move = self.navigate(b, goal[0], goal[1], dt, force=True)
+                    goal = self.bot_pick_spot(b, 260, prefer=target_pos)
+                ang_move = self.navigate(b, goal[0], goal[1], dt)
                 mx, my = math.cos(ang_move), math.sin(ang_move)
                 speed = 300
                 if empty and not b.reloading:
@@ -2522,10 +2641,19 @@ class Game:
                 dy = math.sin(ang) * toward + math.sin(ang + math.pi / 2) * strafe
                 move_ang = math.atan2(dy, dx)
                 if not self.dir_clear(b, move_ang, 60):
-                    turn = self.best_turn(b, move_ang, 60, options=(0.5, 1.0, 1.5, 2.1))
-                    if turn is not None:
-                        move_ang = turn
-                        b.strafe_dir *= -1
+                    if toward > 0:
+                        route_goal = target_pos
+                    else:
+                        route_goal = (b.x + math.cos(move_ang) * 180,
+                                      b.y + math.sin(move_ang) * 180)
+                    route_ang = self.navigate(b, route_goal[0], route_goal[1], dt)
+                    if self.dir_clear(b, route_ang, 60):
+                        move_ang = route_ang
+                    else:
+                        turn = self.best_turn(b, move_ang, 60, options=(0.5, 1.0, 1.5, 2.1))
+                        if turn is not None:
+                            move_ang = turn
+                            b.strafe_dir *= -1
                 mx, my = math.cos(move_ang), math.sin(move_ang)
                 speed = 236 if d > ideal + 200 else 200
             else:
@@ -2536,16 +2664,25 @@ class Game:
                 move_ang = math.atan2(oy + math.sin(ang) * inward, ox + math.cos(ang) * inward)
                 if not self.dir_clear(b, move_ang, 55):
                     b.strafe_dir *= -1
-                    move_ang = math.atan2(-oy, -ox)
+                    reverse = math.atan2(-oy - math.sin(ang) * inward,
+                                         -ox - math.cos(ang) * inward)
+                    if self.dir_clear(b, reverse, 55):
+                        move_ang = reverse
+                    else:
+                        goal = (b.x + math.cos(move_ang) * 180,
+                                b.y + math.sin(move_ang) * 180)
+                        route_ang = self.navigate(b, goal[0], goal[1], dt)
+                        move_ang = route_ang if self.dir_clear(b, route_ang, 55) else \
+                            (self.best_turn(b, move_ang, 55) or route_ang)
                 mx, my = math.cos(move_ang), math.sin(move_ang)
                 speed = 205
 
             # прицеливание: предсказание скорости цели + человеческий «завихрь»
-            pred = self._predict_bot(b, e, w)
+            pred = self._predict_bot(b, e, w) if visible else None
             aim_at = math.atan2(pred[1] - b.y, pred[0] - b.x) if pred else ang
             sway = (1 - b.accuracy) * 0.42 * math.sin(self.time * 2.1 + b.id * 1.7)
             b.angle = angle_lerp(b.angle, aim_at + b.aim_error + sway, (3.4 + b.accuracy * 6.5) * dt)
-            sees = d < (w.range if w else 480) and self.can_see(b, e)
+            sees = actual_d < (w.range if w else 480) and visible
             b.aim_time = b.aim_time + dt if sees else 0.0
             if sees:
                 b.last_seen = (e.x, e.y)
@@ -2557,11 +2694,11 @@ class Game:
                 if b.blind_t > 3.4:
                     b.blind_t = 0.0
                     b.mode = "hunt"
-                    b.target = b.last_seen or (e.x, e.y)
+                    b.target = b.last_seen or target_pos
                 else:
                     off = 1.15 if b.id % 2 else -1.15
-                    ang_move = self.navigate(b, e.x + math.cos(ang + off) * 190,
-                                             e.y + math.sin(ang + off) * 190, dt, force=True)
+                    ang_move = self.navigate(b, target_pos[0] + math.cos(ang + off) * 190,
+                                             target_pos[1] + math.sin(ang + off) * 190, dt)
                     mx, my = math.cos(ang_move), math.sin(ang_move)
                     speed = 250
 
@@ -2651,8 +2788,11 @@ class Game:
                         mx, my = math.cos(ang_wish), math.sin(ang_wish)
                 else:
                     mx, my = math.cos(turn), math.sin(turn)
+                    # Финальная страховка движения может выбрать боковой угол,
+                    # но не должна сбрасывать A* на каждом кадре у стены.
                     b.path = []
-                    b.path_t = 0.0
+                    b.path_i = 0
+                    b.path_t = 0.35
         # не лезем за край карты
         margin = 90
         if b.x < margin and mx < 0:
@@ -2663,6 +2803,8 @@ class Game:
             my = 0.0
         elif b.y > MAP_H - margin and my > 0:
             my = 0.0
+        if b.adrenaline_t > 0:
+            speed *= float(ITEMS.get("adrenaline", {}).get("speedMultiplier", 1.0))
         b.vx = damp(b.vx, mx * speed, 10, dt)
         b.vy = damp(b.vy, my * speed, 10, dt)
         b.moving = math.hypot(mx, my) > 0.1
@@ -2720,8 +2862,7 @@ class Game:
 
     # ---------------------------------------------------------------- навигация
     def body_blocked(self, x, y, r=None):
-        """Та же коллизия, что в collide(): стволы с min_d = r*0.55 + a.r*0.7,
-        стены статики и постройки. Нужна, чтобы ИИ не «давил» в преграду."""
+        """Та же геометрия, что и collide(): props, дома, сундуки и стены игрока."""
         r = ACTOR_R if r is None else r
         for p in self.world.props_near(x, y, 70):
             if p.hp <= 0:
@@ -2733,23 +2874,27 @@ class Game:
             nx, ny = clamp(x, wx, wx + ww), clamp(y, wy, wy + wh)
             if (x - nx) ** 2 + (y - ny) ** 2 < r * r:
                 return True
+        for c in self.world.chests:
+            if abs(c.x - x) > CHEST_BLOCK_W // 2 + r or abs(c.y - y) > CHEST_BLOCK_H // 2 + r:
+                continue
+            rx, ry = c.x - CHEST_BLOCK_W // 2, c.y - CHEST_BLOCK_H // 2
+            nx, ny = clamp(x, rx, rx + CHEST_BLOCK_W), clamp(y, ry, ry + CHEST_BLOCK_H)
+            if (x - nx) ** 2 + (y - ny) ** 2 < r * r:
+                return True
         for (wx, wy, ww, wh, _p) in self.walls_near(x, y, r + 8):
             nx, ny = clamp(x, wx, wx + ww), clamp(y, wy, wy + wh)
             if (x - nx) ** 2 + (y - ny) ** 2 < r * r:
                 return True
         return False
 
-    def dir_clear(self, a, ang, length, r=None, side=0.0, step=12):
-        """Свободен ли путь бойца по углу ang с учётом его габарита (body_blocked)."""
-        r = (ACTOR_R if r is None else r) * 0.95
+    def dir_clear(self, a, ang, length, r=None, side=0.0, step=8):
+        """Свободен ли полный swept-circle путь по этому углу."""
+        r = (a.r if a is not None else ACTOR_R) if r is None else r
         dx, dy = math.cos(ang), math.sin(ang)
         px_, py_ = -dy, dx
-        n = max(2, int(length / step))
-        for i in range(1, n + 1):
-            d = length * i / n
-            if self.body_blocked(a.x + dx * d + px_ * side, a.y + dy * d + py_ * side, r):
-                return False
-        return True
+        sx, sy = a.x + px_ * side, a.y + py_ * side
+        ex, ey = sx + dx * length, sy + dy * length
+        return self.nav_line_clear(sx, sy, ex, ey, r, step)
 
     def best_turn(self, a, ang, length, options=(0.45, 0.9, 1.35, 1.8, 2.3, 2.8, 3.14)):
         """Ближайший свободный по физике угол относительно ang (сначала в сторону курса)."""
@@ -2795,71 +2940,247 @@ class Game:
                         free = False
                         break
             if free:
+                for chest in self.world.chests:
+                    rx = chest.x - CHEST_BLOCK_W // 2
+                    ry = chest.y - CHEST_BLOCK_H // 2
+                    nx = clamp(x, rx, rx + CHEST_BLOCK_W)
+                    ny = clamp(y, ry, ry + CHEST_BLOCK_H)
+                    if (x - nx) ** 2 + (y - ny) ** 2 < r * r:
+                        free = False
+                        break
+            if free:
                 self._walk_cache[key] = True
                 return True
         self._walk_cache[key] = False
         return False
 
-    def find_path(self, ax, ay, tx, ty, max_nodes=2600):
-        """A* по сетке строительства: боты идут в обход стен и рощ, а не в лоб."""
-        start = self.cell_of(ax, ay)
-        goal = self.cell_of(tx, ty)
-        if start == goal:
-            return []
-        if not self.walkable(*goal):
-            # цель непроходима — берём ближайшую проходимую клетку рядом
-            found = None
-            for rad in (1, 2, 3, 4):
-                for dy in range(-rad, rad + 1):
-                    for dx in range(-rad, rad + 1):
-                        c = (goal[0] + dx, goal[1] + dy)
-                        if self.walkable(*c):
-                            found = c
-                            break
-                    if found:
-                        break
-                if found:
-                    break
-            if not found:
-                return []
-            goal = found
-        import heapq
-        open_heap = [(0, start)]
-        came = {start: None}
-        cost = {start: 0}
-        visited = 0
-        while open_heap and visited < max_nodes:
-            _, cur = heapq.heappop(open_heap)
-            visited += 1
-            if cur == goal:
-                break
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-                nb = (cur[0] + dx, cur[1] + dy)
-                if nb in cost or not self.valid_step(*nb):
+    def nav_cell_of(self, x, y):
+        return int(x // NAV_CELL), int(y // NAV_CELL)
+
+    def nav_point(self, cx, cy):
+        key = (cx, cy)
+        point = self._nav_point_cache.get(key)
+        if point is not None:
+            return point
+        return cx * NAV_CELL + NAV_CELL / 2, cy * NAV_CELL + NAV_CELL / 2
+
+    def nav_walkable(self, cx, cy):
+        """Узел содержит физически свободную точку для полного радиуса бойца."""
+        cols, rows = int(MAP_W // NAV_CELL), int(MAP_H // NAV_CELL)
+        if cx < 0 or cy < 0 or cx >= cols or cy >= rows:
+            return False
+        key = (cx, cy)
+        cached = self._nav_walk_cache.get(key)
+        if cached is not None:
+            return cached
+        base_x, base_y = cx * NAV_CELL + NAV_CELL / 2, cy * NAV_CELL + NAV_CELL / 2
+        one, two = NAV_CELL * 0.2, NAV_CELL * 0.4
+        # 5×5 probes keep 54 px doorways reachable even with a 28 px grid.
+        # A* returns the exact point which was cleared by the body collider.
+        candidates = ((0, 0), (-one, 0), (one, 0), (0, -one), (0, one),
+                      (-one, -one), (one, -one), (-one, one), (one, one),
+                      (-two, 0), (two, 0), (0, -two), (0, two),
+                      (-two, -one), (two, -one), (-two, one), (two, one),
+                      (-one, -two), (one, -two), (-one, two), (one, two),
+                      (-two, -two), (two, -two), (-two, two), (two, two))
+        for ox, oy in candidates:
+            x, y = base_x + ox, base_y + oy
+            if 60 <= x <= MAP_W - 60 and 60 <= y <= MAP_H - 60 \
+                    and not self.body_blocked(x, y, ACTOR_R + NAV_CLEARANCE):
+                self._nav_point_cache[key] = (x, y)
+                self._nav_walk_cache[key] = True
+                return True
+        self._nav_point_cache[key] = None
+        self._nav_walk_cache[key] = False
+        return False
+
+    def _nav_segment_cells(self, x1, y1, x2, y2, pad):
+        """Уникальные клетки узкого коридора вдоль отрезка, не его квадратной рамки."""
+        length = dist(x1, y1, x2, y2)
+        n = max(1, int(math.ceil(length / (CELL * 0.5))))
+        spread = max(1, int(math.ceil((pad + CELL * 0.25) / CELL)))
+        seen = set()
+        for i in range(n + 1):
+            t = i / n
+            cx = int((x1 + (x2 - x1) * t) // CELL)
+            cy = int((y1 + (y2 - y1) * t) // CELL)
+            for oy in range(-spread, spread + 1):
+                for ox in range(-spread, spread + 1):
+                    cell = (cx + ox, cy + oy)
+                    if cell not in seen:
+                        seen.add(cell)
+                        yield cell
+
+    @staticmethod
+    def _nav_box_cells(x1, y1, x2, y2, pad):
+        """Клетки вокруг короткого swept-circle bbox — быстрее прохода по точкам."""
+        min_cx = int((min(x1, x2) - pad) // CELL)
+        max_cx = int((max(x1, x2) + pad) // CELL)
+        min_cy = int((min(y1, y2) - pad) // CELL)
+        max_cy = int((max(y1, y2) + pad) // CELL)
+        for cy in range(min_cy, max_cy + 1):
+            for cx in range(min_cx, max_cx + 1):
+                yield cx, cy
+
+    def nav_line_clear(self, x1, y1, x2, y2, radius=ACTOR_R + NAV_CLEARANCE,
+                       step=NAV_CELL * 0.5):
+        """Точная swept-circle проверка с broad-phase по узкому коридору."""
+        radius = max(0.0, radius)
+        length = dist(x1, y1, x2, y2)
+        if length < 1e-6:
+            return not self.body_blocked(x1, y1, radius)
+        # У каждой точки линии достаточно взять соседние клетки с учётом
+        # габарита тела; повторные клетки убираются генератором.
+        prop_pad = radius * 0.7 + 24
+        prop_cells = (self._nav_box_cells(x1, y1, x2, y2, prop_pad) if length <= CELL
+                      else self._nav_segment_cells(x1, y1, x2, y2, prop_pad))
+        for key in prop_cells:
+            for p in self.world.prop_grid.get(key, ()):
+                if p.hp <= 0:
                     continue
-                # по диагонали — только если оба прямых прохода свободны (не срезаем угол здания)
-                if dx and dy:
-                    if not self.valid_step(cur[0] + dx, cur[1]) or not self.valid_step(cur[0], cur[1] + dy):
-                        continue
-                step = 1.41 if dx and dy else 1.0
-                nc = cost[cur] + step
-                h = abs(nb[0] - goal[0]) + abs(nb[1] - goal[1])
-                cost[nb] = nc
+                obstacle_r = p.r * (0.55 if p.kind == "tree" else 0.9) + radius * 0.7
+                if self._seg_circle(x1, y1, x2, y2, p.x, p.y, obstacle_r):
+                    return False
+        wall_cells = (self._nav_box_cells(x1, y1, x2, y2, radius) if length <= CELL
+                      else self._nav_segment_cells(x1, y1, x2, y2, radius))
+        seen_walls = set()
+        for key in wall_cells:
+            for rect in self.world.wall_grid.get(key, ()):
+                if rect in seen_walls:
+                    continue
+                seen_walls.add(rect)
+                wx, wy, ww, wh = rect
+                if self._seg_rounded_rect(x1, y1, x2, y2, radius, wx, wy, ww, wh):
+                    return False
+        min_x, max_x = min(x1, x2) - radius, max(x1, x2) + radius
+        min_y, max_y = min(y1, y2) - radius, max(y1, y2) + radius
+        for c in self.world.chests:
+            rx, ry = c.x - CHEST_BLOCK_W / 2, c.y - CHEST_BLOCK_H / 2
+            if rx + CHEST_BLOCK_W < min_x or rx > max_x \
+                    or ry + CHEST_BLOCK_H < min_y or ry > max_y:
+                continue
+            if self._seg_rounded_rect(x1, y1, x2, y2, radius, rx, ry,
+                                      CHEST_BLOCK_W, CHEST_BLOCK_H):
+                return False
+        seen_builds = set()
+        build_cells = (self._nav_box_cells(x1, y1, x2, y2, radius) if length <= CELL
+                       else self._nav_segment_cells(x1, y1, x2, y2, radius))
+        for cx, cy in build_cells:
+            if (cx, cy) in seen_builds:
+                continue
+            seen_builds.add((cx, cy))
+            piece = self.builds.get((cx, cy, "wall"))
+            if piece and not piece.dead and self._seg_rounded_rect(
+                    x1, y1, x2, y2, radius, cx * CELL, cy * CELL, CELL, CELL):
+                return False
+        return True
+
+    def nav_edge_clear(self, start, end):
+        """Кэшируем физику коротких рёбер — десятки ботов делят один мир."""
+        cols = int(MAP_W // NAV_CELL)
+        a_id, b_id = start[1] * cols + start[0], end[1] * cols + end[0]
+        key = (a_id, b_id) if a_id < b_id else (b_id, a_id)
+        cached = self._nav_edge_cache.get(key)
+        if cached is not None:
+            return cached
+        ax, ay = self.nav_point(*start)
+        bx, by = self.nav_point(*end)
+        free = self.nav_line_clear(ax, ay, bx, by, ACTOR_R + NAV_CLEARANCE, NAV_CELL)
+        self._nav_edge_cache[key] = free
+        return free
+
+    def nav_neighbors(self, cell):
+        """Соседи узла неизменны между разрушением/постройкой преград."""
+        cached = self._nav_neighbor_cache.get(cell)
+        if cached is not None:
+            return cached
+        x, y = cell
+        dirs = ((1, 0), (-1, 0), (0, 1), (0, -1),
+                (1, 1), (1, -1), (-1, 1), (-1, -1))
+        neighbors = []
+        for dx, dy in dirs:
+            nb = (x + dx, y + dy)
+            if not self.nav_walkable(*nb):
+                continue
+            if dx and dy and (not self.nav_walkable(x + dx, y)
+                              or not self.nav_walkable(x, y + dy)):
+                continue
+            if self.nav_edge_clear(cell, nb):
+                neighbors.append((nb, math.sqrt(2) if dx and dy else 1.0))
+        result = tuple(neighbors)
+        self._nav_neighbor_cache[cell] = result
+        return result
+
+    def find_path(self, ax, ay, tx, ty, max_nodes=10000):
+        """A* по физически свободным узлам; каждый переход также проверяет коллизию."""
+        start0 = self.nav_cell_of(ax, ay)
+        goal0 = self.nav_cell_of(tx, ty)
+
+        def nearest_open(origin, max_ring):
+            ox, oy = origin
+            if self.nav_walkable(ox, oy):
+                return origin
+            for ring in range(1, max_ring + 1):
+                candidates = []
+                for dy in range(-ring, ring + 1):
+                    for dx in range(-ring, ring + 1):
+                        if max(abs(dx), abs(dy)) != ring:
+                            continue
+                        cx, cy = ox + dx, oy + dy
+                        if self.nav_walkable(cx, cy):
+                            candidates.append((dx * dx + dy * dy, cy, cx))
+                if candidates:
+                    _, cy, cx = min(candidates)
+                    return cx, cy
+            return None
+
+        start = nearest_open(start0, 6)
+        goal = nearest_open(goal0, 12)
+        if start is None or goal is None or start == goal:
+            return []
+
+        import heapq
+        open_heap = []
+        came = {start: None}
+        cost = {start: 0.0}
+        closed = set()
+        heuristic = lambda c: math.hypot(c[0] - goal[0], c[1] - goal[1])
+        heapq.heappush(open_heap, (heuristic(start), start))
+        visited = 0
+        found = False
+        while open_heap and visited < max_nodes:
+            queued, cur = heapq.heappop(open_heap)
+            if cur in closed:
+                continue
+            if queued > cost[cur] + heuristic(cur) + 1e-6:
+                continue
+            if cur == goal:
+                found = True
+                break
+            closed.add(cur)
+            visited += 1
+            for nb, step_cost in self.nav_neighbors(cur):
+                if nb in closed:
+                    continue
+                next_cost = cost[cur] + step_cost
+                if next_cost + 1e-6 >= cost.get(nb, math.inf):
+                    continue
+                cost[nb] = next_cost
                 came[nb] = cur
-                heapq.heappush(open_heap, (nc + h * 1.05, nb))
-        if goal not in came:
+                heapq.heappush(open_heap, (next_cost + heuristic(nb), nb))
+
+        if not found:
             return []
         path = []
         node = goal
         while node is not None:
-            path.append(self.free_point(*node))
+            path.append(self.nav_point(*node))
             node = came[node]
         path.reverse()
-        # сглаживаем: из каждой точки прыгаем по прямой в самую дальнюю видимую
         return self.smooth_path(path)
 
-    def smooth_path(self, path, radius=12):
-        """Маршрут без лишних поворотов: оставляем только точки разворота."""
+    def smooth_path(self, path, radius=ACTOR_R + NAV_CLEARANCE):
+        """Сглаживаем только те отрезки, где полный габарит физически проходит."""
         if len(path) <= 2:
             return list(path)
         out = [path[0]]
@@ -2867,7 +3188,7 @@ class Game:
         while i < len(path) - 1:
             j = len(path) - 1
             while j > i + 1 and not self.clear_line(path[i][0], path[i][1], path[j][0], path[j][1],
-                                                    radius, step=CELL * 0.5):
+                                                    radius, step=NAV_CELL * 0.5):
                 j -= 1
             out.append(path[j])
             i = j
@@ -2937,17 +3258,9 @@ class Game:
         s = self.storm
         return (clamp(s["x"], 140, MAP_W - 140), clamp(s["y"], 140, MAP_H - 140))
 
-    def clear_line(self, ax, ay, bx, by, radius=15, step=26):
-        """Свободна ли прямая между точками (проверяем всю линию, а не одну точку)."""
-        d = dist(ax, ay, bx, by)
-        if d < 1:
-            return True
-        n = max(1, int(d // step))
-        for i in range(1, n + 1):
-            t = i / n
-            if self.world.blocked(ax + (bx - ax) * t, ay + (by - ay) * t, radius):
-                return False
-        return True
+    def clear_line(self, ax, ay, bx, by, radius=ACTOR_R + NAV_CLEARANCE, step=NAV_CELL * 0.5):
+        """Свободна ли прямая для полного габарита: все коллизии, включая стены игрока."""
+        return self.nav_line_clear(ax, ay, bx, by, radius, step)
 
     def navigate(self, a, tx, ty, dt, force=False):
         """Возвращает угол движения к цели с обходом препятствий.
@@ -2958,33 +3271,46 @@ class Game:
         """
         a.path_t -= dt
         near = dist(a.x, a.y, tx, ty)
-        need = force or not a.path or a.path_t <= 0 or \
-            (a.path_goal and dist(tx, ty, a.path_goal[0], a.path_goal[1]) > 140)
-        straight = self.clear_line(a.x, a.y, tx, ty, radius=ACTOR_R * 0.9) if near < 520 \
-            else self.clear_line(a.x, a.y, a.x + (tx - a.x) * 0.4, a.y + (ty - a.y) * 0.4,
-                                 radius=ACTOR_R * 0.9)
-        if need and (force or not straight or not a.path):
-            a.path = self.find_path(a.x, a.y, tx, ty)
+        need = force or a.path_t <= 0 or a.path_goal is None \
+            or dist(tx, ty, a.path_goal[0], a.path_goal[1]) > 140
+        # Для непрерывного steering достаточно проверять ближайший участок.
+        # Полную линию до цели многократно проверять дорого и не нужно: A* включится,
+        # когда препятствие войдёт в look-ahead, а финальная физическая страховка
+        # не даст пересечь его за один кадр.
+        raw = math.atan2(ty - a.y, tx - a.x)
+        straight = self.dir_clear(a, raw, min(near, 100), r=ACTOR_R + NAV_CLEARANCE)
+        if need:
+            # Даже неудачный поиск кэшируется: не запускаем A* каждый кадр,
+            # когда цель временно недостижима или путь ещё требует обхода.
+            a.path = self.find_path(a.x, a.y, tx, ty) if (force or not straight) else []
             a.path_i = 0
             a.path_goal = (tx, ty)
             a.path_t = 0.9 + (a.id % 5) * 0.08
-        # цель близко и путь свободен — идём напрямую, но не в преграду
-        raw = math.atan2(ty - a.y, tx - a.x)
+        # цель близко и ближайший участок свободен — идём напрямую.
         ang = raw
         if straight and near < 520 and self.dir_clear(a, raw, min(near, 60)):
             return raw
-        # идём по точкам маршрута
-        while a.path_i < len(a.path) and dist(a.x, a.y, *a.path[a.path_i]) < CELL * 0.9:
+        # Идём по физически проверенным узлам. Look-ahead пропускает повороты
+        # только если весь прямой отрезок действительно свободен.
+        while a.path_i < len(a.path) and dist(a.x, a.y, *a.path[a.path_i]) < NAV_CELL * 0.8:
             a.path_i += 1
         if a.path_i < len(a.path):
-            px, py = a.path[a.path_i]
-            ang = math.atan2(py - a.y, px - a.x)
-            if self.dir_clear(a, ang, 40):
-                return ang
-            # точка маршрута за преградой по габариту — ищем свободный проход рядом
-            turn = self.best_turn(a, ang, 60)
-            if turn is not None:
-                return turn
+            last = min(len(a.path) - 1, a.path_i + 4)
+            for i in range(last, a.path_i - 1, -1):
+                px, py = a.path[i]
+                d = dist(a.x, a.y, px, py)
+                if d < 1:
+                    a.path_i = i + 1
+                    continue
+                ang = math.atan2(py - a.y, px - a.x)
+                if self.dir_clear(a, ang, d, r=a.r + NAV_CLEARANCE):
+                    a.path_i = i
+                    return ang
+            # Текущая нога маршрута устарела; сбрасываем её, но даём
+            # короткую паузу, чтобы не запускать A* повторно каждый кадр.
+            a.path = []
+            a.path_i = 0
+            a.path_t = 0.28
         if not self.dir_clear(a, raw, 55):
             turn = self.best_turn(a, raw, 70, options=(0.6, 1.2, 1.8, 2.4, 3.0))
             if turn is not None:
@@ -2997,29 +3323,10 @@ class Game:
         return raw
 
     def free_ahead(self, a, angle, length):
-        """Свободен ли прямой путь на длину length по направлению angle.
-
-        Проверяются ТЕ ЖЕ препятствия, что и в физике collide(): стены домов,
-        постройки игрока и стволы/камни/ящики. Раньше деревья и ящики здесь не
-        учитывались, и бот шёл «сквозь» них, упираясь в невидимую преграду.
-        """
+        """Проверяет стены, сундуки, props и постройки тем же телом, что физика."""
         dx, dy = math.cos(angle), math.sin(angle)
-        ex, ey = a.x + dx * length, a.y + dy * length
-        for (wx, wy, ww, wh) in self.world.static_walls_near(a.x, a.y, length + 30):
-            if _seg_rect(a.x, a.y, ex, ey, wx, wy, ww, wh):
-                return False
-        for pr in self.world.props_near((a.x + ex) / 2, (a.y + ey) / 2, length * 0.5 + 70):
-            if pr.hp <= 0:
-                continue
-            trunk = pr.r * (0.55 if pr.kind == "tree" else 0.9) + ACTOR_R * 0.7
-            if Game._seg_circle(a.x, a.y, ex, ey, pr.x, pr.y, trunk):
-                return False
-        steps = int(length // CELL) + 1
-        for i in range(1, steps + 1):
-            cx, cy = self.cell_of(a.x + dx * CELL * i, a.y + dy * CELL * i)
-            if self.piece_at(cx, cy, "wall"):
-                return False
-        return True
+        return self.nav_line_clear(a.x, a.y, a.x + dx * length, a.y + dy * length,
+                                   a.r + NAV_CLEARANCE, NAV_CELL * 0.5)
 
     def steer(self, raw, a, length):
         if self.free_ahead(a, raw, length):
@@ -3044,6 +3351,22 @@ class Game:
         t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((cx - ax) * vx + (cy - ay) * vy) / L2))
         dx, dy = cx - (ax + vx * t), cy - (ay + vy * t)
         return dx * dx + dy * dy < r * r
+
+    @staticmethod
+    def _seg_rounded_rect(ax, ay, bx, by, radius, rx, ry, rw, rh):
+        """Касается ли swept-circle прямоугольника с круглыми углами."""
+        if _seg_rect(ax, ay, bx, by, rx, ry, rw, rh):
+            return True
+        r = max(0.0, radius)
+        if r <= 0:
+            return False
+        # Minkowski sum: четыре полосы по сторонам плюс круги в углах.
+        if _seg_rect(ax, ay, bx, by, rx - r, ry, rw + 2 * r, rh):
+            return True
+        if _seg_rect(ax, ay, bx, by, rx, ry - r, rw, rh + 2 * r):
+            return True
+        return any(Game._seg_circle(ax, ay, bx, by, cx, cy, r) for cx, cy in (
+            (rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)))
 
     def update_particles(self, dt):
         alive = []
@@ -3193,6 +3516,8 @@ class Sfx:
             self.sounds["shotgun"] = self._gun(0.24, 0.05, 700)
             self.sounds["sniper"] = self._gun(0.38, 0.03, 520)
             self.sounds["lmg"] = self._gun(0.08, 0.14, 1900)
+            self.sounds["marksman"] = self._gun(0.15, 0.08, 1150)
+            self.sounds["crossbow"] = self._gun(0.20, 0.055, 720)
             self.sounds["build"] = self._thunk()
             self.sounds["break"] = self._noise(0.22, 0.22, 300)
             self.sounds["pickup"] = self._arp([784, 1046], 0.09, 0.16)
@@ -3598,7 +3923,7 @@ def draw_pickaxe_icon(screen, cx, cy, scale=1.0):
 
 
 def draw_item_icon(screen, kind, cx, cy, size, col, count):
-    """Иконка расходника: аптечка — крест в корпусе, щит — щитовидная пластина."""
+    """Shared-лут: аптечка, щит, патроны и шприц адреналина."""
     if kind == "medkit":
         body = pygame.Rect(0, 0, int(size * 1.18), int(size * 0.86))
         body.center = (int(cx), int(cy) + 2)
@@ -3616,7 +3941,7 @@ def draw_item_icon(screen, kind, cx, cy, size, col, count):
                          border_radius=2)
         pygame.draw.rect(screen, shade(col, -0.62), (body.centerx - 4, body.y - 5, 9, 5),
                          border_radius=2)
-    else:
+    elif kind == "shield":
         pts = [(cx - size * 0.42, cy - size * 0.4), (cx + size * 0.42, cy - size * 0.4),
                (cx + size * 0.42, cy + size * 0.06), (cx, cy + size * 0.46),
                (cx - size * 0.42, cy + size * 0.06)]
@@ -3627,6 +3952,22 @@ def draw_item_icon(screen, kind, cx, cy, size, col, count):
         pygame.draw.polygon(screen, col, [(int(x), int(y)) for x, y in inner])
         pygame.draw.line(screen, (250, 253, 255), (int(cx), int(cy - size * 0.18)),
                          (int(cx), int(cy + size * 0.12)), 2)
+    elif kind == "ammo":
+        w, h = int(size * 0.9), int(size * 0.65)
+        box = pygame.Rect(int(cx - w / 2), int(cy - h / 2), w, h)
+        pygame.draw.rect(screen, shade(col, -0.62), box.inflate(2, 2), border_radius=3)
+        pygame.draw.rect(screen, col, box, border_radius=3)
+        for i in (-1, 0, 1):
+            x = int(cx + i * size * 0.22)
+            pygame.draw.line(screen, shade(col, -0.55), (x, box.y + 2), (x, box.bottom - 2), 2)
+    elif kind == "adrenaline":
+        x0, y0 = int(cx - size * 0.42), int(cy + size * 0.34)
+        x1, y1 = int(cx + size * 0.3), int(cy - size * 0.28)
+        pygame.draw.line(screen, shade(col, -0.65), (x0 - 3, y0 + 3), (x1 + 4, y1 - 4), 8)
+        pygame.draw.line(screen, col, (x0, y0), (x1, y1), 5)
+        pygame.draw.line(screen, (250, 253, 255), (x0 + 2, y0 - 2), (x1 - 2, y1 + 2), 1)
+        pygame.draw.line(screen, (220, 230, 240), (x1 + 2, y1 - 2), (x1 + 7, y1 - 7), 2)
+        pygame.draw.line(screen, (250, 253, 255), (x0 - 4, y0 + 4), (x0 + 2, y0 - 2), 2)
 
 
 # силуэты оружия: (длина, толщина корпуса, тип магазина, доп. детали)
@@ -3637,6 +3978,8 @@ WEAPONS_STYLE = {
     "rifle": (40, 5.4, "curve", ("rail",)),
     "shotgun": (38, 5.8, "none", ("pump",)),
     "sniper": (44, 4.6, "none", ("scope", "bipod")),
+    "marksman": (44, 4.8, "curve", ("stock", "scope", "rail")),
+    "crossbow": (40, 5.2, "none", ("stock", "crossbow")),
     "lmg": (42, 6.0, "box", ("rail", "bipod")),
 }
 
@@ -3704,6 +4047,16 @@ def draw_gun_icon(screen, wid, cx, cy, color, scale=1.0):
         pygame.draw.rect(screen, out, mag.inflate(2, 2), border_radius=2)
         pygame.draw.rect(screen, mid, mag, border_radius=2)
         pygame.draw.line(screen, hi, (mag.x + 2, mag.centery), (mag.right - 2, mag.centery), 1)
+    if "crossbow" in extras:
+        bx = left + length * 0.24
+        top = (bx - th * 0.15, cy - th * 2.3)
+        notch = (bx + th * 0.15, cy)
+        bottom = (bx - th * 0.15, cy + th * 2.3)
+        pygame.draw.lines(screen, out, False, (top, notch, bottom), max(2, int(th * 0.55)))
+        pygame.draw.line(screen, hi, top, (body.right + 2, cy), max(1, int(th * 0.2)))
+        pygame.draw.line(screen, hi, bottom, (body.right + 2, cy), max(1, int(th * 0.2)))
+        pygame.draw.line(screen, (245, 238, 218), (body.x + body.w * 0.25, cy),
+                         (barrel.right + 4, cy), 1)
     # оптика, рельса, помпа, сошки
     if "scope" in extras:
         sc_r = pygame.Rect(body.x + body.w * 0.22, body.top - th * 1.35, body.w * 0.62,
@@ -4456,12 +4809,18 @@ class View:
                 pygame.draw.circle(lights, (*b.color, 60), (int(sx), int(sy)), 30)
                 pygame.draw.circle(lights, (*b.color, 40), (int(sx), int(sy)), 12)
                 drew = True
-        # сундуки пульсируют золотом
+        # Сундуки пульсируют золотом до открытия; вскрытие даёт короткую вспышку.
         for c in game.world.chests:
-            if c.opened:
-                continue
             sx, sy = cam.to_screen(c.x, c.y)
             if -90 < sx < WIDTH + 90 and -90 < sy < HEIGHT + 90:
+                if c.opened:
+                    age = max(0.0, game.time - getattr(c, "opened_at", game.time - 1))
+                    if age < 0.42:
+                        k = 1 - age / 0.42
+                        pygame.draw.circle(lights, (255, 196, 96, int(68 * k)),
+                                           (int(sx), int(sy)), int(30 + 22 * (1 - k)))
+                        drew = True
+                    continue
                 pulse = 0.6 + 0.4 * math.sin(game.time * 2.2 + c.x)
                 pygame.draw.circle(lights, (255, 196, 96, int(26 * pulse)), (int(sx), int(sy)), 62)
                 pygame.draw.circle(lights, (255, 232, 168, int(34 * pulse)), (int(sx), int(sy)), 26)
@@ -4521,9 +4880,17 @@ class View:
         for item in game.world.loot:
             if item.taken:
                 continue
-            sx, sy = cam.to_screen(item.x, item.y + math.sin(item.bob) * 2.5)
+            pop_at = getattr(item, "pop_at", None)
+            pop_t = clamp((game.time - pop_at) / 0.4, 0, 1) if pop_at is not None else 1.0
+            pop = 1 - (1 - pop_t) ** 3
+            rise = 20 * (1 - pop)
+            sx, sy = cam.to_screen(item.x, item.y + math.sin(item.bob) * 2.5 - rise)
             if not (-30 < sx < WIDTH + 30 and -30 < sy < HEIGHT + 30):
                 continue
+            if pop_at is not None and pop_t < 1:
+                gx, gy = cam.to_screen(item.x, item.y + math.sin(item.bob) * 2.5)
+                pygame.draw.circle(self.screen, shade(GOLD, -0.24 * pop),
+                                   (int(gx), int(gy)), int(7 + 12 * pop_t), 1)
             if item.weapon:
                 col = item.weapon.color
                 glow = pygame.Surface((44, 44), pygame.SRCALPHA)
@@ -4545,8 +4912,10 @@ class View:
                                  (int(sx) + 1, int(sy) + 6), 2)
             else:
                 col = item.color
-                pygame.draw.circle(self.screen, col, (int(sx), int(sy)), 9)
-                pygame.draw.circle(self.screen, WHITE, (int(sx), int(sy)), 9, 2)
+                halo = pygame.Surface((40, 40), pygame.SRCALPHA)
+                pygame.draw.circle(halo, (*col[:3], 42), (20, 20), 18)
+                self.screen.blit(halo, (sx - 20, sy - 20))
+                draw_item_icon(self.screen, item.kind, sx, sy, 16, col, 0)
         sp = game.supply
         if sp and not sp["opened"]:
             sx, sy = cam.to_screen(sp["x"], sp["y"])
@@ -4577,7 +4946,7 @@ class View:
             sx, sy = cam.to_screen(c.x, c.y)
             if not (-40 < sx < WIDTH + 40 and -40 < sy < HEIGHT + 40):
                 continue
-            self.draw_chest(c, sx, sy)
+            self.draw_chest(c, sx, sy, game.time)
             if not c.opened and not self._hud_blocked(sx, sy - 26):
                 self.fonts.tiny_badge(self.screen, "F", int(sx), int(sy) - 26, GOLD)
 
@@ -4593,36 +4962,56 @@ class View:
         draw_gun_icon(self.screen, weapon.id, sx, sy, col, scale=0.62)
         pygame.draw.line(self.screen, shade(col, 0.5), (sx - 11, sy - 7), (sx + 5, sy - 7), 1)
 
-    def draw_chest(self, c, sx, sy):
-        """Сундук: объёмный корпус, крышка дугой, металлические полосы и замок."""
+    def draw_chest(self, c, sx, sy, now=0.0):
+        """Объёмный сундук: крышка поднимается, а награда подсвечивает корпус."""
         w, h = 36, 26
         x, y = sx - w / 2, sy - h / 2
+        opened_at = getattr(c, "opened_at", -1.0)
+        opening = bool(c.opened and opened_at >= 0)
+        open_t = clamp((now - opened_at) / 0.4, 0, 1) if opening else (1.0 if c.opened else 0.0)
+        eased = 1 - (1 - open_t) ** 3
         wood = (150, 100, 48) if not c.opened else (104, 74, 42)
         dark = shade(wood, -0.45)
         light = shade(wood, 0.28)
         self.draw_shadow(sx + 3, sy + h / 2 - 1, 20, 7, 90)
+
         if c.opened:
-            # открытая крышка откинута назад
-            pygame.draw.rect(self.screen, dark, (x, y - 9, w, 9), border_radius=4)
-            pygame.draw.rect(self.screen, (30, 24, 20), (x + 3, y + 1, w - 6, 6), border_radius=3)
-            pygame.draw.rect(self.screen, wood, (x, y + 5, w, h - 5), border_radius=4)
+            # Тёмная полость становится видна сразу, а крышка ещё успевает
+            # плавно подняться за следующие 0.4 секунды.
+            pygame.draw.rect(self.screen, dark, (x, y + 4, w, h - 4), border_radius=4)
+            pygame.draw.rect(self.screen, wood, (x + 1, y + 6, w - 2, h - 8), border_radius=3)
+            pygame.draw.rect(self.screen, (30, 24, 20), (x + 4, y + 3, w - 8, 9), border_radius=3)
+            if open_t < 1:
+                glow = (255, int(196 + 13 * (1 - open_t)), int(82 + 38 * (1 - open_t)))
+                pygame.draw.ellipse(self.screen, glow, (x + 9, y + 3, w - 18, 6))
+            for ox in (5, w - 9):
+                pygame.draw.rect(self.screen, (198, 158, 74), (x + ox, y + 5, 4, h - 9), border_radius=1)
+            pygame.draw.rect(self.screen, (176, 138, 62), (x + 1, y + h - 10, w - 2, 3))
         else:
             pygame.draw.rect(self.screen, dark, (x, y + 4, w, h - 4), border_radius=4)
             pygame.draw.rect(self.screen, wood, (x + 1, y + 5, w - 2, h - 7), border_radius=3)
-            # крышка: полукруг сверху
-            pygame.draw.ellipse(self.screen, dark, (x, y - 3, w, 16))
-            pygame.draw.ellipse(self.screen, shade(wood, 0.1), (x + 1, y - 2, w - 2, 13))
-            pygame.draw.rect(self.screen, light, (x + 3, y, w - 6, 2), border_radius=1)
-        # металлические полосы
+            pygame.draw.rect(self.screen, (198, 158, 74), (x + 5, y + 1, 4, h - 6), border_radius=1)
+            pygame.draw.rect(self.screen, (198, 158, 74), (x + w - 9, y + 1, 4, h - 6), border_radius=1)
+            pygame.draw.rect(self.screen, (176, 138, 62), (x + 1, y + h - 10, w - 2, 3))
+
+        # В перспективе крышка сокращается по глубине и поднимается назад.
+        lid_lift = 9 * eased
+        lid_h = max(7, int(15 - 7 * eased))
+        lid_y = int(y - 3 - lid_lift)
+        pygame.draw.ellipse(self.screen, dark, (int(x), lid_y, w, lid_h))
+        pygame.draw.ellipse(self.screen, shade(wood, 0.1),
+                            (int(x + 1), lid_y + 1, w - 2, max(4, lid_h - 3)))
+        pygame.draw.rect(self.screen, light, (int(x + 3), lid_y + max(2, lid_h - 4), w - 6, 2),
+                         border_radius=1)
         for ox in (5, w - 9):
-            pygame.draw.rect(self.screen, (198, 158, 74), (x + ox, y + 1, 4, h - 6), border_radius=1)
-            pygame.draw.rect(self.screen, (246, 214, 130), (x + ox, y + 1, 4, 1))
-        pygame.draw.rect(self.screen, (176, 138, 62), (x + 1, y + h - 10, w - 2, 3))
-        # замок
-        pygame.draw.rect(self.screen, (52, 44, 34), (sx - 4, sy - 4, 8, 9), border_radius=2)
-        pygame.draw.rect(self.screen, (232, 196, 96), (sx - 3, sy - 3, 6, 7), border_radius=1)
-        pygame.draw.circle(self.screen, (48, 38, 24), (int(sx), int(sy + 1)), 1)
-        pygame.draw.rect(self.screen, (24, 20, 16), (x, y, w, h), 1, border_radius=4)
+            pygame.draw.rect(self.screen, (246, 214, 130),
+                             (int(x + ox), lid_y + max(1, lid_h - 5), 4, 2), border_radius=1)
+
+        if not c.opened:
+            pygame.draw.rect(self.screen, (52, 44, 34), (sx - 4, sy - 4, 8, 9), border_radius=2)
+            pygame.draw.rect(self.screen, (232, 196, 96), (sx - 3, sy - 3, 6, 7), border_radius=1)
+            pygame.draw.circle(self.screen, (48, 38, 24), (int(sx), int(sy + 1)), 1)
+        pygame.draw.rect(self.screen, (24, 20, 16), (int(x), int(y), w, h), 1, border_radius=4)
 
     def draw_builds(self, game, cam, under):
         layer = "floor" if under else "wall"
@@ -5074,21 +5463,29 @@ class View:
         sx, sy = cam.to_screen(cx * CELL, cy * CELL)
         ok = not game.piece_at(cx, cy, game.player.build_piece) and game.player.mats >= 10
         col = (124, 255, 160) if ok else (255, 107, 107)
-        # Призрак постройки — не плотный цветной квадрат: лёгкая подсветка (12 %),
-        # пунктирная пиксельная рамка и яркие уголки. Клетку видно, обзор свободен.
+        # Только четыре уголка — без заливки и полной рамки в центре экрана.
         surf = pygame.Surface((CELL, CELL), pygame.SRCALPHA)
-        pygame.draw.rect(surf, (*col, 30), (3, 3, CELL - 6, CELL - 6), border_radius=4)
-        dash, gap = 7, 5
-        for d in range(0, CELL, dash + gap):
-            ln = min(dash, CELL - d)
-            pygame.draw.rect(surf, (*col, 230), (d, 0, ln, 2))
-            pygame.draw.rect(surf, (*col, 230), (d, CELL - 2, ln, 2))
-            pygame.draw.rect(surf, (*col, 230), (0, d, 2, ln))
-            pygame.draw.rect(surf, (*col, 230), (CELL - 2, d, 2, ln))
-        c = 9
-        for ox, oy in ((0, 0), (CELL - c, 0), (0, CELL - c), (CELL - c, CELL - c)):
-            pygame.draw.rect(surf, (*col, 255), (ox, oy, c, 2))
-            pygame.draw.rect(surf, (*col, 255), (ox, oy, 2, c))
+        c = min(12, CELL // 4)
+        for ox, oy, dx, dy in ((0, 0, 1, 1), (CELL, 0, -1, 1),
+                               (0, CELL, 1, -1), (CELL, CELL, -1, -1)):
+            pygame.draw.line(surf, (*col, 235), (ox + dx * c, oy), (ox, oy), 2)
+            pygame.draw.line(surf, (*col, 235), (ox, oy), (ox, oy + dy * c), 2)
+        if game.player.build_piece == "ramp":
+            rot = game.player.ramp_rot % 4
+
+            def orient(point):
+                px, py = point[0] - CELL / 2, point[1] - CELL / 2
+                for _ in range(rot):
+                    px, py = -py, px  # clockwise in screen coordinates, like canvas rotate(+90°)
+                return round(CELL / 2 + px), round(CELL / 2 + py)
+
+            start = (CELL // 4, CELL * 3 // 4)
+            tip = (CELL * 3 // 4, CELL // 4)
+            head_x = (CELL // 2, CELL // 4)
+            head_y = (CELL * 3 // 4, CELL // 2)
+            pygame.draw.line(surf, (*col, 210), orient(start), orient(tip), 2)
+            pygame.draw.line(surf, (*col, 210), orient(tip), orient(head_x), 2)
+            pygame.draw.line(surf, (*col, 210), orient(tip), orient(head_y), 2)
         self.screen.blit(surf, (int(sx), int(sy)))
 
     def draw_shadow(self, sx, sy, rx, ry, alpha=70):
@@ -5179,6 +5576,22 @@ class View:
                 return surf
         return tiny.render("…", True, color)
 
+    def _actor_hero_sprite(self, a):
+        """Тот же hero.grid, что в веб-лобби, отмасштабированный под бойца."""
+        import menu_pixel as MP
+        width = max(1, int(round(a.r * 2.16)))
+        height = max(1, int(round(a.r * 2.25)))
+        key = ("hero-battle", a.skin_id, width, height)
+        cached = self._body_cache.get(key)
+        if cached is not None:
+            return cached
+        source = MP._hero_sprite(a.skin_id, 1)
+        body = pygame.transform.scale(source, (width, height))
+        mask = pygame.mask.from_surface(body).to_surface(
+            setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
+        self._body_cache[key] = (body, mask)
+        return body, mask
+
     def draw_actor(self, game, cam, a):
         sx, sy = cam.to_screen(a.x, a.y)
         if not (-90 < sx < WIDTH + 90 and -90 < sy < HEIGHT + 90):
@@ -5196,97 +5609,76 @@ class View:
         self.draw_shadow(sx + r * 0.45, cam.to_screen(a.x, a.y)[1] + r * 0.92,
                          int(r * 1.28), int(r * 0.44), 96)
 
-        # ноги (под корпусом): шагающая пара + ботинки, при беге — шире и сзади шлейф
-        legs = 1.5 if a.moving else 0.35
-        for side in (-1, 1):
-            swing = step * side * 6.5 * legs
-            hip_x = sx + px * side * r * 0.42
-            hip_y = sy + py * side * r * 0.42 + r * 0.28
-            foot_x = hip_x + fx * swing
-            foot_y = hip_y + r * 0.62 + fy * swing * 0.35
-            pygame.draw.line(self.screen, (28, 34, 44), (hip_x, hip_y + 1), (foot_x, foot_y + 1), 7)
-            pygame.draw.line(self.screen, shade(a.skin_main, -0.62), (hip_x, hip_y), (foot_x, foot_y), 5)
-            pygame.draw.ellipse(self.screen, (34, 40, 52),
-                                (foot_x - 4, foot_y - 2, 9, 5))
+        # Направленный след рывка рисуется линиями прямо в кадр: без частиц
+        # и временных Surface, эффект живёт только короткие 0.16 секунды.
+        if a.dash_t > 0:
+            k = clamp(a.dash_t / 0.16, 0, 1)
+            length = 24 + 28 * k
+            dx, dy = math.cos(a.dash_ang), math.sin(a.dash_ang)
+            head = (int(sx - dx * 7), int(sy - dy * 7))
+            tail = (int(sx - dx * length), int(sy - dy * length))
+            col = (int(28 + 48 * k), int(70 + 125 * k), int(116 + 120 * k))
+            pygame.draw.line(self.screen, col, tail, head, max(2, int(14 * k)))
+            pygame.draw.line(self.screen, (int(104 + 125 * k), int(175 + 75 * k), 255),
+                             tail, head, max(1, int(3 * k)))
 
-        # --- фигура сверху: плечи с наплечниками, корпус, руки, компактный шлем
-        skin = a.skin_main
-        # рюкзак за спиной
-        pygame.draw.circle(self.screen, shade(skin, -0.6),
-                           (int(sx - fx * r * 0.62), int(sy - fy * r * 0.62)), int(r * 0.42))
-        pygame.draw.circle(self.screen, shade(skin, -0.4),
-                           (int(sx - fx * r * 0.7), int(sy - fy * r * 0.7)), int(r * 0.26))
-
-        # руки-плечи: широкий эллипс поперёк курса (спрайт и повороты кэшируются)
-        shoulder = self._shoulder_sprite(skin, r)
+        # Общий с лобби пиксельный персонаж из shared/gamedata.json.
+        # Поворачиваем его головой по курсу; больше нет отдельной круглой модели.
+        body, mask = self._actor_hero_sprite(a)
         q = int(round(math.degrees(ang) / 6.0)) * 6
-        rot = self._rot_cache.get((id(shoulder), q))
+        rot_key = ("hero", id(body), q)
+        rot = self._rot_cache.get(rot_key)
         if rot is None:
-            rot = pygame.transform.rotate(shoulder, -q - 90)
-            if len(self._rot_cache) > 600:
+            rot = pygame.transform.rotate(body, -q - 90)
+            if len(self._rot_cache) > 1000:
                 self._rot_cache.clear()
-            self._rot_cache[(id(shoulder), q)] = rot
-        self.screen.blit(rot, rot.get_rect(center=(int(sx), int(sy + r * 0.1))))
+            self._rot_cache[rot_key] = rot
+        center = (int(sx), int(sy))
+        self.screen.blit(rot, rot.get_rect(center=center))
+        if a.hurt_t > 0:
+            flash = pygame.transform.rotate(mask, -q - 90)
+            flash.set_alpha(int(min(1.0, max(0.0, a.hurt_t) / 0.35) * 190))
+            self.screen.blit(flash, flash.get_rect(center=center))
 
-        # корпус: бронежилет с бликом, поясом и ремнём — как в веб-версии
-        pygame.draw.ellipse(self.screen, shade(skin, -0.55), (sx - r * 0.72, sy - r * 0.62, r * 1.44, r * 1.34))
-        pygame.draw.ellipse(self.screen, shade(skin, -0.05), (sx - r * 0.62, sy - r * 0.54, r * 1.24, r * 1.16))
-        pygame.draw.ellipse(self.screen, shade(skin, 0.26), (sx - r * 0.46, sy - r * 0.4, r * 0.72, r * 0.62))
-        # наплечники по бокам корпуса
-        for side in (-1, 1):
-            ox, oy = px * side * r * 0.66, py * side * r * 0.66
-            pygame.draw.circle(self.screen, shade(skin, -0.48),
-                               (int(sx + ox), int(sy + oy + r * 0.06)), max(3, int(r * 0.3)))
-            pygame.draw.circle(self.screen, shade(skin, -0.12),
-                               (int(sx + ox), int(sy + oy + r * 0.02)), max(2, int(r * 0.2)))
-        # ремень и пряжка
-        bx1, by1 = sx - px * r * 0.6, sy - py * r * 0.6 + r * 0.28
-        bx2, by2 = sx + px * r * 0.6, sy + py * r * 0.6 + r * 0.28
-        pygame.draw.line(self.screen, (38, 32, 28), (bx1, by1), (bx2, by2), 4)
-        pygame.draw.rect(self.screen, (214, 178, 96),
-                         (sx - 2, sy + r * 0.2, 5, 7), border_radius=1)
-        # стропы бронежилета
-        pygame.draw.line(self.screen, shade(skin, -0.42), (sx - r * 0.26, sy - r * 0.5),
-                         (sx - r * 0.1, sy + r * 0.2), 2)
-        pygame.draw.line(self.screen, shade(skin, -0.42), (sx + r * 0.26, sy - r * 0.5),
-                         (sx + r * 0.1, sy + r * 0.2), 2)
-        # капюшон у затылка
-        pygame.draw.circle(self.screen, shade(skin, -0.3),
-                           (int(sx - fx * r * 0.5), int(sy - fy * r * 0.5)), max(3, int(r * 0.34)))
-
-        # руки: ближняя к камере держит цевьё
-        hand_x, hand_y = sx + fx * (r * 0.86) + px * r * 0.42, sy + fy * (r * 0.86) + py * r * 0.42
+        # Оружие рисуется поверх общего героя и следует углу прицеливания.
         if a.weapon:
             reach = 20 + a.weapon.length * 0.6
             wx, wy = sx + fx * reach, sy + fy * reach
-            pygame.draw.line(self.screen, (16, 22, 30), (hand_x + 2, hand_y + 4), (wx + 2, wy + 4), 5)
-            pygame.draw.line(self.screen, (34, 40, 52), (hand_x, hand_y), (wx, wy), 8)
-            pygame.draw.line(self.screen, (78, 86, 102), (hand_x, hand_y), (wx, wy), 5)
+            hand_x = sx + fx * (r * 0.62) + px * r * 0.14
+            hand_y = sy + fy * (r * 0.62) + py * r * 0.14
+            dark = (16, 22, 30)
+            body = (34, 40, 52)
+            pygame.draw.line(self.screen, dark,
+                             (int(hand_x + 2), int(hand_y + 4)), (int(wx + 2), int(wy + 4)), 5)
+            pygame.draw.line(self.screen, body,
+                             (int(hand_x), int(hand_y)), (int(wx), int(wy)), 8)
+            pygame.draw.line(self.screen, (78, 86, 102),
+                             (int(hand_x), int(hand_y)), (int(wx), int(wy)), 5)
             pygame.draw.line(self.screen, shade(a.weapon.color, 0.25),
-                             (hand_x + fx * 7, hand_y + fy * 7), (wx - fx * 3, wy - fy * 3), 2)
-            pygame.draw.circle(self.screen, (22, 26, 34), (int(wx), int(wy)), 3)
-            mx_, my_ = hand_x + fx * 9 + px * 3, hand_y + fy * 9 + py * 3
-            pygame.draw.line(self.screen, (48, 54, 66), (mx_, my_), (mx_ - px * 6, my_ - py * 6), 4)
-            pygame.draw.circle(self.screen, shade(skin, -0.12),
-                               (int(hand_x), int(hand_y)), max(3, int(r * 0.24)))
-        else:
-            pygame.draw.circle(self.screen, shade(skin, -0.18), (int(hand_x), int(hand_y)), int(r * 0.26))
-
-        # шлем: небольшой купол с визором по курсу
-        hr = r * 0.42
-        hx, hy = sx + fx * r * 0.24, sy + fy * r * 0.24 - 1
-        pygame.draw.circle(self.screen, (14, 18, 26), (int(hx), int(hy)), int(hr + 2))
-        pygame.draw.circle(self.screen, shade(a.skin[1], -0.34), (int(hx), int(hy)), int(hr))
-        pygame.draw.circle(self.screen, a.skin[1], (int(hx - r * 0.04), int(hy - r * 0.05)), int(hr * 0.84))
-        pygame.draw.circle(self.screen, shade(a.skin[1], 0.4),
-                           (int(hx - r * 0.13), int(hy - r * 0.16)), max(2, int(hr * 0.34)))
-        vcol = (168, 232, 255) if a is game.player else (255, 204, 132)
-        vx, vy = hx + fx * hr * 0.5, hy + fy * hr * 0.5
-        pygame.draw.ellipse(self.screen, shade(vcol, -0.55),
-                            (vx - hr * 0.5, vy - hr * 0.3, hr, hr * 0.6))
-        pygame.draw.ellipse(self.screen, vcol, (vx - hr * 0.42, vy - hr * 0.24, hr * 0.84, hr * 0.48))
-        pygame.draw.circle(self.screen, (255, 255, 255), (int(vx - hr * 0.16), int(vy - hr * 0.06)),
-                           max(1, int(hr * 0.12)))
+                             (int(hand_x + fx * 7), int(hand_y + fy * 7)),
+                             (int(wx - fx * 3), int(wy - fy * 3)), 2)
+            if a.weapon.id == "crossbow":
+                bx, by = sx + fx * reach * 0.78, sy + fy * reach * 0.78
+                limb_a = (int(bx - px * 10), int(by - py * 10))
+                limb_b = (int(bx + px * 10), int(by + py * 10))
+                center = (int(bx), int(by))
+                pygame.draw.line(self.screen, shade(a.weapon.color, -0.35), limb_a, limb_b, 4)
+                pygame.draw.line(self.screen, (238, 226, 198), limb_a, center, 1)
+                pygame.draw.line(self.screen, (238, 226, 198), limb_b, center, 1)
+                pygame.draw.line(self.screen, (255, 242, 208),
+                                 (int(hand_x), int(hand_y)), (int(wx + fx * 4), int(wy + fy * 4)), 1)
+            else:
+                pygame.draw.circle(self.screen, (22, 26, 34), (int(wx), int(wy)), 3)
+            pygame.draw.circle(self.screen, shade(a.skin[0], -0.12),
+                               (int(hand_x), int(hand_y)), max(3, int(r * 0.22)))
+        elif a is game.player and a.picking == "pickaxe":
+            # Маленькая кирка видна в том же направлении, что и спрайт героя.
+            hx, hy = sx + fx * (r * 0.72), sy + fy * (r * 0.72)
+            tx, ty = sx + fx * (r * 1.55), sy + fy * (r * 1.55)
+            pygame.draw.line(self.screen, (138, 90, 51), (int(hx), int(hy)), (int(tx), int(ty)), 4)
+            pygame.draw.line(self.screen, (207, 214, 223),
+                             (int(tx - py * 7), int(ty + px * 7)),
+                             (int(tx + py * 7), int(ty - px * 7)), 4)
 
         # индикатор перезарядки — тонкая дуга у ног, видно и у ботов
         if getattr(a, "reloading", False) and a.weapon:
@@ -5307,6 +5699,10 @@ class View:
             pygame.draw.rect(badge, (150, 226, 255, 235), (0, 0, badge.get_width(), 15), border_radius=7)
             badge.blit(tag, (5, 1))
             self.screen.blit(badge, (sx - badge.get_width() / 2, sy + r + 8))
+
+        if a.adrenaline_t > 0:
+            boost_color = _hex_rgb(ITEMS.get("adrenaline", {}).get("color", "#c37bff"))
+            pygame.draw.circle(self.screen, boost_color, (int(sx), int(sy)), int(r + 8), 2)
 
         if a.hurt_t > 0:
             # попадание: короткая тёплая вспышка по силуэту + расходящееся кольцо
@@ -6028,7 +6424,8 @@ class View:
                     if d2 < bd:
                         bd, near_item = d2, item
                 if near_item:
-                    hint_text = f"подобрать {near_item.weapon.name if near_item.weapon else ('Щит' if near_item.kind == 'shield' else 'Аптечка')}"
+                    item_name = ITEMS.get(near_item.kind, {}).get("name", near_item.kind)
+                    hint_text = f"подобрать {near_item.weapon.name if near_item.weapon else item_name}"
                     hint_col = near_item.color
             else:
                 hint_text = "открыть сундук"
@@ -6049,12 +6446,13 @@ class View:
             self.screen.blit(edge, (0, 0))
 
         if not p.alive:
-            # пиксельная плашка 2.7.0 вместо голой строки поверх мира
+            # Текст наблюдателя без центральной прямоугольной подложки.
             msg = f.title.render("ТЫ УСТРАНЁН · НАБЛЮДАЕМ…", True, (255, 196, 190))
-            mw = msg.get_width()
-            self.panel((WIDTH / 2 - mw / 2 - 26, HEIGHT / 2 + 100, mw + 52, msg.get_height() + 22), 10,
-                       (28, 12, 18, 215))
-            self.screen.blit(msg, (WIDTH / 2 - mw / 2, HEIGHT / 2 + 110))
+            shadow = f.title.render("ТЫ УСТРАНЁН · НАБЛЮДАЕМ…", True, (10, 8, 16))
+            mx = int(WIDTH / 2 - msg.get_width() / 2)
+            my = int(HEIGHT / 2 + 110)
+            self.screen.blit(shadow, (mx + 2, my + 2))
+            self.screen.blit(msg, (mx, my))
 
 
 # --------------------------------------------------------------------------
@@ -6703,6 +7101,13 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 if event.key == pygame.K_ESCAPE:
                     if game.state == "playing":
                         game.paused = not game.paused
+                    elif game.state in ("won", "dead"):
+                        # На экране результата Esc возвращает в меню, не закрывая игру.
+                        game.paused = False
+                        game.state = "menu"
+                        menu_tab = "play"
+                        if _sfx:
+                            _sfx.play("back")
                     elif game.state == "menu" and menu_tab != "play":
                         menu_tab = "play"          # Esc из настроек — назад к режимам
                     else:

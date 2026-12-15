@@ -376,7 +376,7 @@ def draw_victory_banner(screen, game):
         _blit_text(screen, "ПОБЕДА!", size, (255, 146, 64), (cx + 4, 44 + 4), 700, shadow=(70, 26, 10), anchor="tc")
         _blit_text(screen, "ПОБЕДА!", size, WHITE, (cx, 44), 700, shadow=(140, 64, 18), anchor="tc")
 
-    # строки результата
+    # строки результата: сначала цифры матча, затем короткая фраза-память.
     if age > 1.7:
         k = P_clamp((age - 1.7) / 0.6)
         place, kills, secs = getattr(game, "result", None) or (1, 0, 0)
@@ -388,6 +388,10 @@ def draw_victory_banner(screen, game):
         _rect(screen, (8, 14, 30), prect, int(210 * k))
         _frame(screen, prect, GOLD_2, 2)
         _blit_text(screen, line, 20, (238, 244, 252), (cx, py + 8), 700)
+        quote = "Шторм стих. Остров запомнит, что ты не отступил."
+        quote_alpha = int(225 * P_clamp((age - 2.05) / 0.55))
+        quote_w, _ = _text_size(quote, 14, 500)
+        _blit_text_alpha(screen, quote, 14, (255, 229, 178), (cx - quote_w // 2, 539), None, quote_alpha)
 
     # таймер до статистики
     total_t = 10.0
@@ -411,7 +415,7 @@ def draw_victory_banner(screen, game):
             _frame(screen, (barx, bary, barw, barh), KBD_LINE, 2)
             done = max(4, int((barw - 4) * (1 - left / total_t)))
             _rect(screen, GOLD, (barx + 2, bary + 2, done, barh - 4))
-            _blit_text(screen, "Enter — статистика сразу  ·  Esc — в меню", 14, MUTED,
+            _blit_text(screen, "Enter — итоги сразу  ·  Esc/Backspace — в меню", 14, MUTED,
                        (cx, screen.get_height() - 46), 500, anchor="tc")
 
 
@@ -442,7 +446,7 @@ def draw_result(screen, buttons, game, hover=None):
     # ------------------------------------------------ шапка
     _blit_text(screen, "ПОБЕДА!" if won else "ТЫ УСТРАНЁН", 62 if won else 54, accent,
                (cx, 24 - dy), 700, shadow=(70, 34, 8) if won else (70, 22, 34), anchor="tc")
-    sub_txt = ("Ты последний выживший на острове." if won
+    sub_txt = ("Ты последний выживший. Шторм стих — остров запомнит, что ты не отступил." if won
                else f"Место {place} из {len(getattr(game, 'players', ()))}")
     _blit_text(screen, sub_txt, 20, (208, 218, 232), (cx, 104 - dy), 500, anchor="tc")
 
@@ -504,7 +508,7 @@ def draw_result(screen, buttons, game, hover=None):
     for rect, label, kind, hov_name in ((buttons[0], "ENTER — ЕЩЁ РАЗ", "green", "play"),
                                          (buttons[1], "В МЕНЮ", "normal", "menu")):
         button(screen, rect, label, kind, 22, hover=hover == hov_name)
-    _blit_text(screen, "Enter — ещё раз · Backspace — в меню · F11 — полный экран", 14, MUTED,
+    _blit_text(screen, "Enter — ещё раз · Esc/Backspace — в меню · F11 — полный экран", 14, MUTED,
                (cx, buttons[0].bottom + 20), 500, anchor="tc")
 
 

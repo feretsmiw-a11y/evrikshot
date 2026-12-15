@@ -170,6 +170,44 @@
       "len": 24,
       "sx": 28,
       "sy": 4
+    },
+    "marksman": {
+      "name": "Карабин «Сокол»",
+      "short": "КАРБ",
+      "damage": 39,
+      "rpm": 240,
+      "mag": 12,
+      "reload": 1.8,
+      "spread": 0.012,
+      "pellets": 1,
+      "speed": 2600,
+      "auto": false,
+      "kick": 1.0,
+      "falloff": 0.38,
+      "range": 1500,
+      "shake": 3.1,
+      "len": 35,
+      "sx": 27,
+      "sy": 3
+    },
+    "crossbow": {
+      "name": "Арбалет «Ворон»",
+      "short": "АРБ",
+      "damage": 70,
+      "rpm": 48,
+      "mag": 5,
+      "reload": 2.35,
+      "spread": 0.008,
+      "pellets": 1,
+      "speed": 1550,
+      "auto": false,
+      "kick": 1.35,
+      "falloff": 0.18,
+      "range": 1180,
+      "shake": 5.0,
+      "len": 39,
+      "sx": 27,
+      "sy": 4
     }
   },
   "movement": {
@@ -348,6 +386,67 @@
       "W": "#ffffff",
       "G": "#ffd166",
       "S": "#2a3344"
+    }
+  },
+  "items": {
+    "medkit": {
+      "name": "Аптечка",
+      "short": "МЕД",
+      "color": "#ff5f6d",
+      "icon": "medkit",
+      "amount": 65,
+      "useAmount": 65,
+      "useDuration": 1.5,
+      "maxStack": 3,
+      "effect": "heal"
+    },
+    "shield": {
+      "name": "Щит",
+      "short": "ЩИТ",
+      "color": "#59a8ff",
+      "icon": "shield",
+      "amount": 50,
+      "useAmount": 50,
+      "useDuration": 1.5,
+      "maxStack": 3,
+      "effect": "shield"
+    },
+    "ammo": {
+      "name": "Патроны",
+      "short": "АММО",
+      "color": "#ffd166",
+      "icon": "ammo",
+      "amount": 36,
+      "maxAmount": 400,
+      "effect": "ammo"
+    },
+    "adrenaline": {
+      "name": "Адреналин",
+      "short": "АДР",
+      "color": "#c37bff",
+      "icon": "adrenaline",
+      "duration": 5.5,
+      "speedMultiplier": 1.18,
+      "effect": "speed"
+    }
+  },
+  "loot": {
+    "spawnChance": 0.88,
+    "weights": {
+      "weapon": 0.68,
+      "consumable": 0.12,
+      "ammo": 0.15,
+      "adrenaline": 0.05
+    },
+    "consumables": {
+      "medkit": 0.5,
+      "shield": 0.5
+    },
+    "chestSecondary": {
+      "medkit": 0.36,
+      "shield": 0.36,
+      "ammo": 0.16,
+      "adrenaline": 0.12
     }
   }
 }

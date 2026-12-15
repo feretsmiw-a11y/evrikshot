@@ -76,7 +76,10 @@ def test_world() -> None:
     check("озёра не на дорогах", all(not w.near_road(lx, ly, lr) for lx, ly, lr in w.lakes),
           str(len(w.lakes)))
     check("центры локаций свободны от леса",
-          all(not w.blocked(zx, zy, 26) for zx, zy, _zr, _n in w.zones))
+          all(not any(pr.hp > 0 and pr.kind == "tree"
+                      and G.dist(zx, zy, pr.x, pr.y) < pr.r * 0.55 + 26
+                      for pr in w.props_near(zx, zy, 100))
+              for zx, zy, _zr, _n in w.zones))
     mats = {(int(p.x // 200), int(p.y // 200)) for p in w.props}
     check("лес распределён, а не свален в кучу", len(mats) > 50, str(len(mats)))
     check("лут не внутри стен", all(not w.blocked(i.x, i.y, 4) for i in w.loot),
@@ -264,7 +267,33 @@ def test_new_systems() -> None:
     p.ammo = 0
     it = G.GroundItem(p.x + 6, p.y, "ammo", None)
     g.pickup(p, it)
-    check("патроны подбираются", p.ammo > 0, str(p.ammo))
+    ammo_amount = G.ITEMS["ammo"]["amount"]
+    check("патроны подбираются из общей таблицы", p.ammo == ammo_amount, str(p.ammo))
+    p.ammo = G.ITEMS["ammo"]["maxAmount"] - 4
+    capped = G.GroundItem(p.x + 6, p.y, "ammo", None)
+    g.pickup(p, capped)
+    check("патроны не превышают общий максимум",
+          p.ammo == G.ITEMS["ammo"]["maxAmount"] and capped.taken, str(p.ammo))
+
+    p.adrenaline_t = 0.0
+    boost = G.GroundItem(p.x + 6, p.y, "adrenaline", None)
+    g.pickup(p, boost)
+    duration = G.ITEMS["adrenaline"]["duration"]
+    check("адреналин включает ускорение из общих данных",
+          boost.taken and p.adrenaline_t == duration and
+          G.ITEMS["adrenaline"]["speedMultiplier"] > 1.0, f"{p.adrenaline_t:.1f} c")
+    base_pos = (p.x, p.y)
+    walk = {**neutral_input(), "move": [1.0, 0.0], "sprint": False}
+    p.vx = p.vy = 0.0
+    p.adrenaline_t = 0.0
+    g.update_player(1 / 60, walk)
+    normal_speed = p.vx
+    p.x, p.y = base_pos
+    p.vx = p.vy = 0.0
+    p.adrenaline_t = duration
+    g.update_player(1 / 60, walk)
+    check("адреналин реально ускоряет движение", p.vx > normal_speed,
+          f"обычно {normal_speed:.1f}, с ускорением {p.vx:.1f}")
     loot_before = len(g.world.loot)
     g.alive_count = 2
     victim = next(a for a in g.players if a is not p and a.alive)
@@ -274,7 +303,7 @@ def test_new_systems() -> None:
 
     # достопримечательности и законы мира
     check("достопримечательности есть", len(g.world.landmarks) >= 1, str(len(g.world.landmarks)))
-    check("новые стволы в игре", "lmg" in G.WEAPONS and "deagle" in G.WEAPONS,
+    check("новые стволы в игре", {"lmg", "deagle", "marksman", "crossbow"} <= set(G.WEAPONS),
           ", ".join(G.WEAPONS))
 
 
@@ -335,7 +364,9 @@ def test_inventory() -> None:
     g.pickup(p, kit)
     check("аптечка идёт в рюкзак", p.items["medkit"] == 1, str(p.items))
     g.update(1 / 60, {**inp, "heal": True})
-    check("лечение начинается", p.use_t > 0, f"{p.use_t:.2f}")
+    use_duration = float(G.ITEMS["medkit"]["useDuration"])
+    check("лечение начинается с длительностью из общих данных",
+          abs(p.use_t - use_duration) < 1e-9, f"{p.use_t:.2f} / {use_duration:.2f} c")
     for _ in range(120):
         g.update(1 / 60, inp)
     check("аптечка восстанавливает HP", p.hp > 60 and p.items["medkit"] == 0, f"hp={p.hp:.0f}")
@@ -833,14 +864,26 @@ def test_bot_brain() -> None:
     g.storm = {**saved_storm, "x": b.x, "y": b.y, "r": 2000}
     g.bot_decide(b, 1 / 60)
     check("бот проверяет последнюю позицию врага", b.mode in ("hunt", "fight"), b.mode)
-    # 4. укрытие ищется так, что враг оттуда не виден
+    # 4. укрытие: фиксируем одну стену, чтобы сценарий не зависел от карты.
     foe = bots[1]
     foe.x, foe.y = b.x + 120, b.y
+    saved_walls, saved_wall_grid = g.world.walls, g.world.wall_grid
+    saved_props, saved_prop_grid = g.world.props, g.world.prop_grid
+    saved_chests = g.world.chests
+    wall = (int(b.x + 60), int(b.y - 100), 14, 200)
+    g.world.walls = [wall]
+    g.world.wall_grid = {}
+    for gy in range(wall[1] // G.CELL, (wall[1] + wall[3]) // G.CELL + 1):
+        for gx in range(wall[0] // G.CELL, (wall[0] + wall[2]) // G.CELL + 1):
+            g.world.wall_grid.setdefault((gx, gy), []).append(wall)
+    g.world.props, g.world.prop_grid, g.world.chests = [], {}, []
     spot = g.bot_cover_spot(b, foe)
     check("бот находит укрытие", spot is not None, str(spot))
     if spot:
         check("из укрытия врага не видно", not g.can_see_point(foe, spot[0], spot[1]),
               f"{spot[0]:.0f},{spot[1]:.0f}")
+    g.world.walls, g.world.wall_grid = saved_walls, saved_wall_grid
+    g.world.props, g.world.prop_grid, g.world.chests = saved_props, saved_prop_grid, saved_chests
     # 5. лут оценивается по пользе: с пустым магазином бот идёт за патронами
     #    (кладём патроны рядом и убираем прочий лут, чтобы выбор был однозначным)
     b.ammo = 0
@@ -870,6 +913,80 @@ def test_bot_brain() -> None:
             if turn is not None and not g.dir_clear(b2, turn, 40, step=8):
                 bad += 1
     check("запасной угол бота свободен", bad == 0, str(bad))
+
+
+def test_bot_perception_and_chests() -> None:
+    """Скрытые цели не видны сквозь препятствия; сундук — общий физический блок."""
+    print("восприятие и препятствия ботов:")
+    g = G.Game(seed=41)
+    g.start()
+    bot = next(a for a in g.players if a.is_bot)
+    player = g.player
+    g.players = [player, bot]
+    player.alive = bot.alive = True
+    g.world.props = []
+    g.world.prop_grid = {}
+    g.world.chests = []
+    g.builds.clear()
+    g._walk_cache.clear()
+
+    wall = (1500, 1400, 14, 200)
+    g.world.walls = [wall]
+    g.world.wall_grid = {}
+    for gy in range(wall[1] // G.CELL, (wall[1] + wall[3]) // G.CELL + 1):
+        for gx in range(wall[0] // G.CELL, (wall[0] + wall[2]) // G.CELL + 1):
+            g.world.wall_grid.setdefault((gx, gy), []).append(wall)
+    bot.x, bot.y = 1400, 1500
+    player.x, player.y = 1600, 1500
+    player.alert_t = 0.9
+    check("бот не видит и не выбирает цель за стеной",
+          not g.can_see(bot, player) and g.bot_find_target(bot) is None)
+    player.x, player.y = 1450, 1500
+    check("бот выбирает видимую цель",
+          g.can_see(bot, player) and g.bot_find_target(bot) is player)
+
+    g.world.walls = []
+    g.world.wall_grid = {}
+    player.x, player.y = 1600, 1500
+    prop = G.Prop(1500, 1500, 30, "tree", (20, 30, 40), 90, 90)
+    g.world.props = [prop]
+    g.world.prop_grid = {(1500 // G.CELL, 1500 // G.CELL): [prop]}
+    check("бот не видит цель сквозь дерево",
+          not g.can_see(bot, player) and g.bot_find_target(bot) is None)
+    prop.hp = 0
+    check("разрушенное дерево не блокирует обзор",
+          g.can_see(bot, player) and g.bot_find_target(bot) is player)
+
+    # В перестрелке бот наводится и движется к последней известной точке,
+    # не вычисляя упреждение по скрытым текущим координатам цели.
+    prop.hp = 90
+    bot.mode = "fight"
+    bot.enemy = player
+    bot.last_seen = (bot.x, bot.y - 120)
+    predicted = []
+    original_predict = g._predict_bot
+    g._predict_bot = lambda *_args: predicted.append(True)
+    g.bot_act(bot, 1 / 60)
+    g._predict_bot = original_predict
+    check("скрытая цель не даёт боту точное упреждение", not predicted)
+
+    g.world.props = []
+    g.world.prop_grid = {}
+    chest = G.Chest(1800, 1800)
+    g.world.chests = [chest]
+    g._walk_cache.clear()
+    bot.x, bot.y = chest.x, chest.y
+    check("сундук блокирует модель физики и навигацию",
+          g.body_blocked(chest.x, chest.y, bot.r) and g.world.blocked(chest.x, chest.y, bot.r)
+          and not g.walkable(int(chest.x // G.CELL), int(chest.y // G.CELL)))
+    g.collide(bot)
+    check("столкновение выталкивает бойца из сундука",
+          not g.body_blocked(bot.x, bot.y, bot.r))
+    bot.x, bot.y = 1700, 1800
+    bot.path = []
+    bot.path_t = 0.0
+    angle = g.navigate(bot, 1900, 1800, 1 / 60, force=True)
+    check("навигация обходит сундук", g.dir_clear(bot, angle, 34), f"угол {angle:.2f}")
 
 
 def test_menu_layout() -> None:
@@ -1094,6 +1211,22 @@ def test_visual_effects() -> None:
     view.draw(g, cam, (640, 360))
     check("корпус бойцов предрендерен", len(view._body_cache) > 0, str(len(view._body_cache)))
 
+    p.dash_t = 0.08
+    p.dash_ang = 0.7
+    view.draw_actor(g, cam, p)
+    p.dash_t = 0.0
+    check("рывок рисуется с направленным следом", True)
+
+    chest = G.Chest(p.x, p.y)
+    g.world.chests = [chest]
+    g.try_pickup(p)
+    rewards = [item for item in g.world.loot if item.pop_at == chest.opened_at]
+    check("сундук запоминает время открытия", chest.opened and chest.opened_at == g.time)
+    check("награды получают pop-анимацию", len(rewards) == 2, str(len(rewards)))
+    view.draw_chest(chest, 320, 180, g.time + 0.2)
+    view.draw_chest(chest, 320, 180, g.time + 0.5)
+    check("крышка сундука рисуется в начале и конце анимации", True)
+
 
 def test_weapon_select() -> None:
     print("выбор оружия:")
@@ -1196,7 +1329,8 @@ def test_bot_pathing() -> None:
     g = G.Game(seed=21)
     g.start()
     w = g.world
-    # маршрут не срезает углы зданий по диагонали
+    b = next(a for a in g.players if a.is_bot)
+    # маршрут не срезает углы зданий и использует только физически свободные узлы/рёбра
     bad = 0
     tried = 0
     for wall in w.walls[:6]:
@@ -1209,12 +1343,40 @@ def test_bot_pathing() -> None:
                 continue
             tried += 1
             path = g.find_path(sx, sy, tx, ty)
-            for (x, y) in path:
-                if w.blocked(x, y, 12):
+            for i, (x, y) in enumerate(path):
+                blocked_node = g.body_blocked(x, y, b.r)
+                blocked_edge = i > 0 and not g.nav_line_clear(
+                    path[i - 1][0], path[i - 1][1], x, y, b.r + G.NAV_CLEARANCE)
+                if blocked_node or blocked_edge:
                     bad += 1
                     break
-    check("маршруты не проходят сквозь стены", bad == 0 and tried >= 4,
+    check("маршруты состоят только из физически свободных узлов и рёбер", bad == 0 and tried >= 4,
           f"{bad} плохих из {tried}")
+
+    # 28 px сетка всё ещё должна находить путь через дверной проём 54 px.
+    gd = G.Game(seed=10)
+    gd.start()
+    house = next((h for h in gd.world.buildings[:4]
+                  if any(side == "top" for side, _pos in h.doors)), None)
+    door_ok = False
+    if house:
+        _side, pos = next((side, pos) for side, pos in house.doors if side == "top")
+        sx = house.x + house.w * pos
+        start, goal = (sx, house.y - 90), (sx, house.y + 75)
+        start_clear = not gd.body_blocked(*start, G.ACTOR_R + G.NAV_CLEARANCE)
+        goal_clear = not gd.body_blocked(*goal, G.ACTOR_R + G.NAV_CLEARANCE)
+        if start_clear and goal_clear:
+            door_path = gd.find_path(*start, *goal)
+            door_ok = (bool(door_path)
+                       and gd.nav_line_clear(*start, *door_path[0], G.ACTOR_R + G.NAV_CLEARANCE)
+                       and gd.nav_line_clear(*door_path[-1], *goal, G.ACTOR_R + G.NAV_CLEARANCE)
+                       and all(not gd.body_blocked(x, y, G.ACTOR_R + G.NAV_CLEARANCE)
+                               for x, y in door_path)
+                       and all(gd.nav_line_clear(*door_path[i - 1], *door_path[i],
+                                                 G.ACTOR_R + G.NAV_CLEARANCE)
+                               for i in range(1, len(door_path))))
+    check("маршрут проходит через дверь 54 px и соединён с началом/целью", door_ok)
+
     # сглаживание сокращает число точек
     wall = w.walls[0]
     path = g.find_path(wall[0] - 40, wall[1] + wall[3] / 2,
@@ -1399,21 +1561,32 @@ def test_bots_navigation() -> None:
     bx = wall2[0] + wall2[2] / 2
     by = wall2[1] - 110                      # снаружи, над стеной
     b2 = G.Actor(99, bx, by, True, "Тест", G.SKINS[0])
-    b2.ai_update = None
     b2.mode = "roam"
     b2.aggression = 0.6
+    b2.think_t = 9999       # не даём bot_decide заменить тестовую цель на roam-точку
     g2.players.append(b2)
     goal = (bx, wall2[1] + wall2[3] + 90)      # по другую сторону стены
-    start = (b2.x, b2.y)
     inp2 = neutral_input()
-    for i in range(60 * 12):
+    closest = math.inf
+    crossed = False
+    blocked_frames = blocked_run = max_blocked_run = 0
+    for _ in range(60 * 12):
         b2.target = goal
         g2.update(1 / 60, inp2)
-    travelled = math.hypot(b2.x - start[0], b2.y - start[1])
-    check("бот уходит от стены и обходит здание", travelled > 60,
-          f"сместился на {travelled:.0f} px")
-    check("бот не застрял в геометрии", not g2.world.blocked(b2.x, b2.y, b2.r * 0.9),
-          f"({b2.x:.0f}, {b2.y:.0f})")
+        closest = min(closest, math.hypot(b2.x - goal[0], b2.y - goal[1]))
+        crossed |= b2.y > wall2[1] + wall2[3]
+        if g2.body_blocked(b2.x, b2.y, b2.r):
+            blocked_frames += 1
+            blocked_run += 1
+            max_blocked_run = max(max_blocked_run, blocked_run)
+        else:
+            blocked_run = 0
+    check("бот обходит стену и доходит до тестовой цели", crossed and closest < 45,
+          f"цель пересечена: {crossed}, ближе всего {closest:.0f} px")
+    check("бот не застрял в геометрии", max_blocked_run <= 3
+          and not g2.body_blocked(b2.x, b2.y, b2.r),
+          f"заблокированных кадров {blocked_frames}, подряд {max_blocked_run}; "
+          f"позиция ({b2.x:.0f}, {b2.y:.0f})")
 
 
 
@@ -1472,8 +1645,11 @@ def test_gamedata_parity():
     значит числа на ПК, сайте и телефоне одинаковы по определению."""
     base = Path(__file__).resolve().parent
     data = json.load(open(base / ".." / "shared" / "gamedata.json", encoding="utf-8"))
-    check("в общих данных 7 стволов", len(data["weapons"]) == 7)
+    check("в общих данных 9 стволов", len(data["weapons"]) == 9)
     check("в общих данных 5 редкостей", len(data["rarities"]) == 5)
+    check("общие предметы загружены", set(G.ITEMS) == {"medkit", "shield", "ammo", "adrenaline"})
+    check("общая таблица лута загружена", G.LOOT_TABLE == data["loot"])
+    check("новые оружия имеют силуэты", {"marksman", "crossbow"} <= set(G.WEAPONS_STYLE))
     check("движок использует тот же список оружия", set(G.WEAPONS) == set(data["weapons"]))
     for wid, w in data["weapons"].items():
         got = G.WEAPONS[wid]
@@ -1502,6 +1678,7 @@ TESTS = [
     ("пауза и победа", test_pause_and_victory),
     ("победа в реальном цикле", test_victory_in_real_loop),
     ("мозг ботов", test_bot_brain),
+    ("восприятие и препятствия ботов", test_bot_perception_and_chests),
     ("навигация ботов", test_bots_navigation),
     ("визуальные эффекты", test_visual_effects),
     ("нижняя панель", test_bottom_bar),

@@ -120,6 +120,93 @@ for (let i = 0; i < frames; i++) {
 console.log('Total wall-clock ms:', Date.now() - t0, 'errors:', errors);
 if (errors) process.exit(1);
 
+// Shared-оружие и предметы должны действительно работать в игровом цикле.
+{
+  const { GUN_IDS, ITEMS, makeWeapon } = await import('../src/weapons.js');
+  const itemGame = new Game(null);
+  itemGame.begin();
+  const p = itemGame.player;
+  let itemErrors = 0;
+  const checkItem = (ok, label) => {
+    if (!ok) { itemErrors++; console.error(`FAIL предметы: ${label}`); }
+    else console.log(`ok предметы: ${label}`);
+  };
+  for (const id of ['marksman', 'crossbow']) {
+    const weapon = makeWeapon(id, 'common');
+    checkItem(GUN_IDS.includes(id) && weapon.id === id && weapon.magSize > 0,
+      `${id}: создание оружия и магазин`);
+  }
+  p.hp = 10;
+  const medkit = itemGame._makeGroundItem(p.x, p.y, { type: 'item', id: 'medkit' });
+  checkItem(itemGame._pickupLoot(p, medkit) && p.hp === 10 && p.items.medkit === 1,
+    'аптечка сохраняется в инвентаре, не лечит при подборе');
+  p.items.medkit = ITEMS.medkit.maxStack;
+  const extraMedkit = itemGame._makeGroundItem(p.x, p.y, { type: 'item', id: 'medkit' });
+  checkItem(!itemGame._pickupLoot(p, extraMedkit) && !extraMedkit.taken,
+    'стопка аптечек ограничена общими данными');
+  p.items.medkit = 1;
+  p.shield = 0;
+  const shield = itemGame._makeGroundItem(p.x, p.y, { type: 'item', id: 'shield' });
+  checkItem(itemGame._pickupLoot(p, shield) && p.shield === 0 && p.items.shield === 1,
+    'щит сохраняется в инвентаре, не применяется при подборе');
+  p.ammo = 0;
+  const ammo = itemGame._makeGroundItem(p.x, p.y, { type: 'ammo', id: 'ammo' });
+  checkItem(itemGame._pickupLoot(p, ammo) && p.ammo === ITEMS.ammo.amount,
+    'патроны пополняют резерв на общее количество');
+  p.adrenalineT = 0;
+  const adrenaline = itemGame._makeGroundItem(p.x, p.y, { type: 'item', id: 'adrenaline' });
+  checkItem(itemGame._pickupLoot(p, adrenaline) && p.adrenalineT === ITEMS.adrenaline.duration,
+    'адреналин активирует ускорение');
+
+  const pressedKeys = new Set();
+  let movingRight = true;
+  const input = {
+    mouse: { x: 900, y: 450, down: false, right: false },
+    down: (key) => movingRight && key === 'KeyD',
+    hit: (key) => pressedKeys.delete(key), up: () => false, clear: () => {},
+  };
+  itemGame.attachInput(input);
+  const start = { x: p.x, y: p.y };
+  p.vx = p.vy = 0;
+  p.adrenalineT = 0;
+  itemGame._updatePlayer(STEP);
+  const normalVx = p.vx;
+  p.x = start.x; p.y = start.y; p.vx = p.vy = 0;
+  p.adrenalineT = ITEMS.adrenaline.duration;
+  itemGame._updatePlayer(STEP);
+  checkItem(p.vx > normalVx, 'ускорение меняет фактическую скорость движения');
+  p.adrenalineT = STEP / 2;
+  itemGame.update(STEP);
+  checkItem(p.adrenalineT === 0, 'эффект адреналина завершается по таймеру');
+
+  movingRight = false;
+  pressedKeys.add('KeyG');
+  itemGame._updatePlayer(STEP);
+  checkItem(p.useKind === 'medkit' && p.useT === ITEMS.medkit.useDuration && p.hp === 10,
+    'G запускает аптечку с общей длительностью каста');
+  input.mouse.down = true;
+  itemGame._updatePlayer(STEP);
+  input.mouse.down = false;
+  checkItem(p.useT === 0 && p.items.medkit === 1 && p.hp === 10,
+    'выстрел отменяет каст, не расходуя аптечку');
+  pressedKeys.add('KeyG');
+  itemGame._updatePlayer(STEP);
+  for (let i = 0; i < Math.ceil(ITEMS.medkit.useDuration / STEP) + 1; i++) itemGame._updatePlayer(STEP);
+  checkItem(p.hp === 10 + ITEMS.medkit.useAmount && p.items.medkit === 0,
+    'аптечка лечит на общее значение после завершения каста');
+
+  pressedKeys.add('KeyH');
+  itemGame._updatePlayer(STEP);
+  for (let i = 0; i < Math.ceil(ITEMS.shield.useDuration / STEP) + 1; i++) itemGame._updatePlayer(STEP);
+  checkItem(p.shield === ITEMS.shield.useAmount && p.items.shield === 0,
+    'щит расходуется по H после завершения каста');
+
+  itemGame.loot.push(medkit, shield, ammo, adrenaline);
+  try { renderer.draw(itemGame, STEP); }
+  catch (err) { itemErrors++; console.error('FAIL предметы: отрисовка', err.stack); }
+  if (itemErrors) process.exit(1);
+}
+
 // --- режимы и сложность: спавн и шторм должны отличаться -------------------
 const combos = [
   ['classic', 'normal', 30],

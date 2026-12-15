@@ -241,6 +241,7 @@
           <div class="settings-card">
             <h3>Плавность</h3>
             <div class="fps-row"><span>Ограничитель кадра</span><div id="fps-list" class="seg-row"></div></div>
+            <p class="hint fps-hint">В браузере видимые кадры ограничены герцовкой экрана. Для 120 fps нужен экран от 120 Гц; «Без лимита» тоже зависит от дисплея.</p>
             <div class="switch-row">
               <button class="switch" type="button" data-toggle="autoQuality" role="switch" aria-checked="false">
                 <span class="switch-knob">ВЫКЛ</span>
@@ -303,7 +304,10 @@
 
     <div class="top-right">
       <button id="pause-btn" class="icon-btn" title="Пауза (Esc)" aria-label="Пауза"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></g></svg></button>
-      <button id="sound-btn" class="icon-btn" title="Звук" aria-label="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h3l5 4V5L7 9H4z" fill="currentColor" stroke="none"/><path d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+      <button id="sound-btn" class="icon-btn" title="Выключить звук" aria-label="Выключить звук" aria-pressed="false">
+        <svg class="sound-icon sound-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h3l5 4V5L7 9H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <svg class="sound-icon sound-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h3l5 4V5L7 9H4z" fill="currentColor"/><path d="m16 9 5 6m0-6-5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
     </div>
 
     <div id="storm-warn" class="storm-warn hidden">ТЫ В ШТОРМЕ</div>
@@ -381,10 +385,17 @@
       </div>
       <h2 id="result-title">Победа!</h2>
       <p id="result-sub" class="muted"></p>
+      <p id="result-epitaph" class="result-epitaph" aria-live="polite"></p>
       <div id="result-body" class="result-body">
         <div id="result-stats" class="stats"></div>
       </div>
-      <p id="result-count" class="result-count hidden">статистика через <b>10.0</b> c</p>
+      <div class="result-reveal">
+        <p id="result-count" class="result-count hidden">ИТОГИ ЧЕРЕЗ <b>10.0 с</b> · нажми, чтобы открыть</p>
+        <div id="result-progress" class="result-progress hidden" role="progressbar"
+             aria-label="До раскрытия статистики" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span id="result-progress-fill"></span>
+        </div>
+      </div>
       <button id="result-btn" class="btn btn-primary">Ещё попытка</button>
       <button id="result-menu-btn" class="btn btn-ghost" type="button">В меню</button>
     </div>

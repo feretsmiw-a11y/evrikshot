@@ -52,7 +52,30 @@ if (!dashBtn) { console.error('FAIL: нет кнопки рывка на тел�
 t.handleDown(4, dashBtn.x, dashBtn.y);
 if (!pressed.includes('once:Space')) { console.error('FAIL: кнопка рывка не нажимает Space'); process.exit(1); }
 t.handleUp(4);
-console.log('тач-управление в порядке (рывок на месте)');
+for (const [id, key] of [['medkit', 'KeyG'], ['shield', 'KeyH']]) {
+  const button = t.itemButtons.find((b) => b.id === id);
+  if (!button) { console.error(`FAIL: нет тач-кнопки ${id}`); process.exit(1); }
+  t.handleDown(10 + (id === 'shield' ? 1 : 0), button.x, button.y);
+  if (!pressed.includes('once:' + key)) {
+    console.error(`FAIL: кнопка ${id} не запускает ${key}`);
+    process.exit(1);
+  }
+  t.handleUp(10 + (id === 'shield' ? 1 : 0));
+}
+game.player.items = { medkit: 2, shield: 1 };
+const touchTexts = [];
+const drawCtx = new Proxy({
+  fillText(text) { touchTexts.push(String(text)); },
+  measureText(text) { return { width: String(text).length * 4 }; },
+}, { get(target, key) { return key in target ? target[key] : () => {}; },
+  set(target, key, value) { target[key] = value; return true; } });
+t.draw(drawCtx, game, window.innerWidth, window.innerHeight);
+if (!touchTexts.includes('МЕД') || !touchTexts.includes('ЩИТ')
+  || !touchTexts.includes('2') || !touchTexts.includes('1')) {
+  console.error('FAIL: тач-кнопки не показывают названия и количество расходников');
+  process.exit(1);
+}
+console.log('тач-управление в порядке (рывок и расходники на месте)');
 
 // ---- Раскладка на реальных телефонах: кнопки не наезжают на стики и в экран ----
 const sizes = [
@@ -63,7 +86,7 @@ for (const [w, h] of sizes) {
   window.innerHeight = h;
   t.layout();
   const sticks = [t.moveBase, t.aimBase];
-  const all = [...t.buttons, ...t.subButtons];
+  const all = [...t.buttons, ...t.subButtons, ...t.itemButtons];
   for (const b of all) {
     if (b.x + b.r > w + 0.5 || b.x - b.r < -0.5 || b.y + b.r > h + 0.5 || b.y - b.r < -0.5) {
       console.error(`FAIL ${w}x${h}: кнопка ${b.id} вылезает за экран`);
@@ -79,9 +102,10 @@ for (const [w, h] of sizes) {
   // Сравниваем только те кнопки, что видны одновременно: набор «оружие»
   // и набор «стройка» занимают одни и те же места, накладываться не должны.
   const sets = [
-    t.buttons,
-    t.subButtons,
-    t.buttons.filter((b) => b.id === 'build' || b.id === 'pickup' || b.id === 'reload').concat(t.subButtons),
+    [...t.buttons, ...t.itemButtons],
+    [...t.subButtons, ...t.itemButtons],
+    t.buttons.filter((b) => b.id === 'build' || b.id === 'pickup' || b.id === 'reload')
+      .concat(t.subButtons, t.itemButtons),
   ];
   for (const set of sets) {
     for (let i = 0; i < set.length; i++) {

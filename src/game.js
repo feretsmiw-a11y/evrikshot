@@ -5,19 +5,16 @@ import {
   TAU, damp, lerp, formatTime,
 } from './utils.js';
 import { generateMap, rollLoot, rollChestLoot, MAP_W, MAP_H } from './mapgen.js';
-import { makeWeapon, isBetter, rarityById, WEAPONS } from './weapons.js';
+import { makeWeapon, isBetter, rarityById, WEAPONS, ITEMS, LOOT_TABLE } from './weapons.js';
 import { BuildGrid, BUILD_PIECES } from './build.js';
 import { Bullets } from './bullets.js';
 import { Particles } from './particles.js';
 import { sfx } from './audio.js';
-import { SKIN_PAIRS, DEFAULT_SKIN, skinPair } from './skins.js';
+import { SKIN_LIST, DEFAULT_SKIN, skinPair } from './skins.js';
 import {
-  resolveCircleRect, circleHitsRect, rayRect, rayCircle, segmentHitsRect,
+  resolveCircleRect, circleHitsRect, rayRect, rayCircle, segmentHitsCircle,
+  segmentHitsRoundedRect,
 } from './physics.js';
-
-// Раскраски берутся из shared/gamedata.json (блок skins) — те же цвета,
-// что в лобби и на настольной версии.
-const SKINS = SKIN_PAIRS.length ? SKIN_PAIRS : [['#ff6b6b', '#ffd93d']];
 
 const SKIN_NAMES = [
   'Тень', 'Вихрь', 'Кобра', 'Пиксель', 'Молот', 'Комета', 'Шершень', 'Тайфун',
@@ -112,20 +109,25 @@ export class Game {
   // ---------------------------------------------------------------- setup
   _spawnLoot() {
     for (const spot of this.map.lootSpots) {
-      if (!chance(0.86)) continue;
+      if (!chance(LOOT_TABLE.spawnChance ?? 0.86)) continue;
       const l = rollLoot();
       this.loot.push(this._makeGroundItem(spot.x, spot.y, l));
     }
   }
 
-  _makeGroundItem(x, y, data) {
+  _makeGroundItem(x, y, data, popAt = null) {
     if (data.type === 'weapon') {
       const w = makeWeapon(data.id, data.rarity);
-      return { x, y, type: 'weapon', weapon: w, id: 'loot', bob: Math.random() * TAU };
+      return { x, y, type: 'weapon', weapon: w, id: 'loot', bob: Math.random() * TAU, popAt };
     }
+    const spec = ITEMS[data.id] || ITEMS.medkit;
     return {
-      x, y, type: 'item', itemId: data.id, name: data.name,
-      color: data.color, amount: data.id === 'shield' ? 25 : 50, bob: Math.random() * TAU,
+      x, y, type: data.type === 'ammo' || data.id === 'ammo' ? 'ammo' : 'item',
+      itemId: data.id, name: data.name || spec.name,
+      color: data.color || spec.color,
+      amount: data.amount ?? spec.amount,
+      bob: Math.random() * TAU,
+      popAt,
     };
   }
 
@@ -178,12 +180,20 @@ export class Game {
 
   _spawnPlayers() {
     const zones = this.map.zones;
+    const selectedSkinId = SKIN_LIST.some((s) => s.id === this.skinId) ? this.skinId : DEFAULT_SKIN;
+    this.skinId = selectedSkinId;
+    // Игрок носит выбранный в лобби скин; боты циклически берут остальные,
+    // чтобы в одном матче не появлялись два одинаковых героя.
+    const botSkinIds = SKIN_LIST.map((s) => s.id).filter((id) => id !== selectedSkinId);
     const spawn = (x, y, i, isBot) => {
-      // игрок носит выбранную в лобби раскраску, боты — остальные по кругу
-      const skin = isBot ? SKINS[i % SKINS.length] : skinPair(this.skinId);
+      const skinId = isBot
+        ? (botSkinIds[(i - 1) % Math.max(1, botSkinIds.length)] || selectedSkinId)
+        : selectedSkinId;
+      const skin = skinPair(skinId);
       return {
         id: i,
         isBot,
+        skinId,
         name: isBot ? SKIN_NAMES[i % SKIN_NAMES.length] : 'Ты',
         x, y, r: 17,
         vx: 0, vy: 0,
@@ -192,6 +202,11 @@ export class Game {
         shield: 50, maxShield: 100,
         alive: true,
         mats: MAT_START,
+        ammo: isBot ? randInt(40, 110) : (this.difficultyPreset?.id === 'easy' ? 90 : 60),
+        adrenalineT: 0,
+        items: { medkit: 0, shield: 0 },
+        useT: 0,
+        useKind: null,
         skin, skinDark: skin[0],
         weapon: null,
         weapons: [null, null],
@@ -266,7 +281,7 @@ export class Game {
       const x = clamp(z.x + randRange(-spreadR, spreadR), 120, MAP_W - 120);
       const y = clamp(z.y + randRange(-spreadR, spreadR), 120, MAP_H - 120);
       const b = spawn(x, y, i, true);
-      b.weapon = makeWeapon(choice(['pistol', 'smg', 'rifle', 'shotgun', 'rifle']), choice(['common', 'uncommon', 'rare']));
+      b.weapon = makeWeapon(choice(['pistol', 'smg', 'rifle', 'shotgun', 'rifle', 'marksman', 'crossbow']), choice(['common', 'uncommon', 'rare']));
       b.ai.target = { x: z.x + randRange(-z.r, z.r), y: z.y + randRange(-z.r, z.r) };
       b.ai.mode = 'roam';
       b.ai.meds = randInt(0, 2);
@@ -276,6 +291,7 @@ export class Game {
         const k = diff.botSkill ?? 0.68;
         b.ai.accuracy = clamp(lerp(b.ai.accuracy, k + randRange(-0.12, 0.12), 0.85), 0.2, 0.98);
         b.ai.aggression = clamp(lerp(b.ai.aggression, k + randRange(-0.2, 0.2), 0.8), 0.25, 1);
+        if (diff.id === 'hard') b.ammo += 40;
       }
       if (mode && mode.bots < 1) {
         b.ai.aggression *= mode.bots;
@@ -364,7 +380,10 @@ export class Game {
     this.hitMarker = Math.max(0, this.hitMarker - dt);
     this.camera.shake = Math.max(0, this.camera.shake - dt * 26);
 
-    for (const p of this.players) if (p.alertT > 0) p.alertT = Math.max(0, p.alertT - dt);
+    for (const p of this.players) {
+      if (p.alertT > 0) p.alertT = Math.max(0, p.alertT - dt);
+      if (p.adrenalineT > 0) p.adrenalineT = Math.max(0, p.adrenalineT - dt);
+    }
     this._updateStorm(dt);
     this._updatePlayer(dt);
     this._updateBots(dt);
@@ -469,7 +488,8 @@ export class Game {
     if (len > 0) { dx /= len; dy /= len; }
 
     p.sprinting = input.down('ShiftLeft') || input.down('ShiftRight');
-    const speed = (p.sprinting ? 320 : 235) * (p.buildMode ? 0.92 : 1);
+    const boost = p.adrenalineT > 0 ? (ITEMS.adrenaline?.speedMultiplier ?? 1) : 1;
+    const speed = (p.sprinting ? 320 : 235) * (p.buildMode ? 0.92 : 1) * boost;
     const accel = p.sprinting ? 16 : 12;
     // рывок (пробел/Shift+направление): короткий импульс с перезарядкой 1.6 с
     p.dashCd = Math.max(0, (p.dashCd || 0) - dt);
@@ -498,14 +518,23 @@ export class Game {
     if (p.reloading) {
       p.reloadT -= dt;
       if (p.reloadT <= 0) {
-        p.reloading = false;
-        p.weapon.ammo = p.weapon.magSize;
+        this._finishReload(p);
         sfx.reload();
       }
     }
     p.fireCd -= dt;
     p.buildCd -= dt;
     p.swingCd -= dt;
+
+    // Расходник — короткий каст из инвентаря; выстрел отменяет его без списания.
+    if (p.useT > 0) {
+      if (m.down || input.mousePressed || this.touchFire) {
+        this._cancelUseItem(p);
+      } else {
+        p.useT -= dt;
+        if (p.useT <= 0) this._finishUseItem(p);
+      }
+    }
 
     // build mode toggle
     if (input.hit('KeyB')) {
@@ -520,6 +549,8 @@ export class Game {
     if (input.hit('KeyC') && p.buildMode) p.buildPiece = 'ramp';
     if (input.hit('KeyR') && !p.buildMode) this._startReload(p);
     if (input.hit('Space')) this._dash(p);
+    if (input.hit('KeyG')) this._useItem(p, 'medkit');
+    if (input.hit('KeyH')) this._useItem(p, 'shield');
 
     // pickup / chest
     if (input.hit('KeyF')) this._tryPickup(p);
@@ -548,11 +579,11 @@ export class Game {
     if (!p.buildMode) {
       if (p.picking === 'weapon') {
         const trigger = this.touchFire || (p.weapon && p.weapon.auto ? m.down : input.mousePressed);
-        if (trigger && p.fireCd <= 0 && !p.reloading) this._playerShoot(p);
+        if (trigger && p.fireCd <= 0 && !p.reloading && p.useT <= 0) this._playerShoot(p);
         if (m.down && p.weapon && p.weapon.ammo <= 0 && !p.reloading) this._startReload(p);
         if (input.mousePressed && p.weapon && p.weapon.ammo <= 0 && !p.reloading) this._startReload(p);
       } else {
-        if ((m.down || this.touchFire) && p.swingCd <= 0) this._swingPickaxe(p, m);
+        if ((m.down || this.touchFire) && p.swingCd <= 0 && p.useT <= 0) this._swingPickaxe(p, m);
       }
     }
     // destroy build with right click in any mode
@@ -620,9 +651,73 @@ export class Game {
 
   _startReload(p) {
     if (!p.weapon || p.reloading || p.weapon.ammo === p.weapon.magSize) return;
+    if ((p.ammo || 0) <= 0) return;
     p.reloading = true;
     p.reloadT = p.weapon.reloadTime;
     sfx.reload();
+  }
+
+  _finishReload(p) {
+    if (!p.weapon) { p.reloading = false; return; }
+    const need = Math.max(0, p.weapon.magSize - p.weapon.ammo);
+    const take = Math.min(need, p.ammo || 0);
+    p.weapon.ammo += take;
+    p.ammo = Math.max(0, (p.ammo || 0) - take);
+    p.reloading = false;
+  }
+
+  _useItem(p, kind) {
+    const spec = ITEMS[kind];
+    if (!spec || p.useT > 0) return false;
+    p.items = p.items || { medkit: 0, shield: 0 };
+    if ((p.items[kind] || 0) <= 0) {
+      if (!p.isBot) this.particles.text(p.x, p.y - 40,
+        `Нет ${kind === 'medkit' ? 'аптечки' : 'щита'}`, '#cfd8e3', 12);
+      return false;
+    }
+    if (kind === 'medkit' && p.hp >= p.maxHp) {
+      if (!p.isBot) this.particles.text(p.x, p.y - 40, 'Здоровье полное', '#ff9b9b', 12);
+      return false;
+    }
+    if (kind === 'shield' && p.shield >= p.maxShield) {
+      if (!p.isBot) this.particles.text(p.x, p.y - 40, 'Щит уже полон', '#9ad0ff', 12);
+      return false;
+    }
+    p.useKind = kind;
+    p.useT = Math.max(0.1, Number(spec.useDuration) || 1.5);
+    p.reloading = false;
+    if (!p.isBot) this.particles.text(p.x, p.y - 44, 'Лечение…', spec.color, 14);
+    return true;
+  }
+
+  _cancelUseItem(p) {
+    if (!(p.useT > 0)) return false;
+    p.useT = 0;
+    p.useKind = null;
+    if (!p.isBot) this.particles.text(p.x, p.y - 40, 'Прервано', '#cfd8e3', 12);
+    return true;
+  }
+
+  _finishUseItem(p) {
+    const kind = p.useKind;
+    p.useT = 0;
+    p.useKind = null;
+    if (!kind || !ITEMS[kind] || !(p.items?.[kind] > 0)) return false;
+    const spec = ITEMS[kind];
+    const amount = Number(spec.useAmount ?? spec.amount ?? 50);
+    p.items[kind] = Math.max(0, p.items[kind] - 1);
+    if (kind === 'shield') p.shield = Math.min(p.maxShield, p.shield + amount);
+    else p.hp = Math.min(p.maxHp, p.hp + amount);
+    this.particles.burst(p.x, p.y, 14, {
+      color: spec.color, life: 0.6, size: 3, glow: true, speed: 110,
+    });
+    if (p === this.player) {
+      this.particles.text(p.x, p.y - 40,
+        kind === 'shield' ? `+${Math.round(amount)} щита` : `+${Math.round(amount)} HP`,
+        spec.color, 14);
+      sfx.heal();
+    }
+    return true;
   }
 
   _playerShoot(p) {
@@ -638,7 +733,7 @@ export class Game {
       this.bullets.add({
         x: muzzle.x, y: muzzle.y, angle: a, speed: w.speed, damage: w.damage,
         ownerId: p.id, team: p.id, color: w.color, range: w.range,
-        falloff: w.falloff, big: w.id === 'sniper',
+        falloff: w.falloff, big: w.id === 'sniper' || w.id === 'crossbow',
       });
     }
     this._muzzleFx(muzzle.x, muzzle.y, p.angle, w);
@@ -789,12 +884,13 @@ export class Game {
       if (c.opened) continue;
       if (dist(p.x, p.y, c.x, c.y) < 64) {
         c.opened = true;
+        c.openedAt = this.time;
         sfx.chest();
         const drops = rollChestLoot();
         drops.forEach((d, i) => {
           const a = (i / drops.length) * TAU;
           this.loot.push(this._makeGroundItem(
-            c.x + Math.cos(a) * 34, c.y + Math.sin(a) * 34 + 10, d,
+            c.x + Math.cos(a) * 34, c.y + Math.sin(a) * 34 + 10, d, this.time,
           ));
         });
         this.particles.burst(c.x, c.y, 18, { color: '#ffe066', life: 0.7, size: 3, glow: true, speed: 180, grav: -40 });
@@ -854,36 +950,64 @@ export class Game {
       }
       return true;
     }
-    // consumables
-    if (item.itemId === 'shield') {
-      if (p.shield >= p.maxShield) {
-        if (!p.isBot) this.particles.text(p.x, p.y - 40, 'Щит уже полон', '#9ad0ff', 12);
-        return false;
-      }
-      p.shield = Math.min(p.maxShield, p.shield + item.amount);
+    // Shared pickups: ammo replenishes the reserve, adrenaline grants a brief speed boost.
+    if (item.type === 'ammo' || item.itemId === 'ammo') {
+      const maxAmmo = ITEMS.ammo.maxAmount;
+      if (p.ammo >= maxAmmo) return false;
+      const gain = Math.min(item.amount || ITEMS.ammo.amount, maxAmmo - p.ammo);
+      p.ammo += gain;
       item.taken = true;
       if (!p.isBot) {
         sfx.pickup();
-        this.particles.text(p.x, p.y - 36, `+${item.amount} щит`, '#59a8ff', 14);
+        this.particles.text(p.x, p.y - 36, `+${gain} патронов`, ITEMS.ammo.color, 14);
       }
-      this.particles.burst(p.x, p.y, 10, { color: '#66b3ff', life: 0.5, size: 3, glow: true, speed: 100 });
-      this.particles.wave(p.x, p.y, { color: '#66b3ff', r0: 8, r1: 44, life: 0.42, width: 2.2 });
       return true;
     }
-    if (item.itemId === 'medkit') {
-      if (p.hp >= p.maxHp) {
-        if (!p.isBot) this.particles.text(p.x, p.y - 40, 'Здоровье полное', '#ff9b9b', 12);
-        return false;
-      }
-      p.hp = Math.min(p.maxHp, p.hp + item.amount);
-      if (p.isBot && p.ai) p.ai.meds = (p.ai.meds || 0) + 1;
+    if (item.itemId === 'adrenaline') {
+      const spec = ITEMS.adrenaline;
+      if ((p.adrenalineT || 0) >= spec.duration - 0.5) return false;
+      p.adrenalineT = spec.duration;
       item.taken = true;
       if (!p.isBot) {
+        const bonus = Math.round(((spec.speedMultiplier || 1) - 1) * 100);
         sfx.pickup();
-        this.particles.text(p.x, p.y - 36, `+${item.amount} HP`, '#5ee07a', 14);
+        this.particles.text(p.x, p.y - 36, `АДРЕНАЛИН · СКОРОСТЬ +${bonus}%`, spec.color, 13);
       }
-      this.particles.burst(p.x, p.y, 10, { color: '#6ee7a0', life: 0.5, size: 3, glow: true, speed: 100 });
-      this.particles.wave(p.x, p.y, { color: '#6ee7a0', r0: 8, r1: 44, life: 0.42, width: 2.2 });
+      this.particles.burst(p.x, p.y, 12, { color: spec.color, life: 0.55, size: 3, glow: true, speed: 130 });
+      this.particles.wave(p.x, p.y, { color: spec.color, r0: 8, r1: 48, life: 0.48, width: 2.4 });
+      return true;
+    }
+    // Игроки складывают аптечки/щиты в инвентарь; боты применяют найденное сразу.
+    if (item.itemId === 'medkit' || item.itemId === 'shield') {
+      const kind = item.itemId;
+      const spec = ITEMS[kind];
+      const amount = Number(spec.useAmount ?? spec.amount ?? 50);
+      if (p.isBot) {
+        if (kind === 'shield') {
+          if (p.shield >= p.maxShield) return false;
+          p.shield = Math.min(p.maxShield, p.shield + amount);
+        } else {
+          if (p.hp >= p.maxHp) return false;
+          p.hp = Math.min(p.maxHp, p.hp + amount);
+          if (p.ai) p.ai.meds = (p.ai.meds || 0) + 1;
+        }
+        item.taken = true;
+        this.particles.burst(p.x, p.y, 10, {
+          color: spec.color, life: 0.5, size: 3, glow: true, speed: 100,
+        });
+        return true;
+      }
+      p.items = p.items || { medkit: 0, shield: 0 };
+      const maxStack = Number(spec.maxStack) || 3;
+      if ((p.items[kind] || 0) >= maxStack) return false;
+      p.items[kind] = (p.items[kind] || 0) + 1;
+      item.taken = true;
+      const label = kind === 'medkit' ? 'аптечка' : 'щит';
+      this.particles.text(p.x, p.y - 36, `+1 ${label} (${p.items[kind]})`, spec.color, 14);
+      this.particles.burst(p.x, p.y, 8, {
+        color: spec.color, life: 0.42, size: 2.5, glow: true, speed: 85,
+      });
+      sfx.pickup();
       return true;
     }
     return false;
@@ -891,7 +1015,10 @@ export class Game {
 
   _updateLoot(dt) {
     this.loot = this.loot.filter((l) => !l.taken);
-    for (const l of this.loot) l.bob += dt * 2.2;
+    for (const l of this.loot) {
+      l.bob += dt * 2.2;
+      if (l.popAt != null && this.time - l.popAt >= 0.36) l.popAt = null;
+    }
     // Bots pick up nearby loot now and then
     for (const b of this.players) {
       if (!b.isBot || !b.alive) continue;
@@ -930,7 +1057,7 @@ export class Game {
 
   _botIdealRange(w) {
     if (!w) return 220;
-    return { shotgun: 120, smg: 175, sniper: 620, deagle: 300 }[w.id] || 330;
+    return { shotgun: 120, smg: 175, sniper: 620, marksman: 500, crossbow: 420, deagle: 300 }[w.id] || 330;
   }
 
   _botDps(w) {
@@ -940,18 +1067,15 @@ export class Game {
   }
 
   _botFindTarget(b) {
-    const ai = b.ai;
     let best = null;
     let bestScore = Infinity;
     for (const other of this.players) {
       if (other === b || !other.alive) continue;
       const d = dist(b.x, b.y, other.x, other.y);
-      if (d > 700) continue;
-      // игрок, который только что стрелял, слышен даже за стеной
-      const heard = other === this.player && (other.alertT || 0) > 0;
-      const visible = this._canSee(b, other);
-      if (!visible && !heard && other !== ai.enemy) continue;
-      let score = d - (other === ai.enemy ? 140 : 0) - (heard ? 260 : 0);
+      if (d > 700 || !this._canSee(b, other)) continue;
+      // Не передаём боту координаты невидимого противника: после потери LOS
+      // он продолжит только к последней увиденной точке.
+      const score = d - (other === b.ai.enemy ? 140 : 0);
       if (score < bestScore) { bestScore = score; best = other; }
     }
     return best;
@@ -973,20 +1097,22 @@ export class Game {
     return best;
   }
 
-  // Видит ли боец из позиции a точку (x, y)? Те же преграды, что в _canSee.
+  // Видит ли боец из позиции a точку (x, y)? Использует те же стены и
+  // крупные props, что и проверка видимости реального противника.
   _canSeePoint(a, x, y) {
-    const len = dist(a.x, a.y, x, y);
+    const dx = x - a.x, dy = y - a.y;
+    const len = Math.hypot(dx, dy);
     if (len < 1) return true;
-    const nx = (x - a.x) / len;
-    const ny = (y - a.y) / len;
+    const nx = dx / len, ny = dy / len;
     for (const w of this.buildingWalls) {
-      if (segmentHitsRect(a.x, a.y, a.x + nx * len, a.y + ny * len, w)) return false;
+      if (rayRect(a.x, a.y, nx, ny, w) < len) return false;
     }
-    const step = this.builds.cell;
-    const steps = Math.ceil(len / step);
-    for (let i = 1; i <= steps; i++) {
-      const c = this.builds.cellOf(a.x + nx * step * i, a.y + ny * step * i);
-      if (this.builds.get(c.cx, c.cy, 'wall')) return false;
+    for (const w of this.builds.nearbyWalls(a.x, a.y, len + 60)) {
+      if (rayRect(a.x, a.y, nx, ny, w.rect) < len) return false;
+    }
+    for (const prop of this.props) {
+      if (prop.hp <= 0 || prop.r < 15) continue;
+      if (rayCircle(a.x, a.y, nx, ny, prop.x, prop.y, prop.r * 0.85) < len) return false;
     }
     return true;
   }
@@ -1005,7 +1131,7 @@ export class Game {
       let score = 0;
       if (awayFrom) score += dist(x, y, awayFrom.x, awayFrom.y) / 100;
       for (const m of this.players) {
-        if (m === b || !m.alive) continue;
+        if (m === b || !m.alive || !this._canSee(b, m)) continue;
         score += Math.max(0, 520 - dist(x, y, m.x, m.y)) / 40;
       }
       if (score > bestScore) { bestScore = score; best = { x, y }; }
@@ -1032,8 +1158,9 @@ export class Game {
       } else if (l.type === 'item') {
         if (l.itemId === 'medkit' && b.hp < 82) value = 320;
         else if (l.itemId === 'shield' && b.shield < 62) value = 300;
+        else if (l.itemId === 'adrenaline' && (b.adrenalineT || 0) <= 0.5) value = 220;
       } else if (l.type === 'ammo') {
-        value = b.weapon && b.weapon.ammo <= 3 ? 340 : 120;
+        value = b.ammo < ITEMS.ammo.maxAmount * 0.6 ? 340 : 80;
       }
       if (value <= 0) continue;
       // ящик, к которому уже бежит другой бот, дешевеет — стая не сбивается
@@ -1055,11 +1182,12 @@ export class Game {
       if (dist(b.x, b.y, c.x, c.y) > 70) continue;
       if (!this._canSeePoint(b, c.x, c.y)) continue;
       c.opened = true;
+      c.openedAt = this.time;
       sfx.chest();
       const drops = rollChestLoot();
       drops.forEach((d, i) => {
         const a = (i / drops.length) * TAU;
-        this.loot.push(this._makeGroundItem(c.x + Math.cos(a) * 34, c.y + Math.sin(a) * 34 + 10, d));
+        this.loot.push(this._makeGroundItem(c.x + Math.cos(a) * 34, c.y + Math.sin(a) * 34 + 10, d, this.time));
       });
       this.particles.burst(c.x, c.y, 18, { color: '#ffe066', life: 0.7, size: 3, glow: true, speed: 180, grav: -40 });
       ai.chestCd = 3;
@@ -1106,26 +1234,31 @@ export class Game {
       }
     }
 
-    // лечимся, если бой не в упор
+    const threatPos = ai.enemy && ai.enemy.alive && this._canSee(b, ai.enemy)
+      ? { x: ai.enemy.x, y: ai.enemy.y } : ai.lastSeen;
+
+    // лечимся, если бой не в упор; скрытый противник известен только по последней точке.
     const pressed = ai.enemy && ai.enemy.alive && dist(b.x, b.y, ai.enemy.x, ai.enemy.y) < 260
-      && this._canSeePoint(b, ai.enemy.x, ai.enemy.y);
+      && this._canSee(b, ai.enemy);
     if ((b.hp < b.maxHp * 0.6 || (b.shield <= 0 && b.hp < b.maxHp * 0.85)) && (!pressed || b.hp < b.maxHp * 0.35)) {
       ai.wantHeal = true;
       if (ai.mode !== 'heal') {
         ai.mode = 'heal';
-        ai.healTarget = ai.enemy ? (this._botCover(b, ai.enemy) || this._botEscapeSpot(b, 340, ai.enemy))
+        ai.healTarget = threatPos ? (this._botCover(b, threatPos) || this._botEscapeSpot(b, 340, threatPos))
           : this._botEscapeSpot(b, 260);
       }
     }
 
-    // лут — только когда не в бою вплотную
-    if (!ai.enemy || dist(b.x, b.y, ai.enemy.x, ai.enemy.y) > 520) {
+    // лут — только когда не в бою вплотную; скрытая цель измеряется по lastSeen.
+    if (!ai.enemy || !threatPos || dist(b.x, b.y, threatPos.x, threatPos.y) > 520) {
       if (!this._botWantsLoot(b)) ai.lootTarget = this._botChooseLoot(b);
     }
 
     const aliveFoes = this.players.filter((p) => p.alive && p !== b);
     if (aliveFoes.length <= 6 && ai.mode !== 'fight' && ai.mode !== 'storm') {
-      const near = aliveFoes.reduce((acc, p) => (acc && dist2(b.x, b.y, acc.x, acc.y) < dist2(b.x, b.y, p.x, p.y) ? acc : p), null);
+      const visibleFoes = aliveFoes.filter((p) => this._canSee(b, p));
+      const near = visibleFoes.reduce((acc, p) =>
+        (acc && dist2(b.x, b.y, acc.x, acc.y) < dist2(b.x, b.y, p.x, p.y) ? acc : p), null);
       if (near) { ai.mode = 'hunt'; ai.target = { x: near.x, y: near.y }; }
     }
 
@@ -1181,23 +1314,27 @@ export class Game {
 
     if (ai.mode === 'fight' && ai.enemy && ai.enemy.alive) {
       const e = ai.enemy;
-      const d = dist(b.x, b.y, e.x, e.y);
-      const ang = angleTo(b.x, b.y, e.x, e.y);
+      const seesEnemy = this._canSee(b, e);
+      const targetPos = seesEnemy ? { x: e.x, y: e.y }
+        : ai.lastSeen || { x: b.x + Math.cos(b.angle) * 120, y: b.y + Math.sin(b.angle) * 120 };
+      const actualD = dist(b.x, b.y, e.x, e.y);
+      const d = dist(b.x, b.y, targetPos.x, targetPos.y);
+      const ang = angleTo(b.x, b.y, targetPos.x, targetPos.y);
       const ideal = this._botIdealRange(w);
       const toward = d > ideal + 40 ? 1 : d < ideal - 60 ? -1 : 0;
       const empty = !w || w.ammo <= 0;
       const hurt = b.hp < b.maxHp * 0.32 && b.shield <= 0;
-      if ((empty || hurt) && !ai.retreatTo) ai.retreatTo = this._botCover(b, e);
+      if ((empty || hurt) && !ai.retreatTo) ai.retreatTo = this._botCover(b, targetPos);
 
       ai.strafeT -= dt;
       if (ai.strafeT <= 0) { ai.strafeT = randRange(0.55, 1.5); ai.strafeDir *= -1; }
 
       let moveAng;
       if (ai.retreatTo || empty) {
-        const goal = ai.retreatTo || this._botEscapeSpot(b, 300, e);
+        const goal = ai.retreatTo || this._botEscapeSpot(b, 300, targetPos);
         if (dist(b.x, b.y, goal.x, goal.y) < 46) {
           ai.retreatTo = null;
-          const g2 = this._botEscapeSpot(b, 260, e);
+          const g2 = this._botEscapeSpot(b, 260, targetPos);
           moveAng = this._steer(angleTo(b.x, b.y, g2.x, g2.y), b.x, b.y, 80, g2.x, g2.y, b);
         } else {
           moveAng = this._steer(angleTo(b.x, b.y, goal.x, goal.y), b.x, b.y, 80, goal.x, goal.y, b);
@@ -1208,7 +1345,7 @@ export class Game {
         const strafe = 0.55 * ai.strafeDir * (0.6 + ai.aggression * 0.8);
         const dx = Math.cos(ang) * toward + Math.cos(ang + Math.PI / 2) * strafe;
         const dy = Math.sin(ang) * toward + Math.sin(ang + Math.PI / 2) * strafe;
-        moveAng = this._steer(Math.atan2(dy, dx), b.x, b.y, 60, e.x, e.y, b);
+        moveAng = this._steer(Math.atan2(dy, dx), b.x, b.y, 60, targetPos.x, targetPos.y, b);
         desiredSpeed = d > ideal + 200 ? 236 : 200;
       } else {
         // кружим вокруг цели, чуть сближаясь или отходя до комфортной дистанции
@@ -1218,7 +1355,15 @@ export class Game {
         moveAng = Math.atan2(oy + Math.sin(ang) * inward, ox + Math.cos(ang) * inward);
         if (!this._freeAhead(b.x, b.y, moveAng, 55)) {
           ai.strafeDir *= -1;
-          moveAng = Math.atan2(-oy, -ox);
+          const reverse = Math.atan2(-oy - Math.sin(ang) * inward,
+            -ox - Math.cos(ang) * inward);
+          if (this._freeAhead(b.x, b.y, reverse, 55)) {
+            moveAng = reverse;
+          } else {
+            const tx = b.x + Math.cos(moveAng) * 180;
+            const ty = b.y + Math.sin(moveAng) * 180;
+            moveAng = this._steer(moveAng, b.x, b.y, 80, tx, ty, b);
+          }
         }
         desiredSpeed = 205;
       }
@@ -1227,11 +1372,12 @@ export class Game {
 
       // прицел: предсказание + человеческий «завихрь»
       ai.aimError = damp(ai.aimError, randRange(-0.09, 0.09) * (1.4 - ai.accuracy), 5, dt);
-      const aimAt = this._predictAim(b, e, w);
+      const aimAt = seesEnemy ? this._predictAim(b, e, w)
+        : angleTo(b.x, b.y, targetPos.x, targetPos.y);
       const sway = (1 - ai.accuracy) * 0.42 * Math.sin(this.time * 2.1 + b.id * 1.7);
       b.angle = angleLerp(b.angle, aimAt + ai.aimError + sway, (3.4 + ai.accuracy * 6.5) * dt);
 
-      const sees = d < (w ? w.range : 480) && this._canSee(b, e);
+      const sees = actualD < (w ? w.range : 480) && seesEnemy;
       ai.aimTime = sees ? (ai.aimTime || 0) + dt : 0;
       if (sees) { ai.lastSeen = { x: e.x, y: e.y }; ai.lastSeenT = 0; }
       ai.acquireT = Math.max(0, (ai.acquireT || 0) - dt);
@@ -1241,11 +1387,11 @@ export class Game {
         if (ai.blindT > 3.4) {
           ai.blindT = 0;
           ai.mode = 'hunt';
-          ai.target = ai.lastSeen || { x: e.x, y: e.y };
+          ai.target = ai.lastSeen || targetPos;
         } else {
           const off = b.id % 2 ? 1.15 : -1.15;
-          const px = e.x + Math.cos(ang + off) * 190;
-          const py = e.y + Math.sin(ang + off) * 190;
+          const px = targetPos.x + Math.cos(ang + off) * 190;
+          const py = targetPos.y + Math.sin(ang + off) * 190;
           const ma = this._steer(angleTo(b.x, b.y, px, py), b.x, b.y, 80, px, py, b);
           moveX = Math.cos(ma);
           moveY = Math.sin(ma);
@@ -1274,15 +1420,14 @@ export class Game {
       if (b.reloading) {
         b.reloadT -= dt;
         if (b.reloadT <= 0) {
-          b.reloading = false;
-          if (b.weapon) b.weapon.ammo = b.weapon.magSize;
+          this._finishReload(b);
         }
       }
     } else {
       // вне боя: лечение, лут, патруль
       let goal = null;
       if (ai.mode === 'heal') {
-        // прямое использование аптечки/щита, как у игрока
+        // Бот завершает свой каст аптечки/щита после отхода в безопасную точку.
         if (ai.useT === undefined) ai.useT = 0;
         if (ai.useT > 0) {
           ai.useT -= dt;
@@ -1320,8 +1465,7 @@ export class Game {
         if (b.reloading) {
           b.reloadT -= dt;
           if (b.reloadT <= 0) {
-            b.reloading = false;
-            if (b.weapon) b.weapon.ammo = b.weapon.magSize;
+            this._finishReload(b);
           }
         }
       }
@@ -1382,9 +1526,11 @@ export class Game {
     if (b.y < margin && moveY < 0) moveY = 0;
     else if (b.y > MAP_H - margin && moveY > 0) moveY = 0;
 
-    b.vx = damp(b.vx, moveX * desiredSpeed, 10, dt);
-    b.vy = damp(b.vy, moveY * desiredSpeed, 10, dt);
-    b.sprinting = desiredSpeed > 250;
+    const boost = b.adrenalineT > 0 ? (ITEMS.adrenaline?.speedMultiplier ?? 1) : 1;
+    const effectiveSpeed = desiredSpeed * boost;
+    b.vx = damp(b.vx, moveX * effectiveSpeed, 10, dt);
+    b.vy = damp(b.vy, moveY * effectiveSpeed, 10, dt);
+    b.sprinting = effectiveSpeed > 250;
     b.moving = Math.hypot(moveX, moveY) > 0.1;
     this._moveEntity(b, dt);
     // ------------------------------------------------ антизалипание
@@ -1414,11 +1560,14 @@ export class Game {
     ai.circlePath = (ai.circlePath || 0) + Math.hypot(b.vx, b.vy) * dt;
     ai.circleT = (ai.circleT || 0) + dt;
     if (ai.circleT > 4) {
-      // у двери «круги» — это нормальный вход: цель рядом, не сбрасываем её
-      if (ai.circlePath > 240 && !this._closeToGoal(b, ai.target)
+      // Повторяемая траектория без продвижения — сбрасываем маршрут и старую
+      // точку наблюдения. Обычное кружение в перестрелке и лечение не трогаем.
+      if (ai.mode !== 'fight' && ai.mode !== 'heal' && ai.circlePath > 240
+        && !this._closeToGoal(b, ai.target)
         && (!ai.circleFrom || dist(b.x, b.y, ai.circleFrom.x, ai.circleFrom.y) < 40)) {
         ai.nav = null;
         ai.target = this._botRoamTarget(b);
+        ai.lastSeen = null;
         ai.retreatTo = null;
         ai.lootTarget = null;
       }
@@ -1489,152 +1638,192 @@ export class Game {
    */
   _navGrid() {
     if (this._navCache && this._navCacheVersion === this.builds.version) return this._navCache;
-    // Шаг сетки — половина габарита бойца. Клетки 56 px было грубо: тонкая
-    // стена (14 px) легко «проваливалась» между проверками, и A* вёл бота
-    // сквозь кирпич, хотя войти в настоящий проём он не умел.
-    const cell = 28;
-    const r = 15;
-    const R = r + 2;
+    // В маршруте используются именно центры клеток, поэтому проходимость
+    // проверяем в центре теми же габаритами, что и физику. Раньше клетка
+    // считалась свободной, если свободна одна из пяти проб; A* после этого
+    // вёл бота в её ЗАБЛОКИРОВАННЫЙ центр (чаще всего у угла стены).
+    const cell = 14;
+    const actorR = 17;
+    const clearance = 2;
+    const radius = actorR + clearance;
     const margin = 90;
     const x0 = Math.floor(margin / cell) * cell;
     const y0 = Math.floor(margin / cell) * cell;
-    const cols = Math.ceil((MAP_W - x0) / cell);
-    const rows = Math.ceil((MAP_H - y0) / cell);
+    const cols = Math.floor((MAP_W - margin - x0 - cell / 2) / cell) + 1;
+    const rows = Math.floor((MAP_H - margin - y0 - cell / 2) / cell) + 1;
     const blocked = new Uint8Array(cols * rows);
+    const idx = (cx, cy) => cy * cols + cx;
     const cellOf = (x, y) => [
       clamp(Math.floor((x - x0) / cell), 0, cols - 1),
       clamp(Math.floor((y - y0) / cell), 0, rows - 1),
     ];
-    // Заполняем только окрестности преград: карта большая, мешает мало что.
-    // Прямоугольники: стены домов, сундуки, постройки игрока.
-    const rects = [];
-    for (const w of this.buildingWalls) rects.push({ x: w.x, y: w.y, w: w.w, h: w.h, pad: R });
-    for (const c of this.chests) rects.push({ x: c.rect.x, y: c.rect.y, w: c.rect.w, h: c.rect.h, pad: R });
-    for (const piece of this.builds.list) {
-      if (piece.layer !== 'wall') continue;
-      const q = this.builds.rectOf(piece.cx, piece.cy);
-      rects.push({ x: q.x, y: q.y, w: q.w, h: q.h, pad: r });
-    }
-    for (const q of rects) {
-      const [ax, ay] = cellOf(q.x - q.pad, q.y - q.pad);
-      const [bx, by] = cellOf(q.x + q.w + q.pad, q.y + q.h + q.pad);
+    const center = (cx, cy) => ({ x: x0 + cx * cell + cell / 2, y: y0 + cy * cell + cell / 2 });
+    const range = (x, y, pad) => {
+      const [cx, cy] = cellOf(x, y);
+      return [Math.max(0, cx - Math.ceil(pad / cell) - 1),
+        Math.max(0, cy - Math.ceil(pad / cell) - 1),
+        Math.min(cols - 1, cx + Math.ceil(pad / cell) + 1),
+        Math.min(rows - 1, cy + Math.ceil(pad / cell) + 1)];
+    };
+    const markRect = (rect) => {
+      const [ax, ay, bx, by] = range(rect.x + rect.w / 2, rect.y + rect.h / 2,
+        Math.max(rect.w, rect.h) / 2 + radius);
       for (let cy = ay; cy <= by; cy++) {
         for (let cx = ax; cx <= bx; cx++) {
-          if (blocked[cy * cols + cx]) continue;
-          // клетка блокируется, только если в ней нет ни одного места,
-          // где боец помещается целиком: узкий проём остаётся проходимым
-          const px = x0 + cx * cell, py = y0 + cy * cell;
-          let free = false;
-          for (const [fx, fy] of [[0.5, 0.5], [0.15, 0.15], [0.85, 0.15], [0.15, 0.85], [0.85, 0.85]]) {
-            const sx = px + cell * fx, sy = py + cell * fy;
-            const nx = clamp(sx, q.x, q.x + q.w);
-            const ny = clamp(sy, q.y, q.y + q.h);
-            const dx = sx - nx, dy = sy - ny;
-            if (dx * dx + dy * dy >= q.pad * q.pad) { free = true; break; }
-          }
-          if (!free) blocked[cy * cols + cx] = 1;
+          const p = center(cx, cy);
+          if (circleHitsRect(p.x, p.y, radius, rect)) blocked[idx(cx, cy)] = 1;
         }
       }
+    };
+
+    // Стены домов, сундуки и стены игрока: точная окружность бойца вокруг
+    // прямоугольника, а не проба «где-нибудь в клетке».
+    for (const w of this.buildingWalls) markRect(w);
+    for (const c of this.chests) markRect(c.rect);
+    for (const piece of this.builds.list) {
+      if (piece.dead || piece.layer !== 'wall') continue;
+      markRect(this.builds.rectOf(piece.cx, piece.cy));
     }
-    // деревья/камни/бочки — круги
+
+    // Деревья, камни и бочки — тот же радиус, что в _blocked(), плюс 2 px
+    // запаса, чтобы короткий переход между соседними узлами не цеплял край.
     for (const pr of this.props) {
       if (pr.hp <= 0) continue;
-      const rad = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + r * 0.7;
-      const pad = rad + R;
-      const [ax, ay] = cellOf(pr.x - pad, pr.y - pad);
-      const [bx, by] = cellOf(pr.x + pad, pr.y + pad);
+      const obstacleR = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9)
+        + actorR * 0.7 + clearance;
+      const [ax, ay, bx, by] = range(pr.x, pr.y, obstacleR);
       for (let cy = ay; cy <= by; cy++) {
         for (let cx = ax; cx <= bx; cx++) {
-          if (blocked[cy * cols + cx]) continue;
-          const px = x0 + cx * cell, py = y0 + cy * cell;
-          let free = false;
-          for (const [fx, fy] of [[0.5, 0.5], [0.15, 0.15], [0.85, 0.15], [0.15, 0.85], [0.85, 0.85]]) {
-            const sx = px + cell * fx, sy = py + cell * fy;
-            const dx = sx - pr.x, dy = sy - pr.y;
-            if (dx * dx + dy * dy >= pad * pad) { free = true; break; }
-          }
-          if (!free) blocked[cy * cols + cx] = 1;
+          const p = center(cx, cy);
+          if (dist(p.x, p.y, pr.x, pr.y) < obstacleR) blocked[idx(cx, cy)] = 1;
         }
       }
     }
-    this._navCache = { cell, cols, rows, x0, y0, blocked };
+    this._navCache = { cell, cols, rows, x0, y0, blocked, actorR, clearance };
     this._navCacheVersion = this.builds.version;
     return this._navCache;
   }
 
   /** A* по сетке проходимости: бот обходит дом или рощу, а не тычется в стену. */
-  _navPath(ax, ay, tx, ty, maxNodes = 2200) {
+  _navPath(ax, ay, tx, ty, maxNodes = 5000) {
     const g = this._navGrid();
     const { cell, cols, rows, blocked, x0, y0 } = g;
+    const total = cols * rows;
     const idx = (cx, cy) => cy * cols + cx;
-    const cellOf = (x, y) => [clamp(Math.floor((x - x0) / cell), 0, cols - 1), clamp(Math.floor((y - y0) / cell), 0, rows - 1)];
+    const cellOf = (x, y) => [
+      clamp(Math.floor((x - x0) / cell), 0, cols - 1),
+      clamp(Math.floor((y - y0) / cell), 0, rows - 1),
+    ];
+    const pointOf = (node) => ({
+      x: x0 + (node % cols) * cell + cell / 2,
+      y: y0 + Math.floor(node / cols) * cell + cell / 2,
+    });
+    const nearestOpen = (cx, cy, maxRing) => {
+      if (!blocked[idx(cx, cy)]) return [cx, cy];
+      for (let ring = 1; ring <= maxRing; ring++) {
+        let best = null, bd = Infinity;
+        for (let dy = -ring; dy <= ring; dy++) for (let dx = -ring; dx <= ring; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= cols || ny >= rows || blocked[idx(nx, ny)]) continue;
+          const d = dx * dx + dy * dy;
+          if (d < bd) { bd = d; best = [nx, ny]; }
+        }
+        if (best) return best;
+      }
+      return null;
+    };
     let [sx, sy] = cellOf(ax, ay);
     let [gx, gy] = cellOf(tx, ty);
-    if (blocked[idx(sx, sy)]) {
-      // стартовая клетка «занята» — ищем ближайшую свободную
-      let best = null, bd = Infinity;
-      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-        const cx = sx + dx, cy = sy + dy;
-        if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || blocked[idx(cx, cy)]) continue;
-        const d = dx * dx + dy * dy;
-        if (d < bd) { bd = d; best = [cx, cy]; }
+    const start = nearestOpen(sx, sy, 5);
+    const goal = nearestOpen(gx, gy, 9);
+    if (!start || !goal) return null;
+    [sx, sy] = start;
+    [gx, gy] = goal;
+    const startId = idx(sx, sy), goalId = idx(gx, gy);
+    if (startId === goalId) return [];
+
+    // Binary min-heap avoids repeatedly sorting the whole frontier on dense maps.
+    const heapNodes = [], heapScores = [];
+    const push = (node, score) => {
+      let i = heapNodes.length;
+      heapNodes.push(node);
+      heapScores.push(score);
+      while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (heapScores[parent] <= score) break;
+        heapNodes[i] = heapNodes[parent];
+        heapScores[i] = heapScores[parent];
+        i = parent;
       }
-      if (!best) return null;
-      [sx, sy] = best;
-    }
-    if (blocked[idx(gx, gy)]) {
-      let best = null, bd = Infinity;
-      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
-        const cx = gx + dx, cy = gy + dy;
-        if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || blocked[idx(cx, cy)]) continue;
-        const d = dx * dx + dy * dy;
-        if (d < bd) { bd = d; best = [cx, cy]; }
+      heapNodes[i] = node;
+      heapScores[i] = score;
+    };
+    const pop = () => {
+      const node = heapNodes[0], score = heapScores[0];
+      const lastNode = heapNodes.pop(), lastScore = heapScores.pop();
+      if (heapNodes.length) {
+        let i = 0;
+        while (true) {
+          const left = i * 2 + 1, right = left + 1;
+          if (left >= heapNodes.length) break;
+          const child = right < heapNodes.length && heapScores[right] < heapScores[left] ? right : left;
+          if (heapScores[child] >= lastScore) break;
+          heapNodes[i] = heapNodes[child];
+          heapScores[i] = heapScores[child];
+          i = child;
+        }
+        heapNodes[i] = lastNode;
+        heapScores[i] = lastScore;
       }
-      if (!best) return null;
-      [gx, gy] = best;
-    }
-    if (sx === gx && sy === gy) return [];
-    const open = [idx(sx, sy)];
-    const came = new Map();
-    const gScore = new Map([[idx(sx, sy), 0]]);
-    const h = (cx, cy) => Math.hypot(cx - gx, cy - gy);
-    const fScore = new Map([[idx(sx, sy), h(sx, sy)]]);
-    const closed = new Set();
-    let expanded = 0;
-    while (open.length && expanded < maxNodes) {
-      open.sort((a, b) => (fScore.get(a) ?? Infinity) - (fScore.get(b) ?? Infinity));
-      const cur = open.shift();
-      if (cur === idx(gx, gy)) {
-        const out = [];
-        let k = cur;
-        while (came.has(k)) { k = came.get(k); out.push({ x: x0 + (k % cols) * cell + cell / 2, y: y0 + Math.floor(k / cols) * cell + cell / 2 }); }
-        out.reverse();
-        return out;
-      }
-      if (closed.has(cur)) continue;
-      closed.add(cur);
-      expanded++;
+      return [node, score];
+    };
+
+    const came = new Int32Array(total);
+    came.fill(-1);
+    const cost = new Float32Array(total);
+    cost.fill(Infinity);
+    const closed = new Uint8Array(total);
+    const heuristic = (cx, cy) => Math.hypot(cx - gx, cy - gy);
+    cost[startId] = 0;
+    push(startId, heuristic(sx, sy));
+
+    let expanded = 0, found = false;
+    while (heapNodes.length && expanded < maxNodes) {
+      const [cur, queuedScore] = pop();
+      if (closed[cur]) continue;
       const cx = cur % cols, cy = Math.floor(cur / cols);
+      const expected = cost[cur] + heuristic(cx, cy);
+      if (queuedScore > expected + 1e-4) continue;
+      if (cur === goalId) { found = true; break; }
+      closed[cur] = 1;
+      expanded++;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         if (!dx && !dy) continue;
         const nx = cx + dx, ny = cy + dy;
         if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
         const ni = idx(nx, ny);
-        if (blocked[ni] || closed.has(ni)) continue;
-        // по диагонали — только если оба прямых прохода свободны,
-        // иначе маршрут «срезает» угол дома и упирается в кирпич
+        if (blocked[ni] || closed[ni]) continue;
+        // Diagonals may not cut an obstacle corner; every visited node is a
+        // physically clear cell center (not merely one clear sample in a cell).
         if (dx && dy && (blocked[idx(cx + dx, cy)] || blocked[idx(cx, cy + dy)])) continue;
-        const step = dx && dy ? 1.42 : 1;
-        const ng = (gScore.get(cur) ?? Infinity) + step;
-        if (ng < (gScore.get(ni) ?? Infinity)) {
-          gScore.set(ni, ng);
-          fScore.set(ni, ng + h(nx, ny));
-          came.set(ni, cur);
-          if (!open.includes(ni)) open.push(ni);
-        }
+        const nextCost = cost[cur] + (dx && dy ? Math.SQRT2 : 1);
+        if (nextCost + 1e-5 >= cost[ni]) continue;
+        cost[ni] = nextCost;
+        came[ni] = cur;
+        push(ni, nextCost + heuristic(nx, ny));
       }
     }
-    return null;
+    if (!found) return null;
+
+    const nodes = [];
+    for (let cur = goalId, steps = 0; cur >= 0 && steps <= total; cur = came[cur], steps++) {
+      nodes.push(cur);
+      if (cur === startId) break;
+    }
+    if (nodes[nodes.length - 1] !== startId) return null;
+    nodes.reverse();
+    return nodes.map(pointOf);
   }
 
   // Is the straight path from (x,y) along `angle` for `len` clear of walls?
@@ -1643,34 +1832,27 @@ export class Game {
   // деревья и ящики — нет. Бот считал путь свободным, упирался в сундук
   // (он маленький и «невидимый» для ИИ) и застревал. Теперь проверяем те же
   // препятствия, что и реальная коллизия.
-  _freeAhead(x, y, angle, len, radius = 16) {
+  _freeAhead(x, y, angle, len, radius = 17) {
     const dx = Math.cos(angle), dy = Math.sin(angle);
     const ex = x + dx * len, ey = y + dy * len;
+    const clearance = 2;
     for (const w of this.buildingWalls) {
-      if (segmentHitsRect(x, y, ex, ey, { x: w.x - radius, y: w.y - radius, w: w.w + radius * 2, h: w.h + radius * 2 })) return false;
+      if (segmentHitsRoundedRect(x, y, ex, ey, radius + clearance, w)) return false;
     }
-    // coarse check for player builds
-    const step = this.builds.cell;
-    const steps = Math.ceil(len / step);
-    for (let i = 1; i <= steps; i++) {
-      const px = x + dx * step * i, py = y + dy * step * i;
-      const c = this.builds.cellOf(px, py);
-      if (this.builds.get(c.cx, c.cy, 'wall')) return false;
+    // Player-built walls use the same swept-circle geometry as houses.
+    for (const w of this.builds.nearbyWalls(x, y, len + radius + clearance + 8)) {
+      if (segmentHitsRoundedRect(x, y, ex, ey, radius + clearance, w.rect)) return false;
     }
-    // сундуки и крупные препятствия: они тоже физически не пропускают бойца
-    const rr = radius + 14;
+    // Chests and props use their real collider radii (plus the same small
+    // navigation margin), rather than the old oversized chest rectangle.
     for (const c of this.chests) {
-      if (segmentHitsRect(x, y, ex, ey, { x: c.rect.x - rr, y: c.rect.y - rr, w: c.rect.w + rr * 2, h: c.rect.h + rr * 2 })) return false;
+      if (segmentHitsRoundedRect(x, y, ex, ey, radius + clearance, c.rect)) return false;
     }
     for (const pr of this.props) {
       if (pr.hp <= 0) continue;
-      const min = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + radius + 6;
-      // расстояние от центра до отрезка
-      const vx = ex - x, vy = ey - y;
-      const L2 = vx * vx + vy * vy || 1;
-      const t = clamp(((pr.x - x) * vx + (pr.y - y) * vy) / L2, 0, 1);
-      const ddx = pr.x - (x + vx * t), ddy = pr.y - (y + vy * t);
-      if (ddx * ddx + ddy * ddy < min * min) return false;
+      const obstacleR = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9)
+        + radius * 0.7 + clearance;
+      if (segmentHitsCircle(x, y, ex, ey, pr.x, pr.y, obstacleR)) return false;
     }
     return true;
   }
@@ -1689,7 +1871,8 @@ export class Game {
     if (this._freeAhead(x, y, rawAngle, len)) return rawAngle;
     if (tx != null && ty != null) {
       const route = this._navRoute(agent || { id: 0, x, y, r: 16 }, tx, ty);
-      if (route != null && Number.isFinite(route)) return route;
+      if (route != null && Number.isFinite(route)
+        && this._freeAhead(x, y, route, Math.min(len, 26))) return route;
     }
     const offsets = [0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.8, -1.8, 2.3, -2.3];
     for (const o of offsets) {
@@ -1710,24 +1893,46 @@ export class Game {
     const now = this.time;
     a.nav = a.nav || { path: null, i: 0, t: -99, goal: null };
     const nav = a.nav;
-    const stale = !nav.path || now - nav.t > 1.1
+    const stale = nav.path == null || now - nav.t > 0.85
+      || nav.version !== this.builds.version
       || (nav.goal && dist(tx, ty, nav.goal.x, nav.goal.y) > 150);
     if (stale) {
-      nav.path = this._navPath(a.x, a.y, tx, ty);
+      // Пустой путь — тоже закэшированный результат. Иначе непроходимая цель
+      // запускала бы полный A* каждый кадр и заставляла бота повторять ту же
+      // попытку; повторный поиск нужен только после тайм-аута/смены препятствий.
+      nav.path = this._navPath(a.x, a.y, tx, ty) || [];
       nav.i = 0;
       nav.t = now;
       nav.goal = { x: tx, y: ty };
+      nav.version = this.builds.version;
     }
-    if (!nav.path || !nav.path.length) return null;
-    while (nav.i < nav.path.length && dist(a.x, a.y, nav.path[nav.i].x, nav.path[nav.i].y) < 44) nav.i++;
+    if (!nav.path.length) return null;
+    const cell = this._navGrid().cell;
+    while (nav.i < nav.path.length
+      && dist(a.x, a.y, nav.path[nav.i].x, nav.path[nav.i].y) < cell * 0.8) nav.i++;
     if (nav.i >= nav.path.length) return null;
-    const p = nav.path[nav.i];
-    const ang = Math.atan2(p.y - a.y, p.x - a.x);
-    // точка маршрута за преградой по габариту — берём свободный угол рядом
-    if (this._freeAhead(a.x, a.y, ang, 26)) return ang;
-    for (const o of [0.45, -0.45, 0.9, -0.9, 1.4, -1.4]) {
-      if (this._freeAhead(a.x, a.y, ang + o, 26)) return ang + o;
+
+    // Look ahead only as far as the collision-tested path allows. This keeps
+    // the path smooth without skipping a corner into the same wall again.
+    const radius = a.r || 17;
+    const last = Math.min(nav.path.length - 1, nav.i + 4);
+    for (let i = last; i >= nav.i; i--) {
+      const p = nav.path[i];
+      const d = dist(a.x, a.y, p.x, p.y);
+      if (d < 1) { nav.i = i + 1; continue; }
+      const ang = Math.atan2(p.y - a.y, p.x - a.x);
+      if (this._freeAhead(a.x, a.y, ang, d, radius)) {
+        nav.i = i;
+        return ang;
+      }
     }
+
+    // A cached leg is no longer traversable (for example, a prop was moved or
+    // the bot was pushed). Discard it immediately instead of probing the same
+    // wall for another full cache interval.
+    nav.path = null;
+    nav.i = 0;
+    nav.t = now - 1;
     return null;
   }
 
@@ -1793,7 +1998,7 @@ export class Game {
         x: muzzle.x, y: muzzle.y, angle: a, speed: w.speed,
         damage: w.damage * (0.34 + ai.accuracy * 0.22),
         ownerId: b.id, team: b.id, color: w.color, range: w.range,
-        falloff: w.falloff, big: w.id === 'sniper',
+        falloff: w.falloff, big: w.id === 'sniper' || w.id === 'crossbow',
       });
     }
     this._muzzleFx(muzzle.x, muzzle.y, b.angle, w);
@@ -1811,8 +2016,7 @@ export class Game {
       if (!p.alive || p.id === b.id) continue;
       const d = dist2(b.x, b.y, p.x, p.y);
       if (d >= bd) continue;
-      const alerted = p.alertT > 0 && d < (range * 1.5) * (range * 1.5);
-      if (!alerted && !this._canSee(b, p)) continue;
+      if (!this._canSee(b, p)) continue;
       bd = d;
       best = p;
     }
@@ -1820,29 +2024,7 @@ export class Game {
   }
 
   _canSee(a, b) {
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const len = Math.hypot(dx, dy);
-    if (len < 1) return true;
-    const nx = dx / len, ny = dy / len;
-    // Building walls
-    for (const w of this.buildingWalls) {
-      const t = rayRect(a.x, a.y, nx, ny, w);
-      if (t < len) return false;
-    }
-    // Player builds
-    const walls = this.builds.nearbyWalls(a.x, a.y, len + 60);
-    for (const w of walls) {
-      const t = rayRect(a.x, a.y, nx, ny, w.rect);
-      if (t < len) return false;
-    }
-  
-    // Props (only chunky ones block sight)
-    for (const p of this.props) {
-      if (p.hp <= 0 || p.r < 15) continue;
-      const t = rayCircle(a.x, a.y, nx, ny, p.x, p.y, p.r * 0.85);
-      if (t < len) return false;
-    }
-    return true;
+    return this._canSeePoint(a, b.x, b.y);
   }
 
   // ---------------------------------------------------------------- physics
@@ -2076,11 +2258,15 @@ export class Game {
       this.loot.push(this._makeGroundItem(target.x + randRange(-18, 18), target.y + randRange(-18, 18),
         { type: 'weapon', id: target.weapon.id, rarity: target.weapon.rarity }));
     }
+    this.loot.push(this._makeGroundItem(target.x + randRange(-14, 14), target.y + randRange(-14, 14),
+      { type: 'ammo', id: 'ammo' }));
     const killer = this.players.find((p) => p && p.id === killerId);
     if (killer && killer.id !== target.id) killer.kills++;
     if (killer && killer.id === this.player.id) {
       this.kills++;
       this.player.mats = Math.min(999, this.player.mats + 120);
+      this.player.ammo = Math.min(ITEMS.ammo.maxAmount, (this.player.ammo || 0) + 30);
+      this.player.shield = Math.min(this.player.maxShield, this.player.shield + 15);
       this.particles.text(target.x, target.y - 40, 'УСТРАНЁН +120', '#ffd166', 16);
       this._announce(`Устранён: ${target.name}`, '#ffd166', `Осталось ${this.aliveCount}`);
     } else {
