@@ -10,43 +10,69 @@ import { drawWeaponSprite } from './weapon-model.js';
 
 const GROUND_SCALE = 0.5;
 const BATTLE_HERO_CACHE = new Map();
+const BATTLE_HERO_FRAMES = [BATTLE_HERO.idle, ...(BATTLE_HERO.walk || [])];
+const BATTLE_HERO_FLASH_CACHE = new WeakMap();
 
-function battleHeroFrame(grid, cols, rows, palette) {
-  const body = document.createElement('canvas');
-  body.width = cols;
-  body.height = rows;
-  const ctx = body.getContext('2d');
-  (grid || []).forEach((row, y) => {
-    for (let x = 0; x < Math.min(cols, row.length); x++) {
-      const color = palette[row[x]];
-      if (!color || row[x] === '.') continue;
-      ctx.fillStyle = color;
-      ctx.fillRect(x, y, 1, 1);
+function battleHeroFlashFrame(frameIndex) {
+  const grid = BATTLE_HERO_FRAMES[frameIndex];
+  const cached = BATTLE_HERO_FLASH_CACHE.get(grid);
+  if (cached) return cached;
+  const { cols, rows } = BATTLE_HERO;
+  const canvas = document.createElement('canvas');
+  canvas.width = cols;
+  canvas.height = rows;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  for (let y = 0; y < rows; y++) {
+    const row = grid?.[y] || '';
+    let x = 0;
+    while (x < cols) {
+      if (!row[x] || row[x] === '.') { x++; continue; }
+      let end = x + 1;
+      while (end < cols && row[end] === row[x]) end++;
+      ctx.fillRect(x, y, end - x, 1);
+      x = end;
     }
-  });
-  const flash = document.createElement('canvas');
-  flash.width = cols;
-  flash.height = rows;
-  const fctx = flash.getContext('2d');
-  fctx.drawImage(body, 0, 0);
-  fctx.globalCompositeOperation = 'source-in';
-  fctx.fillStyle = '#fff';
-  fctx.fillRect(0, 0, cols, rows);
-  fctx.globalCompositeOperation = 'source-over';
-  return { body, flash };
+  }
+  BATTLE_HERO_FLASH_CACHE.set(grid, canvas);
+  return canvas;
 }
 
-/** Боевой спрайт с отдельными кадрами шага из shared/gamedata.json. */
+/** Cached sprite atlas: one body canvas per skin and one shared hit-flash mask per pose. */
 function battleHeroSprite(skinId) {
   const skin = skinById(skinId);
-  const id = skin.id;
-  if (BATTLE_HERO_CACHE.has(id)) return BATTLE_HERO_CACHE.get(id);
-  const palette = heroPalette(skin);
+  const cached = BATTLE_HERO_CACHE.get(skin.id);
+  if (cached) return cached;
   const { cols, rows } = BATTLE_HERO;
-  const idle = battleHeroFrame(BATTLE_HERO.idle, cols, rows, palette);
-  const walk = (BATTLE_HERO.walk || []).map((frame) => battleHeroFrame(frame, cols, rows, palette));
-  const sprite = { idle, walk: walk.length ? walk : [idle] };
-  BATTLE_HERO_CACHE.set(id, sprite);
+  const palette = heroPalette(skin);
+  const body = document.createElement('canvas');
+  body.width = cols * BATTLE_HERO_FRAMES.length;
+  body.height = rows;
+  const ctx = body.getContext('2d');
+  for (let frameIndex = 0; frameIndex < BATTLE_HERO_FRAMES.length; frameIndex++) {
+    const grid = BATTLE_HERO_FRAMES[frameIndex];
+    const xOffset = frameIndex * cols;
+    for (let y = 0; y < rows; y++) {
+      const row = grid?.[y] || '';
+      let x = 0;
+      while (x < cols) {
+        const ch = row[x] || '.';
+        const color = ch === '.' ? null : palette[ch];
+        if (!color) { x++; continue; }
+        let end = x + 1;
+        while (end < cols && row[end] === ch) end++;
+        ctx.fillStyle = color;
+        ctx.fillRect(xOffset + x, y, end - x, 1);
+        x = end;
+      }
+    }
+  }
+  const sprite = {
+    body,
+    flash: BATTLE_HERO_FRAMES.map((_, index) => battleHeroFlashFrame(index)),
+    walkCount: Math.max(0, BATTLE_HERO_FRAMES.length - 1),
+  };
+  BATTLE_HERO_CACHE.set(skin.id, sprite);
   return sprite;
 }
 
@@ -71,6 +97,8 @@ export class Renderer {
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.ground = null;
     this.groundSeed = null;
+    this.groundFeatures = null;
+    this.groundFeaturesSeed = null;
     this.propSpriteCache = new Map();
     this._buildingPropCache = false;
     this.vw = 0;
@@ -178,16 +206,26 @@ export class Renderer {
   }
 
   _buildGround(map) {
-    const seasonKey = `${map.seed}:${map.season || 'summer'}`;
-    if (this.ground && this.groundSeed === seasonKey) return;
-    const c = document.createElement('canvas');
-    c.width = Math.floor(MAP_W * GROUND_SCALE);
-    c.height = Math.floor(MAP_H * GROUND_SCALE);
+    // Dense terrain texture is season-stable; only the light geometry overlay changes per match.
+    const season = map.season || 'summer';
+    if (!this.ground || this.groundSeed !== season) this._buildGroundBase(season);
+    const featuresSeed = `${map.seed}:${season}`;
+    if (!this.groundFeatures || this.groundFeaturesSeed !== featuresSeed) {
+      this._buildGroundFeatures(map, featuresSeed);
+    }
+  }
+
+  _buildGroundBase(season) {
+    const c = this.ground || document.createElement('canvas');
+    const width = Math.floor(MAP_W * GROUND_SCALE);
+    const height = Math.floor(MAP_H * GROUND_SCALE);
+    if (c.width !== width) c.width = width;
+    if (c.height !== height) c.height = height;
     const g = c.getContext('2d');
     const s = GROUND_SCALE;
 
-    const winter = map.season === 'winter' || map.season === 'winter_night';
-    const night = map.season === 'winter_night';
+    const winter = season === 'winter' || season === 'winter_night';
+    const night = season === 'winter_night';
     const palette = winter
       ? (night
         ? ['#93a9c9', '#889fc2', '#7d95b9']
@@ -202,22 +240,8 @@ export class Renderer {
     g.fillStyle = bg;
     g.fillRect(0, 0, c.width, c.height);
 
-    // zone tints
-    for (const z of map.zones) {
-      const grd = g.createRadialGradient(z.x * s, z.y * s, 0, z.x * s, z.y * s, z.r * s * 1.1);
-      const hues = winter
-        ? (night ? ['#a8bcd8', '#9cb2d2', '#b3c6de', '#a2b8d6', '#adc0da', '#9ab0d0']
-          : ['#f6faff', '#eef5fe', '#f2f8ff', '#e9f1fb', '#f8fbff', '#edf4fd'])
-        : ['#8ecf78', '#a8cf6c', '#79c98c', '#9bd07a', '#87c76f', '#a3d17a'];
-      grd.addColorStop(0, hues[z.name.length % hues.length]);
-      grd.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = grd;
-      g.beginPath();
-      g.arc(z.x * s, z.y * s, z.r * s * 1.1, 0, TAU);
-      g.fill();
-    }
-
-    let seed = map.seed || 1;
+    const seedBySeason = { summer: 0x45565249, winter: 0x57494e54, winter_night: 0x4e494748 };
+    let seed = seedBySeason[season] || seedBySeason.summer;
     const rnd = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
@@ -339,6 +363,41 @@ export class Renderer {
       }
     }
 
+    this.ground = c;
+    this.groundSeed = season;
+  }
+
+  _buildGroundFeatures(map, featuresSeed) {
+    const c = this.groundFeatures || document.createElement('canvas');
+    const width = Math.floor(MAP_W * GROUND_SCALE);
+    const height = Math.floor(MAP_H * GROUND_SCALE);
+    if (c.width !== width) c.width = width;
+    if (c.height !== height) c.height = height;
+    const g = c.getContext('2d');
+    const s = GROUND_SCALE;
+    const winter = map.season === 'winter' || map.season === 'winter_night';
+    const night = map.season === 'winter_night';
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    g.setLineDash([]);
+    g.clearRect(0, 0, c.width, c.height);
+
+    // zone tints (per-map transparent overlay)
+    for (const z of map.zones) {
+      const grd = g.createRadialGradient(z.x * s, z.y * s, 0, z.x * s, z.y * s, z.r * s * 1.1);
+      const hues = winter
+        ? (night ? ['#a8bcd8', '#9cb2d2', '#b3c6de', '#a2b8d6', '#adc0da', '#9ab0d0']
+          : ['#f6faff', '#eef5fe', '#f2f8ff', '#e9f1fb', '#f8fbff', '#edf4fd'])
+        : ['#8ecf78', '#a8cf6c', '#79c98c', '#9bd07a', '#87c76f', '#a3d17a'];
+      grd.addColorStop(0, hues[z.name.length % hues.length]);
+      grd.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = grd;
+      g.beginPath();
+      g.arc(z.x * s, z.y * s, z.r * s * 1.1, 0, TAU);
+      g.fill();
+    }
+
     // lakes
     for (const l of map.lakes) {
       // shore
@@ -421,8 +480,8 @@ export class Renderer {
       g.restore();
     }
 
-    this.ground = c;
-    this.groundSeed = seasonKey;
+    this.groundFeatures = c;
+    this.groundFeaturesSeed = featuresSeed;
   }
 
   draw(game, dt, touch) {
@@ -462,6 +521,7 @@ export class Renderer {
     // ground image
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.ground, 0, 0, MAP_W, MAP_H);
+    ctx.drawImage(this.groundFeatures, 0, 0, MAP_W, MAP_H);
 
     // мелкая трава и камешки в полном разрешении — только в видимой части карты.
     // На снегу трава не растёт: детальный слой там выключен, иначе посреди
@@ -1607,23 +1667,27 @@ export class Renderer {
         ctx.restore();
       }
 
-      // Боец остаётся вертикальным и не ложится при повороте прицела;
-      // направляется только оружие. При движении чередуем кадры ног.
+      // Боец разворачивается вслед за прицелом; кадр шага берётся из общего атласа.
       const hero = battleHeroSprite(p.skinId);
       const walkPhase = ((Number(p.stepPhase) || 0) % TAU + TAU) % TAU;
-      const frameIndex = walking ? Math.floor((walkPhase / TAU) * hero.walk.length) : -1;
-      const pose = frameIndex < 0 ? hero.idle : hero.walk[frameIndex];
-      const spriteH = p.r * 2.25;
+      const walkIndex = walking && hero.walkCount
+        ? Math.floor((walkPhase / TAU) * hero.walkCount) : -1;
+      const frameIndex = walkIndex < 0 ? 0 : walkIndex + 1;
+      const spriteH = p.r * 2.8;
       const spriteW = spriteH * BATTLE_HERO.cols / BATTLE_HERO.rows;
       const spriteBox = [-spriteW / 2, -spriteH / 2, spriteW, spriteH];
+      const sourceX = frameIndex * BATTLE_HERO.cols;
       const smoothing = ctx.imageSmoothingEnabled;
+      ctx.save();
+      ctx.rotate(p.angle + Math.PI / 2);
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(pose.body, ...spriteBox);
+      ctx.drawImage(hero.body, sourceX, 0, BATTLE_HERO.cols, BATTLE_HERO.rows, ...spriteBox);
       if (p.hurtT > 0) {
         ctx.globalAlpha = Math.min(1, Math.max(0, p.hurtT) * 0.9);
-        ctx.drawImage(pose.flash, ...spriteBox);
+        ctx.drawImage(hero.flash[frameIndex], ...spriteBox);
       }
       ctx.imageSmoothingEnabled = smoothing;
+      ctx.restore();
 
       // Оружие лежит поверх спрайта и следует тому же углу прицеливания.
       const w = p.weapon;

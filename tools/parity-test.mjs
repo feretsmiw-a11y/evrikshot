@@ -53,7 +53,14 @@ check(['marksman', 'crossbow'].every((id) => GUN_IDS.includes(id)),
   'новые карабин и арбалет зарегистрированы');
 const webAudio = readText('src/audio.js');
 const webGameSource = readText('src/game.js');
+const webRenderSource = readText('src/render.js');
 const desktopSource = readText('desktop/game.py');
+check(webRenderSource.includes('const spriteH = p.r * 2.8')
+  && desktopSource.includes('a.r * 2.8'),
+  'боевой герой увеличен одинаково в вебе и на ПК');
+check(webRenderSource.includes('ctx.rotate(p.angle + Math.PI / 2)')
+  && desktopSource.includes('pygame.transform.rotate(body, -q - 90)'),
+  'корпус боевого героя поворачивается вслед за прицелом на обеих платформах');
 check(webGameSource.includes("input.hit('KeyG')") && webGameSource.includes("input.hit('KeyH')"),
   'веб: аптечка и щит используются клавишами G/H');
 check(desktopSource.includes('pygame.K_g') && desktopSource.includes('pygame.K_h'),

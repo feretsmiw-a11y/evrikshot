@@ -4232,6 +4232,7 @@ class View:
         self._splat_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._body_cache = {}
         self._tree_cache = {}
+        self._rot_cache = {}
         self._decals = {}        # x,y -> (тип, слой) следы на земле (кровь, гильзы)
         self._splats = []        # ограниченный список для отрисовки
         self._leaf_t = 0.0
@@ -4345,11 +4346,10 @@ class View:
                                ((206, 222, 242), (255, 255, 255), (186, 206, 232), (240, 246, 255), (222, 234, 248)))
                               if winter else
                               ((80, 148, 78), (104, 174, 96), (72, 136, 80), (116, 174, 92), (94, 160, 76)))
-            # мягкий край: маленький кружок растягиваем дважды
+            # мягкий край: один проход масштабирования маленького кружка
             s0 = max(6, r // 22)
             blob = pygame.Surface((s0 * 2, s0 * 2), pygame.SRCALPHA)
             pygame.draw.circle(blob, (*tone, 52), (s0, s0), s0)
-            blob = pygame.transform.smoothscale(blob, (r * 2, r * 2))
             blob = pygame.transform.smoothscale(blob, (r * 2, r * 2))
             surf.blit(blob, (cx - r, cy - r))
         # --- рельеф: крупные мягкие тени и световые пятна (объём земли)
@@ -5586,38 +5586,69 @@ class View:
         return tiny.render("…", True, color)
 
     def _actor_hero_sprite(self, a):
-        """Боевой кадр из shared/gamedata.json: вертикальный idle или шаг."""
+        """Боевой атлас из shared/gamedata.json: idle и четыре шага, один кэш на скин."""
         walk_frames = BATTLE_HERO.get("walk") or []
+        frames = [BATTLE_HERO.get("idle") or HERO.get("grid") or []] + walk_frames
+        pose_index = 0
         if getattr(a, "walking", False) and walk_frames:
             phase = (a.step_phase % math.tau) / math.tau
-            frame_index = min(len(walk_frames) - 1, int(phase * len(walk_frames)))
-            grid = walk_frames[frame_index]
-            pose_key = frame_index
-        else:
-            grid = BATTLE_HERO.get("idle") or HERO.get("grid") or []
-            pose_key = "idle"
+            pose_index = 1 + min(len(walk_frames) - 1, int(phase * len(walk_frames)))
 
         cols = max(1, int(BATTLE_HERO.get("cols", 24)))
         rows = max(1, int(BATTLE_HERO.get("rows", 25)))
-        height = max(1, int(round(a.r * 2.25)))
+        height = max(1, int(round(a.r * 2.8)))
         width = max(1, int(round(height * cols / rows)))
-        key = ("hero-battle", a.skin_id, pose_key, width, height)
+        key = ("hero-battle-atlas", a.skin_id, width, height)
         cached = self._body_cache.get(key)
-        if cached is not None:
-            return cached
+        if cached is None:
+            palette = hero_palette(skin_by_id(a.skin_id))
+            frame_count = len(frames)
+            source = pygame.Surface((cols * frame_count, rows), pygame.SRCALPHA)
+            for frame_i, grid in enumerate(frames):
+                for y, row in enumerate(grid[:rows]):
+                    x = 0
+                    while x < min(cols, len(row)):
+                        ch = row[x]
+                        color = palette.get(ch)
+                        if not color or ch == ".":
+                            x += 1
+                            continue
+                        end = x + 1
+                        while end < min(cols, len(row)) and row[end] == ch:
+                            end += 1
+                        source.fill((*color, 255), (frame_i * cols + x, y, end - x, 1))
+                        x = end
+            body_sheet = pygame.transform.scale(source, (width * frame_count, height))
+            body_frames = [
+                body_sheet.subsurface(pygame.Rect(i * width, 0, width, height))
+                for i in range(frame_count)
+            ]
 
-        palette = hero_palette(skin_by_id(a.skin_id))
-        source = pygame.Surface((cols, rows), pygame.SRCALPHA)
-        for y, row in enumerate(grid[:rows]):
-            for x, ch in enumerate(row[:cols]):
-                color = palette.get(ch)
-                if color and ch != ".":
-                    source.set_at((x, y), (*color, 255))
-        body = pygame.transform.scale(source, (width, height))
-        mask = pygame.mask.from_surface(body).to_surface(
-            setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
-        self._body_cache[key] = (body, mask)
-        return body, mask
+            mask_key = ("hero-battle-mask", width, height, frame_count)
+            mask_frames = self._body_cache.get(mask_key)
+            if mask_frames is None:
+                mask_source = pygame.Surface((cols * frame_count, rows), pygame.SRCALPHA)
+                for frame_i, grid in enumerate(frames):
+                    for y, row in enumerate(grid[:rows]):
+                        x = 0
+                        while x < min(cols, len(row)):
+                            if row[x] == "." or not palette.get(row[x]):
+                                x += 1
+                                continue
+                            end = x + 1
+                            while end < min(cols, len(row)) and row[end] == row[x]:
+                                end += 1
+                            mask_source.fill((255, 255, 255, 255), (frame_i * cols + x, y, end - x, 1))
+                            x = end
+                mask_sheet = pygame.transform.scale(mask_source, (width * frame_count, height))
+                mask_frames = [
+                    mask_sheet.subsurface(pygame.Rect(i * width, 0, width, height))
+                    for i in range(frame_count)
+                ]
+                self._body_cache[mask_key] = mask_frames
+            cached = (body_frames, mask_frames)
+            self._body_cache[key] = cached
+        return cached[0][pose_index], cached[1][pose_index]
 
     def draw_actor(self, game, cam, a):
         sx, sy = cam.to_screen(a.x, a.y)
@@ -5650,16 +5681,27 @@ class View:
             pygame.draw.line(self.screen, (int(104 + 125 * k), int(175 + 75 * k), 255),
                              tail, head, max(1, int(3 * k)))
 
-        # Вертикальный боевой спрайт не вращается вслед за прицелом — меняются
-        # только кадры шага, а оружие отдельно смотрит в сторону цели.
+        # Боевой атлас поворачивается вместе с прицелом; позы шага остаются в кэше.
         body, mask = self._actor_hero_sprite(a)
+        q = (int(round(math.degrees(ang) / 15.0)) % 24) * 15
+        rot_key = ("hero-body", id(body), q)
+        rotated = self._rot_cache.get(rot_key)
+        if rotated is None:
+            rotated = pygame.transform.rotate(body, -q - 90)
+            if len(self._rot_cache) > 2000:
+                self._rot_cache.clear()
+            self._rot_cache[rot_key] = rotated
         center = (int(sx), int(sy))
-        body_rect = body.get_rect(center=center)
-        self.screen.blit(body, body_rect)
+        self.screen.blit(rotated, rotated.get_rect(center=center))
         if a.hurt_t > 0:
-            flash = mask.copy()
+            mask_key = ("hero-mask", id(mask), q)
+            rotated_mask = self._rot_cache.get(mask_key)
+            if rotated_mask is None:
+                rotated_mask = pygame.transform.rotate(mask, -q - 90)
+                self._rot_cache[mask_key] = rotated_mask
+            flash = rotated_mask.copy()
             flash.set_alpha(int(min(1.0, max(0.0, a.hurt_t) / 0.35) * 190))
-            self.screen.blit(flash, body_rect)
+            self.screen.blit(flash, flash.get_rect(center=center))
 
         # Оружие рисуется поверх общего героя и следует углу прицеливания.
         if a.weapon:

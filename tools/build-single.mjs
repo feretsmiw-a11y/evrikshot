@@ -42,6 +42,8 @@ html = html.replace(/\s*<link rel="modulepreload"[^>]*>/g, '');
 // Fully offline: drop the remote webfont, system fonts take over.
 html = html.replace(/\s*<link rel="preconnect"[^>]*>/g, '');
 html = html.replace(/\s*<link href="https:\/\/fonts\.googleapis\.com[^>]*>/g, '');
+// Normalize whitespace-only markup lines so generated release assets pass diff checks.
+html = html.replace(/^[ \t]+$/gm, '');
 
 // Шрифты лежат рядом с CSS отдельными .woff2 — в один файл их надо вшить как
 // data: URI, иначе в release/index.html текст поедет на системном шрифте.
