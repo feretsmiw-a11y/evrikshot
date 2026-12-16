@@ -1,6 +1,7 @@
 // Projectiles: stepped so they never tunnel through walls.
 
 import { TAU } from './utils.js';
+import { interpolateRenderValue } from './render-interpolation.js';
 
 export class Bullets {
   constructor() {
@@ -26,11 +27,13 @@ export class Bullets {
       dead: false,
       lastX: opts.x,
       lastY: opts.y,
+      renderPrevX: opts.x,
+      renderPrevY: opts.y,
     });
   }
 
   addMark(x, y) {
-    this.marks.push({ x, y, life: 0.5, max: 0.5 });
+    this.marks.push({ x, y, life: 0.5, max: 0.5, renderPrevLife: 0.5 });
     if (this.marks.length > 60) this.marks.shift();
   }
 
@@ -69,22 +72,25 @@ export class Bullets {
   draw(ctx, camera, opts = {}) {
     ctx.save();
     ctx.lineCap = 'round';
+    const alpha = opts.alpha ?? 1;
     // При близком расстоянии трассер строится из градиента (дорого), при
     // большом числе пуль — из трёх отрезков с падающей прозрачностью.
     const useGradient = this.list.length <= 14;
     for (const b of this.list) {
+      const x = interpolateRenderValue(b, 'x', alpha);
+      const y = interpolateRenderValue(b, 'y', alpha);
       const sp = Math.hypot(b.vx, b.vy) || 1;
       // длина хвоста привязана к скорости: быстрая пуля тянет длинный след
       const len = Math.min(46, Math.max(12, sp * 0.028));
-      const tailX = b.x - (b.vx / sp) * len;
-      const tailY = b.y - (b.vy / sp) * len;
+      const tailX = x - (b.vx / sp) * len;
+      const tailY = y - (b.vy / sp) * len;
       const w = b.big ? 4.2 : 2.6;
 
       // 1) широкое мягкое свечение
       ctx.shadowColor = b.color;
       ctx.shadowBlur = b.big ? 16 : 10;
       if (useGradient) {
-        const g = ctx.createLinearGradient(tailX, tailY, b.x, b.y);
+        const g = ctx.createLinearGradient(tailX, tailY, x, y);
         g.addColorStop(0, 'rgba(255,255,255,0)');
         g.addColorStop(0.55, this._rgba(b.color, 0.35));
         g.addColorStop(1, this._rgba(b.color, 0.95));
@@ -93,7 +99,7 @@ export class Bullets {
         ctx.lineWidth = w;
         ctx.beginPath();
         ctx.moveTo(tailX, tailY);
-        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(x, y);
         ctx.stroke();
       } else {
         ctx.strokeStyle = b.color;
@@ -103,8 +109,8 @@ export class Bullets {
           ctx.globalAlpha = 0.2 + f0 * 0.5;
           ctx.lineWidth = w;
           ctx.beginPath();
-          ctx.moveTo(b.x - (b.x - tailX) * (1 - f0), b.y - (b.y - tailY) * (1 - f0));
-          ctx.lineTo(b.x - (b.x - tailX) * (1 - f1), b.y - (b.y - tailY) * (1 - f1));
+          ctx.moveTo(x - (x - tailX) * (1 - f0), y - (y - tailY) * (1 - f0));
+          ctx.lineTo(x - (x - tailX) * (1 - f1), y - (y - tailY) * (1 - f1));
           ctx.stroke();
         }
       }
@@ -115,25 +121,26 @@ export class Bullets {
       ctx.strokeStyle = '#fffdf2';
       ctx.lineWidth = b.big ? 1.9 : 1.2;
       ctx.beginPath();
-      ctx.moveTo(b.x - (b.vx / sp) * 6, b.y - (b.vy / sp) * 6);
-      ctx.lineTo(b.x, b.y);
+      ctx.moveTo(x - (b.vx / sp) * 6, y - (b.vy / sp) * 6);
+      ctx.lineTo(x, y);
       ctx.stroke();
 
       // 3) светящаяся головка
       const r = b.big ? 4.4 : 2.8;
-      const head = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, r * 2.2);
+      const head = ctx.createRadialGradient(x, y, 0, x, y, r * 2.2);
       head.addColorStop(0, 'rgba(255,255,255,0.95)');
       head.addColorStop(0.35, this._rgba(b.color, 0.8));
       head.addColorStop(1, this._rgba(b.color, 0));
       ctx.fillStyle = head;
       ctx.beginPath();
-      ctx.arc(b.x, b.y, r * 2.2, 0, TAU);
+      ctx.arc(x, y, r * 2.2, 0, TAU);
       ctx.fill();
     }
     if (opts.hitMarkers === false) { ctx.restore(); return; }
     // Попадание: кольцо расширяется и бледнеет, плюс короткий «плюс» из искр.
     for (const m of this.marks) {
-      const k = m.life / m.max;
+      const life = interpolateRenderValue(m, 'life', alpha);
+      const k = life / m.max;
       const e = 1 - k;
       ctx.globalAlpha = k * k * 0.95;
       ctx.strokeStyle = '#ffe9a8';

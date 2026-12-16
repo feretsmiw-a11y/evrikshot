@@ -37,7 +37,7 @@ WIDTH, HEIGHT = 1280, 720
 FPS = 60
 MAP_W, MAP_H = 3400, 3400
 CELL = 56
-NAV_CELL = 28                  # узлы маршрута мелкие, а проёмы уточняют 3×3 пробы
+NAV_CELL = 36                  # мелкая сетка; 5×5 пробы точно уточняют узкие проёмы
 NAV_CLEARANCE = 2.0            # небольшой запас от кромки препятствий
 ROAD_W = 46
 ACTOR_R = 17.0
@@ -181,6 +181,7 @@ BATTLE_HERO = GAMEDATA.get("battleHero") or {
     "rows": HERO.get("rows", 25),
     "idle": HERO.get("grid", []),
     "walk": [],
+    "pivot": {"x": 12, "y": 29},
     "palette": HERO.get("palette", {}),
 }
 
@@ -488,6 +489,11 @@ class World:
         self.rnd = rnd
         self.zones, self.lakes, self.buildings, self.props = [], [], [], []
         self.chests, self.loot = [], []
+        self.chest_grid = {}
+        self._chest_grid_ready = False
+        self._chest_grid_source = None
+        self._chest_grid_count = -1
+        self._chest_query_buffer = []
         self.landmarks = []
         self.roads = []      # (x1, y1, x2, y2, width) — для отрисовки и для ИИ
         self.clearing = []   # (x, y, r) открытые поляны: там не растёт лес
@@ -927,6 +933,7 @@ class World:
 
         # ---------- 10c. сколько всего получилось (для баланса и тестов) ------
         self.chest_count = len(self.chests)
+        self._rebuild_chest_grid()
 
     # ---------------------------------------------------------------- запросы
     def near_road(self, x, y, pad=0.0):
@@ -947,6 +954,42 @@ class World:
         for cy in range(cy0, cy1 + 1):
             for cx in range(cx0, cx1 + 1):
                 yield (cx, cy)
+
+    def _rebuild_chest_grid(self):
+        grid = {}
+        for i, chest in enumerate(self.chests):
+            key = (int(chest.x // CELL), int(chest.y // CELL))
+            grid.setdefault(key, []).append(i)
+        self.chest_grid = grid
+        self._chest_grid_source = self.chests
+        self._chest_grid_count = len(self.chests)
+        self._chest_grid_ready = True
+        self._chest_query_buffer.clear()
+
+    def _ensure_chest_grid(self):
+        if not self._chest_grid_ready:
+            return False
+        if self._chest_grid_source is not self.chests or self._chest_grid_count != len(self.chests):
+            self._rebuild_chest_grid()
+        return True
+
+    def chest_indices_in_box(self, min_x, min_y, max_x, max_y, ordered=False):
+        """Return chest indices whose center cells overlap a broad-phase AABB."""
+        if not self._ensure_chest_grid():
+            return range(len(self.chests))
+        out = self._chest_query_buffer
+        out.clear()
+        min_cx, max_cx = int(min_x // CELL), int(max_x // CELL)
+        min_cy, max_cy = int(min_y // CELL), int(max_y // CELL)
+        for cy in range(min_cy, max_cy + 1):
+            for cx in range(min_cx, max_cx + 1):
+                out.extend(self.chest_grid.get((cx, cy), ()))
+        if ordered:
+            out.sort()
+        return out
+
+    def chests_near(self, x, y, radius, ordered=False):
+        return self.chest_indices_in_box(x - radius, y - radius, x + radius, y + radius, ordered)
 
     def static_walls_near(self, x, y, radius):
         out = []
@@ -975,7 +1018,8 @@ class World:
             wx, wy, ww, wh = rect
             if wx - radius < x < wx + ww + radius and wy - radius < y < wy + wh + radius:
                 return True
-        for chest in self.chests:
+        for i in self.chests_near(x, y, radius + max(CHEST_BLOCK_W, CHEST_BLOCK_H) / 2):
+            chest = self.chests[i]
             if chest is ignore_chest:
                 continue
             rx = chest.x - CHEST_BLOCK_W // 2
@@ -1731,13 +1775,18 @@ class Game:
                 continue
             d = dist(a.x, a.y, p.x, p.y)
             min_d = p.r * (0.55 if p.kind == "tree" else 0.9) + a.r * 0.7
-            if d < min_d and d > 0.001:
-                push = min_d - d
-                a.x += (a.x - p.x) / d * push
-                a.y += (a.y - p.y) / d * push
+            if d < min_d:
+                # При совпадении центров задаём стабильную нормаль вместо оставления актора в коллайдере.
+                theta = a.id * 2.399963229728653
+                nx, ny = ((a.x - p.x) / d, (a.y - p.y) / d) if d > 0.001 else (math.cos(theta), math.sin(theta))
+                push = min_d - d + (0.001 if d <= 0.001 else 0)
+                a.x += nx * push
+                a.y += ny * push
         for (wx, wy, ww, wh) in self.world.static_walls_near(a.x, a.y, a.r + 40):
             self._resolve_rect(a, wx, wy, ww, wh)
-        for c in self.world.chests:
+        for i in self.world.chests_near(a.x, a.y, a.r + max(CHEST_BLOCK_W, CHEST_BLOCK_H) / 2,
+                                        ordered=True):
+            c = self.world.chests[i]
             self._resolve_rect(a, c.x - CHEST_BLOCK_W // 2, c.y - CHEST_BLOCK_H // 2,
                                CHEST_BLOCK_W, CHEST_BLOCK_H)
         for (wx, wy, ww, wh, _p) in self.walls_near(a.x, a.y, a.r + 8):
@@ -2365,6 +2414,10 @@ class Game:
         s = self.storm
         spot = None
         best = -1e18
+        # Эти проверки зрения зависят только от b и соперника, не от spot.
+        # Считаем их один раз, а не повторяем для каждой из 14 точек отхода.
+        visible_threats = [mate for mate in self.players
+                           if mate is not b and mate.alive and self.can_see(b, mate)]
         for _ in range(14):
             a = random.uniform(0, math.tau)
             d = random.uniform(120, radius)
@@ -2377,9 +2430,7 @@ class Game:
             score = 0.0
             if prefer is not None:
                 score += dist(x, y, prefer[0], prefer[1]) / 100.0      # farther from last-known threat
-            for mate in self.players:
-                if mate is b or not mate.alive or not self.can_see(b, mate):
-                    continue
+            for mate in visible_threats:
                 score += max(0.0, 520 - dist(x, y, mate.x, mate.y)) / 40.0
             if score > best:
                 best, spot = score, (x, y)
@@ -2884,7 +2935,8 @@ class Game:
             nx, ny = clamp(x, wx, wx + ww), clamp(y, wy, wy + wh)
             if (x - nx) ** 2 + (y - ny) ** 2 < r * r:
                 return True
-        for c in self.world.chests:
+        for i in self.world.chests_near(x, y, r + max(CHEST_BLOCK_W, CHEST_BLOCK_H) / 2):
+            c = self.world.chests[i]
             if abs(c.x - x) > CHEST_BLOCK_W // 2 + r or abs(c.y - y) > CHEST_BLOCK_H // 2 + r:
                 continue
             rx, ry = c.x - CHEST_BLOCK_W // 2, c.y - CHEST_BLOCK_H // 2
@@ -2950,7 +3002,9 @@ class Game:
                         free = False
                         break
             if free:
-                for chest in self.world.chests:
+                for chest_i in self.world.chests_near(
+                        x, y, r + max(CHEST_BLOCK_W, CHEST_BLOCK_H) / 2):
+                    chest = self.world.chests[chest_i]
                     rx = chest.x - CHEST_BLOCK_W // 2
                     ry = chest.y - CHEST_BLOCK_H // 2
                     nx = clamp(x, rx, rx + CHEST_BLOCK_W)
@@ -2985,7 +3039,7 @@ class Game:
             return cached
         base_x, base_y = cx * NAV_CELL + NAV_CELL / 2, cy * NAV_CELL + NAV_CELL / 2
         one, two = NAV_CELL * 0.2, NAV_CELL * 0.4
-        # 5×5 probes keep 54 px doorways reachable even with a 28 px grid.
+        # 5×5 probes keep 54 px doorways reachable with the compact navigation grid.
         # A* returns the exact point which was cleared by the body collider.
         candidates = ((0, 0), (-one, 0), (one, 0), (0, -one), (0, one),
                       (-one, -one), (one, -one), (-one, one), (one, one),
@@ -3064,7 +3118,11 @@ class Game:
                     return False
         min_x, max_x = min(x1, x2) - radius, max(x1, x2) + radius
         min_y, max_y = min(y1, y2) - radius, max(y1, y2) + radius
-        for c in self.world.chests:
+        chest_ids = self.world.chest_indices_in_box(
+            min_x - CHEST_BLOCK_W / 2, min_y - CHEST_BLOCK_H / 2,
+            max_x + CHEST_BLOCK_W / 2, max_y + CHEST_BLOCK_H / 2)
+        for chest_i in chest_ids:
+            c = self.world.chests[chest_i]
             rx, ry = c.x - CHEST_BLOCK_W / 2, c.y - CHEST_BLOCK_H / 2
             if rx + CHEST_BLOCK_W < min_x or rx > max_x \
                     or ry + CHEST_BLOCK_H < min_y or ry > max_y:
@@ -3281,8 +3339,13 @@ class Game:
         """
         a.path_t -= dt
         near = dist(a.x, a.y, tx, ty)
-        need = force or a.path_t <= 0 or a.path_goal is None \
-            or dist(tx, ty, a.path_goal[0], a.path_goal[1]) > 140
+        goal_changed = a.path_goal is None or dist(tx, ty, a.path_goal[0], a.path_goal[1]) > 140
+        route_active = bool(a.path) and a.path_i < len(a.path)
+        # Existing legs are checked against live collision below. Defer target
+        # refreshes while a valid route is active, and cap replanning to the
+        # same cooldown as empty routes when a target moves sharply.
+        need = force or (goal_changed and (not route_active or a.path_t <= 0)) \
+            or (a.path_t <= 0 and not route_active)
         # Для непрерывного steering достаточно проверять ближайший участок.
         # Полную линию до цели многократно проверять дорого и не нужно: A* включится,
         # когда препятствие войдёт в look-ahead, а финальная физическая страховка
@@ -4231,8 +4294,8 @@ class View:
         self.flash_bolts = []
         self._splat_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._body_cache = {}
+        self._hero_orient_cache = {}
         self._tree_cache = {}
-        self._rot_cache = {}
         self._decals = {}        # x,y -> (тип, слой) следы на земле (кровь, гильзы)
         self._splats = []        # ограниченный список для отрисовки
         self._leaf_t = 0.0
@@ -5650,23 +5713,54 @@ class View:
             self._body_cache[key] = cached
         return cached[0][pose_index], cached[1][pose_index]
 
+    def _orient_hero_sprite(self, body, mask, angle):
+        """Оставить бойца вертикальным; для взгляда влево зеркалить по X."""
+        cols = max(1, int(BATTLE_HERO.get("cols", 24)))
+        rows = max(1, int(BATTLE_HERO.get("rows", 34)))
+        pivot = BATTLE_HERO.get("pivot") or {}
+        px = float(pivot.get("x", cols / 2)) * body.get_width() / cols
+        py = float(pivot.get("y", rows)) * body.get_height() / rows
+        facing_left = math.cos(angle) < -1e-6
+        if not facing_left:
+            return body, mask, px, py
+
+        key = (id(body), "flip-x")
+        cached = self._hero_orient_cache.get(key)
+        if cached is not None:
+            self._hero_orient_cache.pop(key)
+            self._hero_orient_cache[key] = cached
+            return cached
+        oriented = pygame.transform.flip(body, True, False)
+        oriented_mask = pygame.transform.flip(mask, True, False)
+        cached = (oriented, oriented_mask, body.get_width() - px, py)
+        self._hero_orient_cache[key] = cached
+        if len(self._hero_orient_cache) > 120:
+            self._hero_orient_cache.pop(next(iter(self._hero_orient_cache)))
+        return cached
+
+    @staticmethod
+    def _hero_sprite_layout(oriented, pivot_x, pivot_y, center):
+        """Центрировать корпус над коллизией и вернуть экранную точку ступней."""
+        center = (int(round(center[0])), int(round(center[1])))
+        rect = oriented.get_rect(center=center)
+        foot = (int(round(rect.left + pivot_x)), int(round(rect.top + pivot_y)))
+        return rect, foot
+
     def draw_actor(self, game, cam, a):
         sx, sy = cam.to_screen(a.x, a.y)
         if not (-90 < sx < WIDTH + 90 and -90 < sy < HEIGHT + 90):
             return
         r = a.r
-        walking = getattr(a, "walking", False)
-        step = math.sin(a.step_phase * 2)
-        bob = step * (0.8 if walking else 0.0)
-        bob -= 3 if a.dash_t > 0 else 0
-        sy += bob
         # направление взгляда
         ang = a.angle
         fx, fy = math.cos(ang), math.sin(ang)
         px, py = -fy, fx  # перпендикуляр
+        body, mask = self._actor_hero_sprite(a)
+        oriented, oriented_mask, pivot_x, pivot_y = self._orient_hero_sprite(body, mask, ang)
+        body_rect, (foot_x, foot_y) = self._hero_sprite_layout(oriented, pivot_x, pivot_y, (sx, sy))
+        body_anchor = body_rect.topleft
 
-        self.draw_shadow(sx + r * 0.45, cam.to_screen(a.x, a.y)[1] + r * 0.92,
-                         int(r * 1.28), int(r * 0.44), 96)
+        self.draw_shadow(foot_x, foot_y, int(r * 1.28), int(r * 0.44), 96)
 
         # Направленный след рывка рисуется линиями прямо в кадр: без частиц
         # и временных Surface, эффект живёт только короткие 0.16 секунды.
@@ -5681,27 +5775,12 @@ class View:
             pygame.draw.line(self.screen, (int(104 + 125 * k), int(175 + 75 * k), 255),
                              tail, head, max(1, int(3 * k)))
 
-        # Боевой атлас поворачивается вместе с прицелом; позы шага остаются в кэше.
-        body, mask = self._actor_hero_sprite(a)
-        q = (int(round(math.degrees(ang) / 15.0)) % 24) * 15
-        rot_key = ("hero-body", id(body), q)
-        rotated = self._rot_cache.get(rot_key)
-        if rotated is None:
-            rotated = pygame.transform.rotate(body, -q - 90)
-            if len(self._rot_cache) > 2000:
-                self._rot_cache.clear()
-            self._rot_cache[rot_key] = rotated
-        center = (int(sx), int(sy))
-        self.screen.blit(rotated, rotated.get_rect(center=center))
+        # Корпус остаётся вертикальным; зеркальный спрайт смотрит влево без поворота на бок.
+        self.screen.blit(oriented, body_anchor)
         if a.hurt_t > 0:
-            mask_key = ("hero-mask", id(mask), q)
-            rotated_mask = self._rot_cache.get(mask_key)
-            if rotated_mask is None:
-                rotated_mask = pygame.transform.rotate(mask, -q - 90)
-                self._rot_cache[mask_key] = rotated_mask
-            flash = rotated_mask.copy()
+            flash = oriented_mask.copy()
             flash.set_alpha(int(min(1.0, max(0.0, a.hurt_t) / 0.35) * 190))
-            self.screen.blit(flash, flash.get_rect(center=center))
+            self.screen.blit(flash, body_anchor)
 
         # Оружие рисуется поверх общего героя и следует углу прицеливания.
         if a.weapon:

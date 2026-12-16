@@ -433,6 +433,11 @@ function frame(now) {
     if (game.state !== 'menu') game.particles.update(dt * 0.2);
   }
 
+  // The FPS meter counts rendered RAF frames. Interpolate between fixed game
+  // ticks so 120 Hz displays get distinct motion frames rather than duplicates.
+  game.renderAlpha = game.state === 'playing' ? Math.max(0, Math.min(1, acc / STEP)) : 1;
+  game.renderTime = game.time + (game.state === 'playing' ? acc : 0);
+
   // Flush announcements
   if (game.events.length) {
     for (const ev of game.events) {

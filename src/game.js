@@ -9,6 +9,7 @@ import { makeWeapon, isBetter, rarityById, WEAPONS, ITEMS, LOOT_TABLE } from './
 import { BuildGrid, BUILD_PIECES } from './build.js';
 import { Bullets } from './bullets.js';
 import { Particles } from './particles.js';
+import { captureRenderState } from './render-interpolation.js';
 import { sfx } from './audio.js';
 import { SKIN_LIST, DEFAULT_SKIN, skinPair } from './skins.js';
 import {
@@ -37,6 +38,8 @@ const STORM_PHASES = [
 const TOTAL_PLAYERS = 30;
 const MAT_START = 120;
 const BUILD_COOLDOWN = 0.075;
+const STATIC_OBSTACLE_CELL = 128;
+const compareObstacleIndex = (a, b) => a - b;
 
 export class Game {
   constructor(audio) {
@@ -63,6 +66,8 @@ export class Game {
   reset() {
     this.state = 'menu';
     this.time = 0;
+    this.renderTime = 0;
+    this.renderAlpha = 1;
     this.map = generateMap((this.rngSeed = (Math.random() * 1e9) >>> 0), this.mapPreset || undefined);
     this.season = this.map.season || 'summer';
     this.builds = new BuildGrid(MAP_W, MAP_H);
@@ -80,6 +85,7 @@ export class Game {
     });
     this.buildingWalls = [];
     for (const b of this.map.buildings) this._makeBuildingWalls(b);
+    this._staticObstacleIndexCache = null;
 
     this.camera = { x: MAP_W / 2, y: MAP_H / 2, shake: 0, zoom: 1 };
     this.storm = null;
@@ -371,6 +377,7 @@ export class Game {
 
   // ---------------------------------------------------------------- update
   update(dt) {
+    captureRenderState(this);
     if (this.state !== 'playing') {
       this.particles.update(dt);
       return;
@@ -1105,13 +1112,18 @@ export class Game {
     const len = Math.hypot(dx, dy);
     if (len < 1) return true;
     const nx = dx / len, ny = dy / len;
-    for (const w of this.buildingWalls) {
-      if (rayRect(a.x, a.y, nx, ny, w) < len) return false;
+    const minX = Math.min(a.x, x), maxX = Math.max(a.x, x);
+    const minY = Math.min(a.y, y), maxY = Math.max(a.y, y);
+    const wallIds = this._staticObstacleCandidates('walls', minX, minY, maxX, maxY);
+    for (const id of wallIds) {
+      if (rayRect(a.x, a.y, nx, ny, this.buildingWalls[id]) < len) return false;
     }
     for (const w of this.builds.nearbyWalls(a.x, a.y, len + 60)) {
       if (rayRect(a.x, a.y, nx, ny, w.rect) < len) return false;
     }
-    for (const prop of this.props) {
+    const propIds = this._staticObstacleCandidates('props', minX, minY, maxX, maxY);
+    for (const id of propIds) {
+      const prop = this.props[id];
       if (prop.hp <= 0 || prop.r < 15) continue;
       if (rayCircle(a.x, a.y, nx, ny, prop.x, prop.y, prop.r * 0.85) < len) return false;
     }
@@ -1120,6 +1132,9 @@ export class Game {
 
   _botEscapeSpot(b, radius = 700, awayFrom = null) {
     const s = this.storm;
+    // Visibility depends on the bot and opponent, not on the candidate escape
+    // point. Compute it once instead of repeating the same LOS tests 12 times.
+    const visibleThreats = this.players.filter((m) => m !== b && m.alive && this._canSee(b, m));
     let best = null;
     let bestScore = -Infinity;
     for (let i = 0; i < 12; i++) {
@@ -1131,8 +1146,7 @@ export class Game {
       if (this._blocked(x, y, b.r + 6)) continue;
       let score = 0;
       if (awayFrom) score += dist(x, y, awayFrom.x, awayFrom.y) / 100;
-      for (const m of this.players) {
-        if (m === b || !m.alive || !this._canSee(b, m)) continue;
+      for (const m of visibleThreats) {
         score += Math.max(0, 520 - dist(x, y, m.x, m.y)) / 40;
       }
       if (score > bestScore) { bestScore = score; best = { x, y }; }
@@ -1837,22 +1851,32 @@ export class Game {
     const dx = Math.cos(angle), dy = Math.sin(angle);
     const ex = x + dx * len, ey = y + dy * len;
     const clearance = 2;
-    for (const w of this.buildingWalls) {
-      if (segmentHitsRoundedRect(x, y, ex, ey, radius + clearance, w)) return false;
+    const wallPad = radius + clearance;
+    const wallIds = this._staticObstacleCandidates('walls', Math.min(x, ex) - wallPad,
+      Math.min(y, ey) - wallPad, Math.max(x, ex) + wallPad, Math.max(y, ey) + wallPad);
+    for (const id of wallIds) {
+      if (segmentHitsRoundedRect(x, y, ex, ey, wallPad, this.buildingWalls[id])) return false;
     }
     // Player-built walls use the same swept-circle geometry as houses.
     for (const w of this.builds.nearbyWalls(x, y, len + radius + clearance + 8)) {
-      if (segmentHitsRoundedRect(x, y, ex, ey, radius + clearance, w.rect)) return false;
+      if (segmentHitsRoundedRect(x, y, ex, ey, wallPad, w.rect)) return false;
     }
     // Chests and props use their real collider radii (plus the same small
     // navigation margin), rather than the old oversized chest rectangle.
-    for (const c of this.chests) {
-      if (segmentHitsRoundedRect(x, y, ex, ey, radius + clearance, c.rect)) return false;
+    const chestIds = this._staticObstacleCandidates('chests', Math.min(x, ex) - wallPad,
+      Math.min(y, ey) - wallPad, Math.max(x, ex) + wallPad, Math.max(y, ey) + wallPad);
+    for (const id of chestIds) {
+      const chest = this.chests[id];
+      const rect = chest.rect || { x: chest.x - 18, y: chest.y - 18, w: 36, h: 36 };
+      if (segmentHitsRoundedRect(x, y, ex, ey, wallPad, rect)) return false;
     }
-    for (const pr of this.props) {
+    const propPad = radius * 0.7 + clearance;
+    const propIds = this._staticObstacleCandidates('props', Math.min(x, ex) - propPad,
+      Math.min(y, ey) - propPad, Math.max(x, ex) + propPad, Math.max(y, ey) + propPad);
+    for (const id of propIds) {
+      const pr = this.props[id];
       if (pr.hp <= 0) continue;
-      const obstacleR = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9)
-        + radius * 0.7 + clearance;
+      const obstacleR = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + propPad;
       if (segmentHitsCircle(x, y, ex, ey, pr.x, pr.y, obstacleR)) return false;
     }
     return true;
@@ -2080,18 +2104,131 @@ export class Game {
     p.stepPhase += moved * 0.06;
   }
 
-  // Занято ли место: та же геометрия, что в _collideEntity (деревья, стены, сундуки).
+  /**
+   * Uniform-grid broad phase for immutable map obstacles. Exact collision and
+   * ray tests still decide the result; this only avoids scanning the whole
+   * island for every bot steering/visibility probe.
+   */
+  _staticObstacleIndex() {
+    const cached = this._staticObstacleIndexCache;
+    if (cached && cached.walls === this.buildingWalls && cached.props === this.props
+      && cached.chests === this.chests && cached.wallCount === this.buildingWalls.length
+      && cached.propCount === this.props.length && cached.chestCount === this.chests.length) return cached;
+
+    const cell = STATIC_OBSTACLE_CELL;
+    const cols = Math.ceil(MAP_W / cell);
+    const rows = Math.ceil(MAP_H / cell);
+    const cells = new Map();
+    const insert = (kind, id, left, top, right, bottom) => {
+      if (right < 0 || bottom < 0 || left > MAP_W || top > MAP_H) return;
+      const minX = clamp(Math.floor(left / cell), 0, cols - 1);
+      const maxX = clamp(Math.floor(right / cell), 0, cols - 1);
+      const minY = clamp(Math.floor(top / cell), 0, rows - 1);
+      const maxY = clamp(Math.floor(bottom / cell), 0, rows - 1);
+      for (let cy = minY; cy <= maxY; cy++) {
+        for (let cx = minX; cx <= maxX; cx++) {
+          const key = cy * cols + cx;
+          let bucket = cells.get(key);
+          if (!bucket) {
+            bucket = { walls: [], props: [], chests: [] };
+            cells.set(key, bucket);
+          }
+          bucket[kind].push(id);
+        }
+      }
+    };
+
+    for (let i = 0; i < this.buildingWalls.length; i++) {
+      const wall = this.buildingWalls[i];
+      insert('walls', i, wall.x, wall.y, wall.x + wall.w, wall.y + wall.h);
+    }
+    for (let i = 0; i < this.props.length; i++) {
+      const prop = this.props[i];
+      insert('props', i, prop.x - prop.r, prop.y - prop.r, prop.x + prop.r, prop.y + prop.r);
+    }
+    for (let i = 0; i < this.chests.length; i++) {
+      const chest = this.chests[i];
+      const rect = chest.rect || { x: chest.x - 18, y: chest.y - 18, w: 36, h: 36 };
+      insert('chests', i, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+    }
+
+    const index = {
+      cell, cols, rows, cells,
+      walls: this.buildingWalls,
+      props: this.props,
+      chests: this.chests,
+      wallCount: this.buildingWalls.length,
+      propCount: this.props.length,
+      chestCount: this.chests.length,
+      stamps: {
+        walls: new Uint32Array(this.buildingWalls.length),
+        props: new Uint32Array(this.props.length),
+        chests: new Uint32Array(this.chests.length),
+      },
+      buffers: { walls: [], props: [], chests: [] },
+      queryStamp: 0,
+    };
+    this._staticObstacleIndexCache = index;
+    return index;
+  }
+
+  /** Return unique source indices in an AABB using a reusable per-type buffer. */
+  _staticObstacleCandidates(kind, minX, minY, maxX, maxY) {
+    const index = this._staticObstacleIndex();
+    const buffer = index.buffers[kind];
+    buffer.length = 0;
+    if (maxX < 0 || maxY < 0 || minX > MAP_W || minY > MAP_H) return buffer;
+
+    const x0 = clamp(Math.floor(minX / index.cell), 0, index.cols - 1);
+    const x1 = clamp(Math.floor(maxX / index.cell), 0, index.cols - 1);
+    const y0 = clamp(Math.floor(minY / index.cell), 0, index.rows - 1);
+    const y1 = clamp(Math.floor(maxY / index.cell), 0, index.rows - 1);
+    if (x0 > x1 || y0 > y1) return buffer;
+
+    index.queryStamp = (index.queryStamp + 1) >>> 0;
+    if (index.queryStamp === 0) {
+      index.stamps.walls.fill(0);
+      index.stamps.props.fill(0);
+      index.stamps.chests.fill(0);
+      index.queryStamp = 1;
+    }
+    const stamp = index.queryStamp;
+    const seen = index.stamps[kind];
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const bucket = index.cells.get(cy * index.cols + cx);
+        if (!bucket) continue;
+        for (const id of bucket[kind]) {
+          if (seen[id] === stamp) continue;
+          seen[id] = stamp;
+          buffer.push(id);
+        }
+      }
+    }
+    // Preserve the original collision-resolution order for overlapping objects.
+    buffer.sort(compareObstacleIndex);
+    return buffer;
+  }
+
+  // Занято ли место: та же геометрия, что и в _collideEntity.
   _blocked(x, y, r) {
-    for (const pr of this.props) {
+    const propIds = this._staticObstacleCandidates('props', x - r * 0.7, y - r * 0.7,
+      x + r * 0.7, y + r * 0.7);
+    for (const id of propIds) {
+      const pr = this.props[id];
       if (pr.hp <= 0) continue;
       const min = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + r * 0.7;
       if (dist(x, y, pr.x, pr.y) < min) return true;
     }
-    for (const w of this.buildingWalls) {
-      if (circleHitsRect(x, y, r, w)) return true;
+    const wallIds = this._staticObstacleCandidates('walls', x - r, y - r, x + r, y + r);
+    for (const id of wallIds) {
+      if (circleHitsRect(x, y, r, this.buildingWalls[id])) return true;
     }
-    for (const c of this.chests) {
-      if (circleHitsRect(x, y, r, c.rect)) return true;
+    const chestIds = this._staticObstacleCandidates('chests', x - r, y - r, x + r, y + r);
+    for (const id of chestIds) {
+      const chest = this.chests[id];
+      const rect = chest.rect || { x: chest.x - 18, y: chest.y - 18, w: 36, h: 36 };
+      if (circleHitsRect(x, y, r, rect)) return true;
     }
     for (const bl of this.builds.blocksAt(x, y, r)) {
       if (circleHitsRect(x, y, r, bl.rect)) return true;
@@ -2100,24 +2237,35 @@ export class Game {
   }
 
   _collideEntity(p) {
-    // props
-    for (const pr of this.props) {
+    // Keep source order: resolving one overlap can move the actor into another.
+    const propIds = this._staticObstacleCandidates('props', p.x - p.r - 40, p.y - p.r - 40,
+      p.x + p.r + 40, p.y + p.r + 40);
+    for (const id of propIds) {
+      const pr = this.props[id];
       if (pr.hp <= 0) continue;
       const d = dist(p.x, p.y, pr.x, pr.y);
       const min = pr.r * (pr.kind === 'tree' ? 0.55 : 0.9) + p.r * 0.7;
-      if (d < min && d > 0.001) {
-        const push = min - d;
-        p.x += ((p.x - pr.x) / d) * push;
-        p.y += ((p.y - pr.y) / d) * push;
+      if (d < min) {
+        // Точное совпадение центров тоже должно разруливаться, а не оставлять актёра в коллайдере.
+        const nx = d > 0.001 ? (p.x - pr.x) / d : Math.cos((p.id ?? 0) * 2.399963229728653);
+        const ny = d > 0.001 ? (p.y - pr.y) / d : Math.sin((p.id ?? 0) * 2.399963229728653);
+        const push = min - d + (d <= 0.001 ? 0.001 : 0);
+        p.x += nx * push;
+        p.y += ny * push;
       }
     }
     // buildings
-    for (const w of this.buildingWalls) {
-      resolveCircleRect(p, w);
+    const wallIds = this._staticObstacleCandidates('walls', p.x - p.r - 40, p.y - p.r - 40,
+      p.x + p.r + 40, p.y + p.r + 40);
+    for (const id of wallIds) {
+      resolveCircleRect(p, this.buildingWalls[id]);
     }
     // chests
-    for (const c of this.chests) {
-      resolveCircleRect(p, c.rect);
+    const chestIds = this._staticObstacleCandidates('chests', p.x - p.r - 40, p.y - p.r - 40,
+      p.x + p.r + 40, p.y + p.r + 40);
+    for (const id of chestIds) {
+      const chest = this.chests[id];
+      resolveCircleRect(p, chest.rect || { x: chest.x - 18, y: chest.y - 18, w: 36, h: 36 });
     }
     // player builds
     for (const b of this.builds.blocksAt(p.x, p.y, p.r)) {

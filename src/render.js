@@ -7,6 +7,7 @@ import { STORM_PHASES } from './game.js';
 import { ITEMS } from './weapons.js';
 import { BATTLE_HERO, heroPalette, skinById } from './skins.js';
 import { drawWeaponSprite } from './weapon-model.js';
+import { interpolateRenderAngle, interpolateRenderValue } from './render-interpolation.js';
 
 const GROUND_SCALE = 0.5;
 const BATTLE_HERO_CACHE = new Map();
@@ -104,6 +105,9 @@ export class Renderer {
     this.vw = 0;
     this.vh = 0;
     this.time = 0;
+    this.renderAlpha = 1;
+    this.renderCamera = { x: 0, y: 0, shake: 0, zoom: 1 };
+    this.renderStorm = {};
   }
 
   /** Настройки графики: плотность пикселей и количество частиц. */
@@ -485,7 +489,20 @@ export class Renderer {
   }
 
   draw(game, dt, touch) {
-    this.time = game.time;
+    this.renderAlpha = clamp(Number.isFinite(game.renderAlpha) ? game.renderAlpha : 1, 0, 1);
+    this.time = Number.isFinite(game.renderTime) ? game.renderTime : game.time;
+    Object.assign(this.renderCamera, game.camera);
+    this.renderCamera.x = interpolateRenderValue(game.camera, 'x', this.renderAlpha);
+    this.renderCamera.y = interpolateRenderValue(game.camera, 'y', this.renderAlpha);
+    if (game.storm) {
+      this.renderStorm ||= {};
+      Object.assign(this.renderStorm, game.storm);
+      for (const field of ['x', 'y', 'r', 'timer', 'shrinkT']) {
+        this.renderStorm[field] = interpolateRenderValue(game.storm, field, this.renderAlpha);
+      }
+    } else {
+      this.renderStorm = null;
+    }
     // Раскладку HUD выбираем по режиму управления, а не только по ширине окна:
     // телефон в ландшафте (844×390) — всё ещё тач, но vw > 700.
     this.touchMode = !!game.touchMode;
@@ -500,10 +517,10 @@ export class Renderer {
     game.viewW = this.vw;
     game.viewH = this.vh;
 
-    const shakeX = (Math.random() - 0.5) * game.camera.shake;
-    const shakeY = (Math.random() - 0.5) * game.camera.shake;
-    const camX = game.camera.x + shakeX;
-    const camY = game.camera.y + shakeY;
+    const shakeX = (Math.random() - 0.5) * this.renderCamera.shake;
+    const shakeY = (Math.random() - 0.5) * this.renderCamera.shake;
+    const camX = this.renderCamera.x + shakeX;
+    const camY = this.renderCamera.y + shakeY;
 
     ctx.save();
     ctx.translate(this.vw / 2, this.vh / 2);
@@ -574,13 +591,13 @@ export class Renderer {
     this._drawPlayers(ctx, game, view);
 
     // depth pass: props south of the player sit in front of them
-    this._drawProps(ctx, game, view, game.player.y);
+    this._drawProps(ctx, game, view, interpolateRenderValue(game.player, 'y', this.renderAlpha));
 
     // bullets + particles
-    game.bullets.draw(ctx, game.camera, { hitMarkers: this.hitMarkers });
-    game.particles.drawWaves(ctx);
-    game.particles.draw(ctx);
-    if (this.damageNumbers !== false) game.particles.drawTexts(ctx);
+    game.bullets.draw(ctx, this.renderCamera, { hitMarkers: this.hitMarkers, alpha: this.renderAlpha });
+    game.particles.drawWaves(ctx, this.renderAlpha);
+    game.particles.draw(ctx, this.renderAlpha);
+    if (this.damageNumbers !== false) game.particles.drawTexts(ctx, this.renderAlpha);
 
     // storm
     this._drawStorm(ctx, game, view);
@@ -647,7 +664,7 @@ export class Renderer {
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, w, h);
     // 4. шторм: фиолетовая дымка только по краям кадра
-    const st = game.storm;
+    const st = this.renderStorm || game.storm;
     if (st && st.state === 'shrink') {
       const storm = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35,
         w / 2, h / 2, Math.max(w, h) * 0.8);
@@ -1588,20 +1605,46 @@ export class Renderer {
   }
 
   _drawPlayers(ctx, game, view) {
+    const alpha = this.renderAlpha;
     const list = game.players
-      .filter((p) => p.alive && p.x + 40 > view.x && p.x - 40 < view.x + view.w && p.y + 40 > view.y && p.y - 40 < view.y + view.h)
-      .sort((a, b) => a.y - b.y);
+      .filter((p) => {
+        const x = interpolateRenderValue(p, 'x', alpha);
+        const y = interpolateRenderValue(p, 'y', alpha);
+        return p.alive && x + 40 > view.x && x - 40 < view.x + view.w
+          && y + 40 > view.y && y - 40 < view.y + view.h;
+      })
+      .sort((a, b) => interpolateRenderValue(a, 'y', alpha) - interpolateRenderValue(b, 'y', alpha));
 
     for (const p of list) {
       const isYou = p === game.player;
+      const x = interpolateRenderValue(p, 'x', alpha);
+      const y = interpolateRenderValue(p, 'y', alpha);
+      const angle = interpolateRenderAngle(p, alpha);
+      const stepPhase = interpolateRenderValue(p, 'stepPhase', alpha);
       const walking = p.walking ?? p.moving;
-      const bob = Math.sin(p.stepPhase * 2) * (walking ? 0.8 : 0);
+      const hero = battleHeroSprite(p.skinId);
+      const walkPhase = ((Number(stepPhase) || 0) % TAU + TAU) % TAU;
+      const walkIndex = walking && hero.walkCount
+        ? Math.floor((walkPhase / TAU) * hero.walkCount) : -1;
+      const frameIndex = walkIndex < 0 ? 0 : walkIndex + 1;
+      const spriteH = p.r * 2.8;
+      const spriteScale = spriteH / BATTLE_HERO.rows;
+      const spriteW = spriteH * BATTLE_HERO.cols / BATTLE_HERO.rows;
+      const pivotX = (BATTLE_HERO.pivot?.x ?? BATTLE_HERO.cols / 2) * spriteScale;
+      const pivotY = (BATTLE_HERO.pivot?.y ?? BATTLE_HERO.rows) * spriteScale;
+      const spriteBox = [-spriteW / 2, -spriteH / 2, spriteW, spriteH];
+      const facingLeft = Math.cos(angle) < -1e-6;
+      const footLocalX = (pivotX - spriteW / 2) * (facingLeft ? -1 : 1);
+      const footLocalY = pivotY - spriteH / 2;
+      const footX = footLocalX;
+      const footY = footLocalY;
       ctx.save();
-      ctx.translate(p.x, p.y + bob);
+      // Корпус остаётся вертикальным над коллизией; pivot держит тень у ног.
+      ctx.translate(x, y);
 
-      // мягкая тень: радиальный градиент вместо жёсткого эллипса
+      // мягкая тень под фактической точкой контакта ступней
       ctx.save();
-      ctx.translate(3, 13);
+      ctx.translate(footX, footY);
       ctx.scale(1, 0.46);
       const sh = ctx.createRadialGradient(0, 0, 2, 0, 0, 20);
       sh.addColorStop(0, 'rgba(8,16,10,0.34)');
@@ -1667,19 +1710,12 @@ export class Renderer {
         ctx.restore();
       }
 
-      // Боец разворачивается вслед за прицелом; кадр шага берётся из общего атласа.
-      const hero = battleHeroSprite(p.skinId);
-      const walkPhase = ((Number(p.stepPhase) || 0) % TAU + TAU) % TAU;
-      const walkIndex = walking && hero.walkCount
-        ? Math.floor((walkPhase / TAU) * hero.walkCount) : -1;
-      const frameIndex = walkIndex < 0 ? 0 : walkIndex + 1;
-      const spriteH = p.r * 2.8;
-      const spriteW = spriteH * BATTLE_HERO.cols / BATTLE_HERO.rows;
-      const spriteBox = [-spriteW / 2, -spriteH / 2, spriteW, spriteH];
+      // Исходный боевой спрайт всегда стоит вертикально: голова сверху, ноги снизу.
+      // Влево он смотрит зеркально, но никогда не ложится при повороте к прицелу.
       const sourceX = frameIndex * BATTLE_HERO.cols;
       const smoothing = ctx.imageSmoothingEnabled;
       ctx.save();
-      ctx.rotate(p.angle + Math.PI / 2);
+      if (facingLeft) ctx.scale(-1, 1);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(hero.body, sourceX, 0, BATTLE_HERO.cols, BATTLE_HERO.rows, ...spriteBox);
       if (p.hurtT > 0) {
@@ -1689,12 +1725,12 @@ export class Renderer {
       ctx.imageSmoothingEnabled = smoothing;
       ctx.restore();
 
-      // Оружие лежит поверх спрайта и следует тому же углу прицеливания.
+      // Оружие лежит поверх корпуса и отдельно следует за прицелом.
       const w = p.weapon;
       if (w) {
         const st = w.stats;
         ctx.save();
-        ctx.rotate(p.angle);
+        ctx.rotate(angle);
         ctx.translate(st.sx - (p.reloading ? 4 : 0), st.sy - 1);
         drawWeaponSprite(ctx, w, -6, 0, st.len + 6);
         ctx.restore();
@@ -1704,7 +1740,7 @@ export class Renderer {
       if (!p.buildMode && p.picking === 'pickaxe' && !p.isBot) {
         const swing = p.swingT > 0 ? Math.sin((1 - p.swingT) * Math.PI) * 0.7 : 0;
         ctx.save();
-        ctx.rotate(p.angle);
+        ctx.rotate(angle);
         ctx.translate(24, 0);
         ctx.rotate(swing - 0.2);
         ctx.strokeStyle = '#8a5a33';
@@ -1773,7 +1809,7 @@ export class Renderer {
   }
 
   _drawStorm(ctx, game, view) {
-    const s = game.storm;
+    const s = this.renderStorm || game.storm;
     ctx.save();
     // Тренировка: шторм не активен — вместо фиолетовой заливки только спокойный контур.
     if ((game.modePreset?.stormScale ?? 1) === 0) {
@@ -1846,7 +1882,7 @@ export class Renderer {
   _drawTopBar(ctx, game) {
     const hud = this._hudTop();
     const p = game.player;
-    const s = game.storm;
+    const s = this.renderStorm || game.storm;
     const inStorm = s.state === 'shrink';
     const phase = STORM_PHASES[Math.min(s.phase, STORM_PHASES.length - 1)];
     const k = inStorm
@@ -2185,7 +2221,7 @@ export class Renderer {
     // storm: зона вне круга затенена, сами круги обведены и ОБРЕЗАНЫ по
     // миникарте — раньше большие радиусы выходили за неё и рисовали дугу
     // через весь экран (белая «орбита» вокруг карты)
-    const s = game.storm;
+    const s = this.renderStorm || game.storm;
     ctx.save();
     roundRect(ctx, x, y, size, size, 8);
     ctx.clip();
@@ -2217,10 +2253,13 @@ export class Renderer {
 
     // player arrow
     const p = game.player;
+    const px = interpolateRenderValue(p, 'x', this.renderAlpha);
+    const py = interpolateRenderValue(p, 'y', this.renderAlpha);
+    const angle = interpolateRenderAngle(p, this.renderAlpha);
     if (p.alive) {
       ctx.save();
-      ctx.translate(x + p.x * scale, y + p.y * scale);
-      ctx.rotate(p.angle);
+      ctx.translate(x + px * scale, y + py * scale);
+      ctx.rotate(angle);
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.moveTo(7, 0);
@@ -2238,7 +2277,7 @@ export class Renderer {
     // zone name
     let nearest = null, nd = Infinity;
     for (const z of game.map.zones) {
-      const d = Math.hypot(z.x - p.x, z.y - p.y);
+      const d = Math.hypot(z.x - px, z.y - py);
       if (d < nd) { nd = d; nearest = z; }
     }
     if (nearest) {
@@ -2505,6 +2544,14 @@ export class Renderer {
     ctx.restore();
   }
 
+  _worldToScreen(game, x, y) {
+    const scale = game.scale || 1;
+    return {
+      x: (x - this.renderCamera.x) * scale + this.vw / 2,
+      y: (y - this.renderCamera.y) * scale + this.vh / 2,
+    };
+  }
+
   _drawCrosshair(ctx, game) {
     const p = game.player;
     if (!p || !p.alive) return;
@@ -2512,9 +2559,12 @@ export class Renderer {
     let mx = game.input?.mouse.x ?? this.vw / 2;
     let my = game.input?.mouse.y ?? this.vh / 2;
     if (game.touchAimAngle != null) {
-      const s = game.worldToScreen(
-        p.x + Math.cos(game.touchAimAngle) * 230,
-        p.y + Math.sin(game.touchAimAngle) * 230,
+      const x = interpolateRenderValue(p, 'x', this.renderAlpha);
+      const y = interpolateRenderValue(p, 'y', this.renderAlpha);
+      const s = this._worldToScreen(
+        game,
+        x + Math.cos(game.touchAimAngle) * 230,
+        y + Math.sin(game.touchAimAngle) * 230,
       );
       mx = s.x;
       my = s.y;

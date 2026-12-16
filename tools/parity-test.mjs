@@ -58,9 +58,22 @@ const desktopSource = readText('desktop/game.py');
 check(webRenderSource.includes('const spriteH = p.r * 2.8')
   && desktopSource.includes('a.r * 2.8'),
   'боевой герой увеличен одинаково в вебе и на ПК');
-check(webRenderSource.includes('ctx.rotate(p.angle + Math.PI / 2)')
-  && desktopSource.includes('pygame.transform.rotate(body, -q - 90)'),
-  'корпус боевого героя поворачивается вслед за прицелом на обеих платформах');
+const webActorRender = webRenderSource.slice(
+  webRenderSource.indexOf('  _drawPlayers('), webRenderSource.indexOf('  _drawStorm('));
+const desktopActorRender = desktopSource.slice(
+  desktopSource.indexOf('    def draw_actor('), desktopSource.indexOf('    def draw_actors('));
+check(webActorRender.includes('ctx.drawImage(hero.body')
+  && webActorRender.includes('if (facingLeft) ctx.scale(-1, 1);')
+  && webActorRender.includes('const spriteBox = [-spriteW / 2, -spriteH / 2, spriteW, spriteH];')
+  && webActorRender.includes('ctx.translate(footX, footY);')
+  && webActorRender.includes('ctx.rotate(angle);')
+  && desktopSource.includes('pygame.transform.flip(body, True, False)')
+  && desktopActorRender.includes('self._orient_hero_sprite(body, mask, ang)')
+  && desktopActorRender.includes('self._hero_sprite_layout(oriented, pivot_x, pivot_y, (sx, sy))')
+  && desktopActorRender.includes('self.draw_shadow(foot_x, foot_y')
+  && desktopActorRender.includes('self.screen.blit(oriented, body_anchor)')
+  && desktopActorRender.includes('wx, wy = sx + fx * reach, sy + fy * reach'),
+  'корпус остаётся вертикальным, ступни стоят на земле, оружие следует за прицелом на обеих платформах');
 check(webGameSource.includes("input.hit('KeyG')") && webGameSource.includes("input.hit('KeyH')"),
   'веб: аптечка и щит используются клавишами G/H');
 check(desktopSource.includes('pygame.K_g') && desktopSource.includes('pygame.K_h'),
@@ -124,6 +137,10 @@ check(BATTLE_HERO.cols === 24 && BATTLE_HERO.rows === 34
 check(BATTLE_HERO.walk?.length === 4
   && BATTLE_HERO.walk.every((frame) => frame.length === 34 && frame.every((r) => r.length === 24)),
   'боевой герой: четыре кадра ходьбы 24×34');
+check(JSON.stringify(BATTLE_HERO.pivot) === JSON.stringify(data.battleHero.pivot)
+  && BATTLE_HERO.pivot.x === BATTLE_HERO.cols / 2
+  && BATTLE_HERO.pivot.y > BATTLE_HERO.rows / 2,
+  'боевой герой: общий pivot задан в точке опоры ступней');
 check(new Set(BATTLE_HERO.walk?.map((frame) => frame.join('')) || []).size >= 3,
   'боевой герой: кадры ходьбы содержат разные шаги');
 check(battleFrames.every((frame) => frame.every((r) => [...r].every((ch) =>
@@ -158,6 +175,7 @@ print(json.dumps({
   "battle_hero": {
     "cols": m.BATTLE_HERO.get("cols"),
     "rows": m.BATTLE_HERO.get("rows"),
+    "pivot": m.BATTLE_HERO.get("pivot"),
     "idle_valid": len(m.BATTLE_HERO.get("idle") or []) == m.BATTLE_HERO.get("rows")
       and all(len(row) == m.BATTLE_HERO.get("cols") for row in (m.BATTLE_HERO.get("idle") or [])),
     "walk_count": len(m.BATTLE_HERO.get("walk") or []),
@@ -207,6 +225,8 @@ if (pyOut) {
   check(py.battle_hero.cols === 24 && py.battle_hero.rows === 34
     && py.battle_hero.idle_valid && py.battle_hero.walk_count === 4 && py.battle_hero.walk_valid,
   'десктоп: боевой idle и четыре кадра ходьбы корректно загружаются');
+  check(JSON.stringify(py.battle_hero.pivot) === JSON.stringify(data.battleHero.pivot),
+    'десктоп: pivot ступней совпадает с общими данными');
   check(py.default_skin === 'crimson', 'десктоп: скин по умолчанию совпадает', py.default_skin);
 }
 

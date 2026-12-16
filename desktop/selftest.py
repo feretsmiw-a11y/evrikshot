@@ -127,6 +127,50 @@ def test_building() -> None:
           f"игрок x={p.x:.0f}, левый край стены x={wall_left}, сдвиг {p.x - before:.0f} px")
 
 
+def test_movement_collisions() -> None:
+    """Проверить упор в стены с четырёх сторон и нулевое расстояние до пропа."""
+    print("движение и коллизии:")
+    g = G.Game(seed=29)
+    g.start()
+    p = g.player
+    g.players = [p]
+    g.alive_count = 1
+    g.world.props, g.world.prop_grid = [], {}
+    g.world.chests = []
+    g.world.walls, g.world.wall_grid = [], {}
+    g.builds.clear()
+    bx, by = 1700.0, 1700.0
+
+    cases = [
+        ("вправо", (1.0, 0.0), (bx + 80, by - 200, 14, 400), lambda: p.x <= bx + 80 - p.r + 0.01),
+        ("влево", (-1.0, 0.0), (bx - 94, by - 200, 14, 400), lambda: p.x >= bx - 94 + 14 + p.r - 0.01),
+        ("вниз", (0.0, 1.0), (bx - 200, by + 80, 400, 14), lambda: p.y <= by + 80 - p.r + 0.01),
+        ("вверх", (0.0, -1.0), (bx - 200, by - 94, 400, 14), lambda: p.y >= by - 94 + 14 + p.r - 0.01),
+    ]
+    for name, direction, wall, clear_side in cases:
+        g.world.walls = [wall]
+        g.world.wall_grid = {}
+        wx, wy, ww, wh = wall
+        for gy in range(int(wy // G.CELL), int((wy + wh) // G.CELL) + 1):
+            for gx in range(int(wx // G.CELL), int((wx + ww) // G.CELL) + 1):
+                g.world.wall_grid.setdefault((gx, gy), []).append(wall)
+        p.x, p.y = bx, by
+        p.vx, p.vy = direction[0] * 320, direction[1] * 320
+        p.stuck_t = 0.0
+        for _ in range(60):
+            g.move_actor(p, 1 / 60, g.world.walls)
+        check(f"стена удерживает движение {name}", clear_side(), f"{p.x:.1f}, {p.y:.1f}")
+
+    g.world.walls, g.world.wall_grid = [], {}
+    prop = G.Prop(bx, by, 30, "tree", (20, 30, 40), 90, 90)
+    g.world.props = [prop]
+    g.world.prop_grid = {(int(bx // G.CELL), int(by // G.CELL)): [prop]}
+    p.x, p.y = bx, by
+    g.collide(p)
+    check("совпадение центра с деревом выталкивает актора", not g.body_blocked(p.x, p.y, p.r),
+          f"смещение {G.dist(bx, by, p.x, p.y):.2f} px")
+
+
 def test_combat_and_storm() -> None:
     print("бой и шторм:")
     g = G.Game(seed=3)
@@ -458,6 +502,62 @@ def test_render() -> None:
         inp["place"] = False
         cam.follow(p, 1 / 60, g.shake)
         view.draw(g, cam, (700, 300))
+
+    body, mask = view._actor_hero_sprite(p)
+    angles = [i * math.tau / 8 for i in range(8)]
+    anchor = (700.0, 300.0)
+    center_errors = []
+    pivot_errors = []
+    oriented_sizes = set()
+    cardinal_sizes = []
+    facing_checks = []
+    marker = pygame.Surface(body.get_size(), pygame.SRCALPHA)
+    pivot_data = G.BATTLE_HERO.get("pivot", {"x": 12, "y": 29})
+    foot = (round(pivot_data["x"] * body.get_width() / G.BATTLE_HERO["cols"]),
+            round(pivot_data["y"] * body.get_height() / G.BATTLE_HERO["rows"]))
+    head = (body.get_width() // 2, 3)
+    pygame.draw.circle(marker, (255, 0, 0, 255), head, 1)
+    pygame.draw.circle(marker, (0, 255, 0, 255), foot, 1)
+    marker_mask = marker.copy()
+    vertical_errors = []
+    head_above_feet = []
+    for angle in angles:
+        oriented, oriented_mask, pivot_x, pivot_y = view._orient_hero_sprite(body, mask, angle)
+        facing_left = math.cos(angle) < -1e-6
+        facing_checks.append((facing_left, oriented is not body))
+        body_rect, foot_screen = view._hero_sprite_layout(oriented, pivot_x, pivot_y, anchor)
+        center_errors.append(math.hypot(body_rect.centerx - anchor[0], body_rect.centery - anchor[1]))
+        source_pivot_x = pivot_data["x"] * body.get_width() / G.BATTLE_HERO["cols"]
+        source_pivot_y = pivot_data["y"] * body.get_height() / G.BATTLE_HERO["rows"]
+        expected_pivot_x = body.get_width() - source_pivot_x if facing_left else source_pivot_x
+        expected_foot = (round(anchor[0] + expected_pivot_x - body.get_width() / 2),
+                         round(anchor[1] + source_pivot_y - body.get_height() / 2))
+        pivot_errors.append(math.hypot(foot_screen[0] - expected_foot[0], foot_screen[1] - expected_foot[1]))
+        oriented_sizes.add(oriented.get_size())
+        if angle in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
+            cardinal_sizes.append(oriented.get_size())
+        check("маска урона зеркалится вместе с корпусом", oriented_mask.get_size() == oriented.get_size())
+        marker_oriented, _, _, _ = view._orient_hero_sprite(marker, marker_mask, angle)
+        red = [(x, y) for y in range(marker_oriented.get_height()) for x in range(marker_oriented.get_width())
+               if marker_oriented.get_at((x, y)).r > 200 and marker_oriented.get_at((x, y)).g < 50]
+        green = [(x, y) for y in range(marker_oriented.get_height()) for x in range(marker_oriented.get_width())
+                 if marker_oriented.get_at((x, y)).g > 200 and marker_oriented.get_at((x, y)).r < 50]
+        red_center = (sum(x for x, _ in red) / len(red), sum(y for _, y in red) / len(red)) if red else (0, 0)
+        green_center = (sum(x for x, _ in green) / len(green), sum(y for _, y in green) / len(green)) if green else (0, 0)
+        vx, vy = red_center[0] - green_center[0], red_center[1] - green_center[1]
+        vertical_errors.append(abs(vx))
+        head_above_feet.append(-vy)
+    expected_cardinals = [body.get_size()] * 4
+    check("корпус и hit-flash сохраняют исходные вертикальные размеры во всех направлениях",
+          len(oriented_sizes) == 1 and cardinal_sizes == expected_cardinals)
+    check("голова остаётся сверху, ноги снизу при любом прицеле",
+          max(vertical_errors, default=99) <= 4.0 and min(head_above_feet, default=-1) > 0,
+          f"макс. поперечное отклонение {max(vertical_errors, default=99):.2f} px")
+    check("корпус зеркалится только при взгляде влево", all(left == flipped for left, flipped in facing_checks))
+    check("корпус центрирован над коллизией", max(center_errors, default=1) <= 0.72,
+          f"макс. смещение центра {max(center_errors, default=1):.3f} px")
+    check("тень остаётся непосредственно под ступнями", max(pivot_errors, default=99) <= 1.5,
+          f"макс. ошибка pivot {max(pivot_errors, default=99):.3f} px")
     check("кадр рисуется без ошибок", True)
     check("слои графики: пост-обработка и bloom",
           all(hasattr(view, n) for n in ("_atmos", "_dust", "_bloom", "_cloud_tile")))
@@ -1362,7 +1462,7 @@ def test_bot_pathing() -> None:
     check("маршруты состоят только из физически свободных узлов и рёбер", bad == 0 and tried >= 4,
           f"{bad} плохих из {tried}")
 
-    # 28 px сетка всё ещё должна находить путь через дверной проём 54 px.
+    # 36 px сетка всё ещё должна находить путь через дверной проём 54 px.
     gd = G.Game(seed=10)
     gd.start()
     house = next((h for h in gd.world.buildings[:4]
@@ -1529,6 +1629,43 @@ def test_bots_navigation() -> None:
           all(not (wall[0] < x < wall[0] + wall[2] and wall[1] < y < wall[1] + wall[3]) for x, y in path))
     check("навигация возвращает конечный угол", isinstance(g.navigate(b, b.x + 300, b.y + 40, 1 / 60), float))
 
+    # Валидный маршрут перепроверяется по коллизиям, но не пересчитывается
+    # каждый кадр, пока цель и маршрут не изменились.
+    route_game = G.Game(seed=19)
+    route_game.start()
+    route_bot = next(a for a in route_game.players if a.is_bot)
+    route_world = route_game.world
+    route_world.props, route_world.prop_grid = [], {}
+    route_world.walls, route_world.wall_grid = [], {}
+    route_world.chests = []
+    route_game.builds.clear()
+    route_game._walk_cache.clear()
+    route_game._nav_walk_cache.clear()
+    route_game._nav_point_cache.clear()
+    route_game._nav_edge_cache.clear()
+    route_game._nav_neighbor_cache.clear()
+    route_bot.x, route_bot.y = 500.0, 600.0
+    route_bot.vx = route_bot.vy = 0.0
+    route_goal = (1600.0, 600.0)
+    route_bot.path = route_game.find_path(route_bot.x, route_bot.y, *route_goal)
+    route_bot.path_i, route_bot.path_goal, route_bot.path_t = 0, route_goal, 0.0
+    original_find_path = route_game.find_path
+    route_searches = 0
+
+    def counted_find_path(*args, **kwargs):
+        nonlocal route_searches
+        route_searches += 1
+        return original_find_path(*args, **kwargs)
+
+    route_game.find_path = counted_find_path
+    for _ in range(120):
+        angle = route_game.navigate(route_bot, *route_goal, 1 / 60)
+        route_bot.vx, route_bot.vy = math.cos(angle) * 200, math.sin(angle) * 200
+        route_game.move_actor(route_bot, 1 / 60, route_world.walls)
+    route_game.find_path = original_find_path
+    check("валидный маршрут не перестраивается каждый кадр", route_searches == 0,
+          f"A* запускался {route_searches} раз за 2 c")
+
     # залипание: бот не двигается целую секунду подряд вне боя и вне зоны досягаемости цели
     inp = neutral_input()
     p = g.player
@@ -1671,6 +1808,7 @@ def test_gamedata_parity():
 TESTS = [
     ("мир", test_world),
     ("строительство", test_building),
+    ("движение и коллизии", test_movement_collisions),
     ("бой и шторм", test_combat_and_storm),
     ("HUD", test_hud_layout),
     ("финал матча", test_win_condition),

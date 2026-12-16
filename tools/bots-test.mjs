@@ -317,9 +317,30 @@ function drive(game, bot, goal, frames) {
   console.log('сундук: крышка и две награды получают единый старт анимации');
 }
 
-// 11) Живая катка: бот не должен «стоять» в режиме, где обязан двигаться.
-//    Раньше в шторме он ставил цель внутрь дома и замирал — 600+ таких
-//    залипаний за две минуты. Теперь считаем все залипания и требуем ноль.
+// 11) Выбор точки отхода не должен повторно проверять одну и ту же LOS
+//     между ботом и каждым соперником для всех 12 случайных точек.
+{
+  const { game, bot } = makeWorld();
+  const foes = game.players.filter((p) => p !== bot).slice(0, 4);
+  foes.forEach((foe, i) => {
+    foe.alive = true;
+    foe.x = 1200 + i * 80;
+    foe.y = 1200;
+  });
+  let visibilityChecks = 0;
+  const canSee = game._canSee;
+  game._canSee = () => { visibilityChecks++; return true; };
+  game._botEscapeSpot(bot, 700, { x: 1000, y: 1000 });
+  game._canSee = canSee;
+  if (visibilityChecks !== foes.length) {
+    fail(`точка отхода проверяла видимость ${visibilityChecks} раз для ${foes.length} соперников`);
+  }
+  console.log(`отход бота: ${visibilityChecks} LOS-проверки вместо повторов по каждой точке`);
+}
+
+// 12) Живая катка: бот не должен «стоять» в режиме, где обязан двигаться.
+//     Раньше в шторме он ставил цель внутрь дома и замирал — 600+ таких
+//     залипаний за две минуты. Теперь считаем все залипания и требуем ноль.
 {
   const game = new Game(null);
   game.applyConfig(settings.gameConfig());

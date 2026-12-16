@@ -1,6 +1,7 @@
 // Simple pooled particle system: sparks, debris, blood-less impact puffs, dust.
 
 import { randRange, TAU, randInt } from './utils.js';
+import { interpolateRenderValue } from './render-interpolation.js';
 
 export class Particles {
   constructor(max = 900) {
@@ -30,6 +31,10 @@ export class Particles {
     p.rot = opts.rot ?? 0;
     p.spin = opts.spin ?? 0;
     p.glow = opts.glow ?? false;
+    p.renderPrevX = x;
+    p.renderPrevY = y;
+    p.renderPrevLife = p.life;
+    p.renderPrevRot = p.rot;
     this.active.push(p);
     if (this.active.length > this.max) {
       // recycle oldest
@@ -69,7 +74,7 @@ export class Particles {
   wave(x, y, opts = {}) {
     const life = opts.life ?? 0.38;
     this.waves.push({
-      x, y, life, max: life,
+      x, y, life, max: life, renderPrevLife: life,
       r0: opts.r0 ?? 4,
       r1: opts.r1 ?? 34,
       width: opts.width ?? 2.4,
@@ -79,7 +84,10 @@ export class Particles {
   }
 
   text(x, y, str, color = '#fff', size = 14) {
-    this.texts.push({ x, y, str, color, size, life: 0.9, max: 0.9, vy: -46 });
+    this.texts.push({
+      x, y, str, color, size, life: 0.9, max: 0.9, vy: -46,
+      renderPrevX: x, renderPrevY: y, renderPrevLife: 0.9,
+    });
   }
 
   update(dt) {
@@ -115,11 +123,12 @@ export class Particles {
   }
 
   /** Кольца рисуются до искр: искры летят поверх вспышки. */
-  drawWaves(ctx) {
+  drawWaves(ctx, alpha = 1) {
     if (!this.waves.length) return;
     ctx.save();
     for (const w of this.waves) {
-      const k = 1 - w.life / w.max;            // 0 → 1
+      const life = interpolateRenderValue(w, 'life', alpha);
+      const k = 1 - life / w.max;            // 0 → 1
       const r = w.r0 + (w.r1 - w.r0) * (1 - (1 - k) ** 2); // быстро назад, мягко к концу
       ctx.globalAlpha = (1 - k) ** 1.4;
       ctx.strokeStyle = w.color;
@@ -131,10 +140,14 @@ export class Particles {
     ctx.restore();
   }
 
-  draw(ctx) {
+  draw(ctx, alpha = 1) {
     ctx.save();
     for (const p of this.active) {
-      const k = Math.max(0, p.life / p.max);
+      const x = interpolateRenderValue(p, 'x', alpha);
+      const y = interpolateRenderValue(p, 'y', alpha);
+      const life = interpolateRenderValue(p, 'life', alpha);
+      const rot = interpolateRenderValue(p, 'rot', alpha);
+      const k = Math.max(0, life / p.max);
       ctx.globalAlpha = k;
       ctx.fillStyle = p.color;
       if (p.glow) {
@@ -144,18 +157,18 @@ export class Particles {
       const s = p.size * (0.5 + k * 0.5);
       if (p.shape === 'circle') {
         ctx.beginPath();
-        ctx.arc(p.x, p.y, s, 0, TAU);
+        ctx.arc(x, y, s, 0, TAU);
         ctx.fill();
       } else if (p.shape === 'line') {
         ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
+        ctx.translate(x, y);
+        ctx.rotate(rot);
         ctx.fillRect(-s * 1.6, -s * 0.4, s * 3.2, s * 0.8);
         ctx.restore();
       } else {
         ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
+        ctx.translate(x, y);
+        ctx.rotate(rot);
         ctx.fillRect(-s / 2, -s / 2, s, s);
         ctx.restore();
       }
@@ -163,19 +176,22 @@ export class Particles {
     ctx.restore();
   }
 
-  drawTexts(ctx) {
+  drawTexts(ctx, alpha = 1) {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const t of this.texts) {
-      const k = t.life / t.max;
+      const x = interpolateRenderValue(t, 'x', alpha);
+      const y = interpolateRenderValue(t, 'y', alpha);
+      const life = interpolateRenderValue(t, 'life', alpha);
+      const k = life / t.max;
       ctx.globalAlpha = Math.min(1, k * 1.6);
       ctx.font = `900 ${t.size}px system-ui, sans-serif`;
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-      ctx.strokeText(t.str, t.x, t.y);
+      ctx.strokeText(t.str, x, y);
       ctx.fillStyle = t.color;
-      ctx.fillText(t.str, t.x, t.y);
+      ctx.fillText(t.str, x, y);
     }
     ctx.restore();
   }
