@@ -1,13 +1,10 @@
-// Скины (раскраски) и пиксельный герой лобби.
+// Персонажи каталога и пиксельные спрайты лобби.
 //
 // Единый источник правды — shared/gamedata.json:
-//   • skins и skinCategories — раскраски, категории и стилистические описания;
-//   • hero — пиксельная сетка лобби и заставки, с видимыми ногами в покое;
-//   • battleHero — вертикальный монстр со щупальцами и ногами в idle и ходьбе;
-//     корпус остаётся вертикальным, pivot отмечает опору ног.
-//
-// В игре скин игрока берётся из настроек (settings.skin), боты носят остальные
-// раскраски по кругу — как и раньше.
+//   • skins и skinCategories — каталог уникальных персонажей, их sprite-grid и категории;
+//   • hero/battleHero — безопасные fallback-сетки для старых или неполных данных.
+// Каждый персонаж имеет собственную форму, одежду и аксессуары, а не только другую палитру.
+// Выбранный герой отображается в лобби и бою; боты получают другие образы из каталога.
 
 import DATA from '../shared/gamedata.json' with { type: 'json' };
 import { shade } from './utils.js';
@@ -39,6 +36,22 @@ export function skinPair(id) {
   return [s.main, s.accent];
 }
 
+/** Уникальная idle-сетка выбранного персонажа; старые записи используют общий fallback. */
+export function heroGridForSkin(skinOrId, pose = 0) {
+  const skin = typeof skinOrId === 'string' ? skinById(skinOrId) : skinOrId;
+  const art = skin?.sprite;
+  if (pose > 0 && art?.walk?.[pose - 1]) return art.walk[pose - 1];
+  return art?.idle || HERO.grid;
+}
+
+/** Idle + четыре индивидуальных шага для боя, с fallback на общие кадры. */
+export function heroFramesForSkin(skinOrId) {
+  const skin = typeof skinOrId === 'string' ? skinById(skinOrId) : skinOrId;
+  const art = skin?.sprite;
+  if (art?.idle?.length) return [art.idle, ...(art.walk || [])];
+  return [BATTLE_HERO.idle, ...(BATTLE_HERO.walk || [])];
+}
+
 /** Все персонажи или только персонажи из выбранной категории. */
 export function skinsInCategory(categoryId = 'all') {
   return categoryId === 'all' ? SKIN_LIST : SKIN_LIST.filter((skin) => skin.category === categoryId);
@@ -68,8 +81,9 @@ export function heroSVG(skinId, cls = '') {
   const pal = heroPalette(skin);
   const cols = HERO.cols;
   const rows = HERO.rows;
+  const grid = heroGridForSkin(skin);
   let cells = '';
-  (HERO.grid || []).forEach((row, y) => {
+  (grid || []).forEach((row, y) => {
     let x = 0;
     while (x < row.length) {
       const ch = row[x];

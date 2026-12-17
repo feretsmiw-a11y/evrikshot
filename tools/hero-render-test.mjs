@@ -1,4 +1,4 @@
-// Check that the upright tentacled monster keeps its legs visible at rest,
+// Check that the selected unique character keeps its legs visible at rest,
 // animates them while walking, and aims its weapon independently of travel.
 import assert from 'node:assert/strict';
 
@@ -54,14 +54,18 @@ globalThis.document = { createElement: (tag) => {
 const { Game } = await import('../src/game.js');
 const { Renderer } = await import('../src/render.js');
 const { makeWeapon } = await import('../src/weapons.js');
-const { BATTLE_HERO } = await import('../src/skins.js');
-assert.ok(BATTLE_HERO.idle.slice(0, 9).some((row) => row.includes('W')),
-  'monster eyes and head are in the upper part of the idle pose');
-assert.ok(BATTLE_HERO.idle.slice(25).some((row) => /F.+F/.test(row))
-  && BATTLE_HERO.idle.at(-1).split('').some((ch) => ch !== '.'),
+const { BATTLE_HERO, SKIN_LIST, heroFramesForSkin } = await import('../src/skins.js');
+const defaultFrames = heroFramesForSkin('crimson');
+assert.equal(defaultFrames.length, 5, 'selected character has idle and four walk poses');
+assert.ok(defaultFrames[0].slice(0, 12).some((row) => row.includes('W')),
+  'character face and head are in the upper part of the idle pose');
+assert.ok(defaultFrames[0].slice(25).some((row) => /F.+F/.test(row))
+  && defaultFrames[0].at(-1).split('').some((ch) => ch !== '.'),
 'both standing legs reach the bottom of the idle pose');
-assert.ok(BATTLE_HERO.walk.every((frame) => frame.slice(25).some((row) => row.includes('F'))),
-  'walking frames keep the legs visible below the body');
+assert.ok(defaultFrames.slice(1).every((frame) => frame.slice(25).some((row) => row.includes('F'))),
+  'individual walking frames keep the legs visible below the body');
+assert.equal(new Set(SKIN_LIST.map((skin) => heroFramesForSkin(skin)[0].join(''))).size, 16,
+  'render data contains 16 visually unique characters');
 const game = new Game(null);
 const player = game.player;
 assert.ok(player, 'game has a player');
@@ -100,7 +104,7 @@ for (let i = 0; i < 8; i++) {
 
   const bodyDraw = context.images.find((args) => args.length === 9
     && createdCanvases.includes(args[0]) && args[3] === BATTLE_HERO.cols && args[4] === BATTLE_HERO.rows);
-  assert.ok(bodyDraw, `upright battle monster drawn at aim direction ${i}`);
+  assert.ok(bodyDraw, `upright battle character drawn at aim direction ${i}`);
   const expectedWidth = player.r * 2.8 * BATTLE_HERO.cols / BATTLE_HERO.rows;
   const expectedHeight = player.r * 2.8;
   assert.ok(Math.abs(bodyDraw[7] - expectedWidth) < 1e-9
@@ -127,10 +131,10 @@ assert.ok(player.vx * Math.cos(backpedalAngle) + player.vy * Math.sin(backpedalA
   'test actor is moving opposite to its aim');
 assert.equal(context.rotations.length, 1, 'only the pistol uses an aim transform');
 assert.ok(Math.abs(context.rotations[0] - backpedalAngle) < 1e-9,
-  'pistol tracks the target while the monster stays upright and retreats');
+  'pistol tracks the target while the character stays upright and retreats');
 const walkingBody = context.images.find((args) => args.length === 9
   && createdCanvases.includes(args[0]) && args[3] === BATTLE_HERO.cols && args[4] === BATTLE_HERO.rows);
 assert.ok(walkingBody && walkingBody[1] === BATTLE_HERO.cols,
   'walking selects a limb-motion frame while backpedalling');
 
-console.log('✓ web monster: upright pose, standing and walking legs, separate pistol aim, and backpedalling pass');
+console.log('✓ web characters: unique sprites, upright pose, walking legs, separate pistol aim, and backpedalling pass');

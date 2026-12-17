@@ -72,7 +72,7 @@ check(webActorRender.includes('ctx.drawImage(hero.body')
   && desktopActorRender.includes('self.screen.blit(body, body_rect)')
   && desktopActorRender.includes('ang = a.angle')
   && desktopActorRender.includes('draw_gun_model(self.screen, a.weapon, origin_x, origin_y, ang, model_len, a.skin[0])'),
-  'монстр остаётся вертикальным, оружие отдельно следует прицелу на обеих платформах');
+  'персонаж остаётся вертикальным, оружие отдельно следует прицелу на обеих платформах');
 check(webActorRender.includes('ctx.arc(0, 0, p.r + 5, 0, TAU);')
   && desktopActorRender.includes('tag = self.fonts.tiny.render("ТЫ"')
   && desktopActorRender.indexOf('self.screen.blit(body, body_rect)') < desktopActorRender.indexOf('if a is game.player:'),
@@ -124,7 +124,7 @@ check(JSON.stringify(webRar) === JSON.stringify(dataRar), 'редкости: ц�
 // Скины, категории и герой: shared/gamedata.json — источник для веба и ПК.
 const {
   SKIN_LIST, SKIN_CATEGORIES, SKIN_CATEGORY_BY_ID, SKIN_PAIRS, HERO, BATTLE_HERO,
-  heroPalette, skinById, skinsInCategory,
+  heroFramesForSkin, heroGridForSkin, heroPalette, skinById, skinsInCategory,
 } = await import(join(root, 'src', 'skins.js'));
 const dataSkins = data.skins.map((s) => [s.id, s.name, s.main, s.accent, s.category]);
 const webSkins = SKIN_LIST.map((s) => [s.id, s.name, s.main, s.accent, s.category]);
@@ -155,6 +155,14 @@ check(SKIN_CATEGORIES.every((category) => skinsInCategory(category.id).length > 
   && skinsInCategory(category.id).every((skin) => skin.category === category.id))
   && skinsInCategory('all').length === SKIN_LIST.length,
   'каталог фильтрует персонажей по всем категориям и показывает полный список');
+const webSkinFrames = Object.fromEntries(SKIN_LIST.map((skin) => [skin.id, heroFramesForSkin(skin)]));
+const webSkinIdle = SKIN_LIST.map((skin) => heroGridForSkin(skin).join(''));
+check(webSkinIdle.length === 16 && new Set(webSkinIdle).size === 16
+  && SKIN_LIST.every((skin) => webSkinFrames[skin.id].length === 5
+    && webSkinFrames[skin.id].every((frame) => frame.length === 34 && frame.every((row) => row.length === 24))),
+  'в каталоге 16 разных персонажей с индивидуальными idle-образами и четырьмя кадрами шага');
+check(webSkinFrames[SKIN_LIST[0].id]?.[0]?.every((row) => [...row].every((ch) =>
+  ch === '.' || Object.hasOwn(HERO.palette, ch))), 'в пиксельном арте используется общая палитра');
 check(HERO.cols === 24 && HERO.rows === 34 && HERO.grid.length === 34
   && HERO.grid.every((r) => r.length === 24), 'герой лобби: сетка 24×34');
 check(HERO.grid.every((r) => [...r].every((ch) => ch === '.' || Object.hasOwn(HERO.palette, ch))),
@@ -173,12 +181,12 @@ check(BATTLE_HERO.walk?.length === 4
 check(JSON.stringify(BATTLE_HERO.pivot) === JSON.stringify(data.battleHero.pivot)
   && BATTLE_HERO.pivot.x === BATTLE_HERO.cols / 2
   && BATTLE_HERO.pivot.y === BATTLE_HERO.rows - 2,
-  'боевой монстр: общая точка опоры ходовых ног');
+  'fallback-герой: общая точка опоры ходовых ног');
 check(idleHasLegs
   && BATTLE_HERO.walk.every((frame) => frame.slice(25).some((row) => row.includes('F'))),
-  'боевой монстр: ноги видны в покое и шагают в ходовых кадрах');
+  'fallback-герой: ноги видны в покое и шагают в ходовых кадрах');
 check(new Set(BATTLE_HERO.walk?.map((frame) => frame.join('')) || []).size >= 3,
-  'боевой монстр: кадры ходьбы содержат разные шаги');
+  'fallback-герой: кадры ходьбы содержат разные шаги');
 check(battleFrames.every((frame) => frame.every((r) => [...r].every((ch) =>
   ch === '.' || Object.hasOwn(BATTLE_HERO.palette, ch)))),
   'боевой герой: все символы кадров есть в палитре');
@@ -188,7 +196,7 @@ check(battleFrames.every((frame) => frame.every((r) => [...r].every((ch) =>
   check(pal.M === sk.main && pal.A === sk.accent, 'герой: палитра раскрывает @main и @accent');
   check(pal.K === HERO.palette.K && pal.V === HERO.palette.V
     && pal.T === HERO.palette.T && pal.t === HERO.palette.t && pal.F === HERO.palette.F,
-  'монстр: контрастные щупальца и ходовые ноги используют общую палитру');
+  'fallback-герой: общая палитра задаёт контрастные цвета и ходовые ноги');
 }
 
 // --------------------------------------------------------- 2. настольная
@@ -211,6 +219,7 @@ print(json.dumps({
              "category": s["category"]}
             for s in m.SKIN_LIST],
   "skin_categories": m.SKIN_CATEGORIES,
+  "skin_art": {s["id"]: m.hero_frames_for_skin(s) for s in m.SKIN_LIST},
   "hero_rows": len(m.HERO.get("grid") or []),
   "hero_cols": len((m.HERO.get("grid") or [""])[0]),
   "hero_idle_has_legs": any("F" in row for row in (m.HERO.get("grid") or [])[25:]),
@@ -274,6 +283,8 @@ if (pyOut) {
   check(JSON.stringify(py.rarities) === JSON.stringify(dataRar), 'десктоп: редкости совпадают');
   const pySkins = py.skins.map((s) => [s.id, s.name, s.main, s.accent, s.category]);
   check(JSON.stringify(pySkins) === JSON.stringify(dataSkins), 'десктоп: скины и категории совпадают с gamedata');
+  check(JSON.stringify(py.skin_art) === JSON.stringify(webSkinFrames),
+    'десктоп: индивидуальные персонажи и кадры шага совпадают с вебом');
   check(JSON.stringify(py.skin_categories.map(({ id, name, description }) => [id, name, description]))
     === JSON.stringify(expectedCategories), 'десктоп: десять категорий и описания совпадают');
   check(py.hero_rows === 34 && py.hero_cols === 24 && py.hero_idle_has_legs,

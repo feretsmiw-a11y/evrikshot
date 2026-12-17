@@ -508,12 +508,13 @@ def test_render() -> None:
     p.walking = False
     idle_frame, idle_mask = view._actor_hero_sprite(p)
     idle_bounds = idle_frame.get_bounding_rect()
-    check("боевой idle показывает голову сверху и две ноги до опоры",
-          idle_bounds.top == 0 and idle_bounds.bottom == idle_frame.get_height()
+    player_frames = G.hero_frames_for_skin(G.skin_by_id(p.skin_id))
+    check("выбранный боевой персонаж показывает голову сверху и две ноги до опоры",
+          idle_bounds.top < 4 and idle_bounds.bottom == idle_frame.get_height()
           and any("F" in row and row.find("F") < row.rfind("F")
-                  for row in G.BATTLE_HERO["idle"][25:]))
+                  for row in player_frames[0][25:]))
 
-    # Aim turns the weapon, not the monster: its rendered body stays vertical and unchanged.
+    # Aim turns the weapon, not the character: its rendered body stays vertical and unchanged.
     rotate_calls = []
     original_rotate = pygame.transform.rotate
     pygame.transform.rotate = lambda surf, angle: (rotate_calls.append((surf, angle)),
@@ -529,16 +530,18 @@ def test_render() -> None:
             view.draw_actor(g, cam, p)
     finally:
         pygame.transform.rotate = original_rotate
-    check("монстр остаётся вертикальным при любом угле прицела", centered and not rotate_calls)
+    check("персонаж остаётся вертикальным при любом угле прицела", centered and not rotate_calls)
 
     p.walking = True
     p.step_phase = 0.4
     walk_frame, _ = view._actor_hero_sprite(p)
     walk_bounds = walk_frame.get_bounding_rect()
+    pose_index = 1 + min(len(player_frames) - 2,
+                         int(((p.step_phase % math.tau) / math.tau) * (len(player_frames) - 1)))
     check("ходьба показывает отдельный кадр и ноги ниже корпуса",
           pygame.image.tostring(idle_frame, "RGBA") != pygame.image.tostring(walk_frame, "RGBA")
           and walk_bounds.bottom == walk_frame.get_height()
-          and any("F" in row for row in G.BATTLE_HERO["walk"][0][25:]))
+          and any("F" in row for row in player_frames[pose_index][25:]))
 
     backpedal_angle = math.pi
     p.angle = backpedal_angle
@@ -1186,6 +1189,16 @@ def test_menu_layout() -> None:
           len(G.HERO.get("grid") or []) == 34 and all(len(r) == 24 for r in G.HERO["grid"])
           and any("F" in row for row in G.HERO["grid"][25:]),
           f"{len(G.HERO.get('grid') or [])} строк")
+    skin_grids = [G.hero_grid_for_skin(G.skin_by_id(skin_id)) for skin_id in skin_ids]
+    skin_frames = [G.hero_frames_for_skin(G.skin_by_id(skin_id)) for skin_id in skin_ids]
+    unique_sprite_count = len({"".join(grid) for grid in skin_grids})
+    check("все 16 персонажей имеют разные силуэты и костюмы",
+          len(skin_grids) == 16 and unique_sprite_count == 16,
+          f"уникальных спрайтов {unique_sprite_count} из {len(skin_ids)}")
+    check("каждый персонаж имеет idle и четыре индивидуальных кадра ходьбы",
+          all(len(frames) == 5 and all(len(frame) == 34 and all(len(row) == 24 for row in frame)
+                                       for frame in frames)
+              for frames in skin_frames))
     for key, rect in layout["skins"].items():
         x, y = rect.center
         check(f"клик по скину {key}", G.menu_hit(x, y) == ("skin", key), str(G.menu_hit(x, y)))

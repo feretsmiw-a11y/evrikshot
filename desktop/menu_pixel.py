@@ -776,9 +776,9 @@ def _hero_sprite(skin_id: str, cell: int):
         return img
     try:
         import game as _g  # noqa: PLC0415
-        hero = _g.HERO
-        pal = _g.hero_palette(_g.skin_by_id(skin_id))
-        grid = hero.get("grid") or []
+        skin = _g.skin_by_id(skin_id)
+        pal = _g.hero_palette(skin)
+        grid = _g.hero_grid_for_skin(skin)
     except Exception:
         pal, grid = {}, []
     cols = max(1, len(grid[0]) if grid else 1)

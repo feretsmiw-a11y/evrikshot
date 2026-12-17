@@ -211,7 +211,7 @@ SKIN_CATEGORIES = GAMEDATA.get("skinCategories", [])
 SKIN_CATEGORY_BY_ID = {category["id"]: category for category in SKIN_CATEGORIES}
 SKIN_LIST = [
     dict(id=s["id"], name=s["name"], main=_hex_rgb(s["main"]), accent=_hex_rgb(s["accent"]),
-         category=s.get("category", "classic"))
+         category=s.get("category", "classic"), sprite=s.get("sprite"))
     for s in GAMEDATA.get("skins", [])
 ]
 SKIN_BY_ID = {s["id"]: s for s in SKIN_LIST}
@@ -262,6 +262,24 @@ def hero_palette(skin):
         else:
             out[key] = _hex_rgb(val)
     return out
+
+
+def hero_grid_for_skin(skin, pose=0):
+    """Уникальная сетка персонажа и его кадры шага из общих игровых данных."""
+    sprite = (skin or {}).get("sprite") or {}
+    if pose > 0:
+        frames = sprite.get("walk") or []
+        if pose <= len(frames):
+            return frames[pose - 1]
+    return sprite.get("idle") or HERO.get("grid") or []
+
+
+def hero_frames_for_skin(skin):
+    """Idle + индивидуальные шаги, либо общий fallback для старых записей."""
+    sprite = (skin or {}).get("sprite") or {}
+    idle = sprite.get("idle") or BATTLE_HERO.get("idle") or HERO.get("grid") or []
+    walk = sprite.get("walk") or BATTLE_HERO.get("walk") or []
+    return [idle, *walk]
 
 
 SKINS = [(s["main"], s["accent"]) for s in SKIN_LIST]
@@ -5924,9 +5942,10 @@ class View:
         return tiny.render("…", True, color)
 
     def _actor_hero_sprite(self, a):
-        """Боевой атлас из shared/gamedata.json: idle и четыре шага, один кэш на скин."""
-        walk_frames = BATTLE_HERO.get("walk") or []
-        frames = [BATTLE_HERO.get("idle") or HERO.get("grid") or []] + walk_frames
+        """Уникальный боевой атлас выбранного персонажа: idle + четыре шага."""
+        skin = skin_by_id(a.skin_id)
+        frames = hero_frames_for_skin(skin)
+        walk_frames = frames[1:]
         pose_index = 0
         if getattr(a, "walking", False) and walk_frames:
             phase = (a.step_phase % math.tau) / math.tau
@@ -5939,7 +5958,7 @@ class View:
         key = ("hero-battle-atlas", a.skin_id, width, height)
         cached = self._body_cache.get(key)
         if cached is None:
-            palette = hero_palette(skin_by_id(a.skin_id))
+            palette = hero_palette(skin)
             frame_count = len(frames)
             source = pygame.Surface((cols * frame_count, rows), pygame.SRCALPHA)
             for frame_i, grid in enumerate(frames):
@@ -5962,7 +5981,7 @@ class View:
                 for i in range(frame_count)
             ]
 
-            mask_key = ("hero-battle-mask", width, height, frame_count)
+            mask_key = ("hero-battle-mask", a.skin_id, width, height, frame_count)
             mask_frames = self._body_cache.get(mask_key)
             if mask_frames is None:
                 mask_source = pygame.Surface((cols * frame_count, rows), pygame.SRCALPHA)
@@ -5990,7 +6009,7 @@ class View:
 
     @staticmethod
     def _hero_sprite_layout(body, center):
-        """Центрировать вертикальную позу монстра над коллизией бойца."""
+        """Центрировать вертикальный спрайт персонажа над коллизией бойца."""
         center = (int(center[0]), int(center[1]))
         return body.get_rect(center=center)
 

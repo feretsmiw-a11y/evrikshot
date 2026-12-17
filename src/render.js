@@ -5,7 +5,7 @@ import { MAP_W, MAP_H } from './mapgen.js';
 import { BUILD_PIECES } from './build.js';
 import { STORM_PHASES } from './game.js';
 import { ITEMS } from './weapons.js';
-import { BATTLE_HERO, heroPalette, skinById } from './skins.js';
+import { BATTLE_HERO, heroFramesForSkin, heroPalette, skinById } from './skins.js';
 import { drawWeaponSprite } from './weapon-model.js';
 import { drawPickaxeModel } from './pickaxe-model.js';
 import { cosmeticShop } from './shop.js';
@@ -13,11 +13,9 @@ import { interpolateRenderAngle, interpolateRenderValue } from './render-interpo
 
 const GROUND_SCALE = 0.5;
 const BATTLE_HERO_CACHE = new Map();
-const BATTLE_HERO_FRAMES = [BATTLE_HERO.idle, ...(BATTLE_HERO.walk || [])];
 const BATTLE_HERO_FLASH_CACHE = new WeakMap();
 
-function battleHeroFlashFrame(frameIndex) {
-  const grid = BATTLE_HERO_FRAMES[frameIndex];
+function battleHeroFlashFrame(grid) {
   const cached = BATTLE_HERO_FLASH_CACHE.get(grid);
   if (cached) return cached;
   const { cols, rows } = BATTLE_HERO;
@@ -41,19 +39,20 @@ function battleHeroFlashFrame(frameIndex) {
   return canvas;
 }
 
-/** Cached sprite atlas: one body canvas per skin and one shared hit-flash mask per pose. */
+/** Cached sprite atlas: one unique character canvas and hit-flash mask per skin. */
 function battleHeroSprite(skinId) {
   const skin = skinById(skinId);
   const cached = BATTLE_HERO_CACHE.get(skin.id);
   if (cached) return cached;
   const { cols, rows } = BATTLE_HERO;
+  const frames = heroFramesForSkin(skin);
   const palette = heroPalette(skin);
   const body = document.createElement('canvas');
-  body.width = cols * BATTLE_HERO_FRAMES.length;
+  body.width = cols * frames.length;
   body.height = rows;
   const ctx = body.getContext('2d');
-  for (let frameIndex = 0; frameIndex < BATTLE_HERO_FRAMES.length; frameIndex++) {
-    const grid = BATTLE_HERO_FRAMES[frameIndex];
+  for (let frameIndex = 0; frameIndex < frames.length; frameIndex++) {
+    const grid = frames[frameIndex];
     const xOffset = frameIndex * cols;
     for (let y = 0; y < rows; y++) {
       const row = grid?.[y] || '';
@@ -72,8 +71,8 @@ function battleHeroSprite(skinId) {
   }
   const sprite = {
     body,
-    flash: BATTLE_HERO_FRAMES.map((_, index) => battleHeroFlashFrame(index)),
-    walkCount: Math.max(0, BATTLE_HERO_FRAMES.length - 1),
+    flash: frames.map((frame) => battleHeroFlashFrame(frame)),
+    walkCount: Math.max(0, frames.length - 1),
   };
   BATTLE_HERO_CACHE.set(skin.id, sprite);
   return sprite;
@@ -1705,7 +1704,7 @@ export class Renderer {
         ctx.restore();
       }
 
-      // Keep the monster upright on screen: its head stays above its feet.
+      // Keep each character upright on screen: the head stays above the feet.
       // The weapon below tracks the aim independently of the body's pose.
       const sourceX = frameIndex * BATTLE_HERO.cols;
       const smoothing = ctx.imageSmoothingEnabled;
