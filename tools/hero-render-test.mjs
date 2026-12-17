@@ -1,5 +1,5 @@
-// Check that the tentacled monster stays upright, hides its legs at rest,
-// reveals them in the walk cycle, and keeps weapon aim independent of travel.
+// Check that the upright tentacled monster keeps its legs visible at rest,
+// animates them while walking, and aims its weapon independently of travel.
 import assert from 'node:assert/strict';
 
 globalThis.window = globalThis.window || {
@@ -57,10 +57,11 @@ const { makeWeapon } = await import('../src/weapons.js');
 const { BATTLE_HERO } = await import('../src/skins.js');
 assert.ok(BATTLE_HERO.idle.slice(0, 9).some((row) => row.includes('W')),
   'monster eyes and head are in the upper part of the idle pose');
-assert.ok(BATTLE_HERO.idle.every((row) => !row.includes('F')),
-  'walking legs are hidden while the monster is idle');
+assert.ok(BATTLE_HERO.idle.slice(25).some((row) => /F.+F/.test(row))
+  && BATTLE_HERO.idle.at(-1).split('').some((ch) => ch !== '.'),
+'both standing legs reach the bottom of the idle pose');
 assert.ok(BATTLE_HERO.walk.every((frame) => frame.slice(25).some((row) => row.includes('F'))),
-  'walking frames reveal legs below the body');
+  'walking frames keep the legs visible below the body');
 const game = new Game(null);
 const player = game.player;
 assert.ok(player, 'game has a player');
@@ -132,4 +133,4 @@ const walkingBody = context.images.find((args) => args.length === 9
 assert.ok(walkingBody && walkingBody[1] === BATTLE_HERO.cols,
   'walking selects a limb-motion frame while backpedalling');
 
-console.log('✓ web monster: upright pose, hidden idle legs, walking legs, separate pistol aim, and backpedalling pass');
+console.log('✓ web monster: upright pose, standing and walking legs, separate pistol aim, and backpedalling pass');

@@ -6,7 +6,9 @@
 import {
   settings, MODES, DIFFICULTIES, QUALITY, FPS_LIMITS, MAPS, SEASONS,
 } from './settings.js';
-import { SKIN_LIST, skinById, heroSVG } from './skins.js';
+import {
+  SKIN_LIST, SKIN_CATEGORIES, SKIN_CATEGORY_BY_ID, skinsInCategory, skinById, heroSVG,
+} from './skins.js';
 import { drawPickaxeModel } from './pickaxe-model.js';
 import { cosmeticShop, SHOP_ITEMS, DAILY_REWARD, nextDailyResetMs, shopItemMeta } from './shop.js';
 import { syncSoundButton } from './ui.js';
@@ -212,6 +214,7 @@ export class MenuUI {
     this.onBack = onBack;
     this.tab = 'play';
     this.shopFilter = 'all';
+    this.skinCategoryFilter = 'all';
     this.shopCards = new Map();
     this.shopToday = '';
     this.shopMessageTimer = null;
@@ -326,30 +329,75 @@ export class MenuUI {
   }
 
   /**
-   * Лобби 2.7.2: витрина раскрасок. Каждая плитка — мини-герой в своём цвете,
-   * имя и полоска акцента. Выбор хранится в настройках (settings.skin) и
-   * переживает перезапуск; в бою игрок получает ту же раскраску.
+   * Лобби: весь каталог раскрасок и десять стилевых категорий из gamedata.
+   * Закрытые образы остаются видимыми и ведут в магазин, а доступные можно
+   * сразу надеть; выбор категории влияет только на каталог, не на экипировку.
    */
   buildSkinCards() {
     const host = $('skin-list');
     if (!host) return;
+    const categorySelect = $('skin-category');
+    if (categorySelect && categorySelect.dataset.initialized !== 'true') {
+      categorySelect.innerHTML = '';
+      const all = document.createElement('option');
+      all.value = 'all';
+      all.textContent = 'Все стили';
+      categorySelect.appendChild(all);
+      for (const category of SKIN_CATEGORIES) {
+        const option = document.createElement('option');
+        option.value = category.id;
+        option.textContent = category.name;
+        option.title = category.description;
+        categorySelect.appendChild(option);
+      }
+      categorySelect.addEventListener('change', () => {
+        this.skinCategoryFilter = categorySelect.value;
+        this.refreshSkinCards();
+      });
+      categorySelect.dataset.initialized = 'true';
+    }
+    if (categorySelect) categorySelect.value = this.skinCategoryFilter;
+
     host.innerHTML = '';
-    SKIN_LIST.filter((skin) => cosmeticShop.isSkinOwned(skin.id)).forEach((s, i) => {
-      const card = el('button', 'pm-skin-card');
+    SKIN_LIST.forEach((s, i) => {
+      const owned = cosmeticShop.isSkinOwned(s.id);
+      const category = SKIN_CATEGORY_BY_ID[s.category];
+      const card = el('button', `pm-skin-card${owned ? '' : ' is-locked'}`);
       card.style.setProperty('--i', String(i));
       card.dataset.skin = s.id;
+      card.dataset.category = s.category || 'classic';
       card.type = 'button';
       card.setAttribute('role', 'radio');
       card.setAttribute('aria-checked', 'false');
-      card.setAttribute('aria-label', `Скин ${s.name}`);
-      card.title = s.name;
+      card.setAttribute('aria-disabled', owned ? 'false' : 'true');
+      card.setAttribute('aria-label', `Скин ${s.name}${category ? `. ${category.name}: ${category.description}` : ''}${owned ? '' : '. Доступен в магазине.'}`);
+      card.title = category ? `${s.name} — ${category.name}: ${category.description}` : s.name;
       card.innerHTML = `
         <span class="pm-skin-hero" aria-hidden="true">${heroSVG(s.id)}</span>
         <span class="pm-skin-name">${s.name}</span>
-        <span class="pm-skin-bar" aria-hidden="true" style="background:${s.accent}"></span>`;
-      card.addEventListener('click', () => this.pick('skin', s.id));
+        <span class="pm-skin-bar" aria-hidden="true" style="background:${s.accent}"></span>
+        ${owned ? '' : '<span class="pm-skin-lock" aria-hidden="true">В МАГАЗИНЕ</span>'}`;
+      card.addEventListener('click', () => {
+        if (!cosmeticShop.isSkinOwned(s.id)) {
+          this.shopFilter = 'skin';
+          this.setTab('shop');
+          this.showShopMessage(`${s.name} можно открыть в магазине.`);
+          return;
+        }
+        this.pick('skin', s.id);
+      });
       host.appendChild(card);
     });
+    this.refreshSkinCards();
+  }
+
+  refreshSkinCards() {
+    const host = $('skin-list');
+    if (!host) return;
+    const visible = new Set(skinsInCategory(this.skinCategoryFilter).map((skin) => skin.id));
+    for (const card of host.querySelectorAll('[data-skin]')) {
+      card.hidden = !visible.has(card.dataset.skin);
+    }
   }
 
   buildShopCards() {
@@ -360,9 +408,12 @@ export class MenuUI {
     const rarityLabels = { common: 'ОБЫЧНОЕ', uncommon: 'НЕОБЫЧНОЕ', rare: 'РЕДКОЕ', epic: 'ЭПИЧЕСКОЕ', legendary: 'ЛЕГЕНДАРНОЕ' };
     SHOP_ITEMS.forEach((raw) => {
       const item = shopItemMeta(raw);
+      const skin = item.type === 'skin' ? skinById(item.skinId) : null;
+      const skinCategory = skin ? SKIN_CATEGORY_BY_ID[skin.category] : null;
       const article = el('article', 'pm-shop-card');
       article.dataset.shopCard = item.id;
       article.dataset.shopType = item.type;
+      if (skinCategory) article.dataset.skinCategory = skinCategory.id;
       article.style.setProperty('--rarity', item.rarityColor);
       const art = item.type === 'skin'
         ? `<span class="pm-shop-skin-art" aria-hidden="true">${heroSVG(item.skinId)}</span>`
@@ -374,7 +425,7 @@ export class MenuUI {
         </div>
         <div class="pm-shop-card-body">
           <div class="pm-shop-card-title-row">
-            <h3>${item.name}</h3><span class="pm-shop-type">${item.type === 'skin' ? 'БОЕЦ' : 'КИРКА'}</span>
+            <h3>${item.name}</h3><span class="pm-shop-type">${item.type === 'skin' ? `БОЕЦ · ${skinCategory?.name || 'CLASSIC'}` : 'КИРКА'}</span>
           </div>
           <p>${item.description || ''}</p>
           <div class="pm-shop-card-foot">

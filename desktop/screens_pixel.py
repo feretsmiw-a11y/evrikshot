@@ -519,7 +519,8 @@ def _intro_hero(screen, cx, cy, p, t, skin_id=None):
     """Герой лобби на заставке 2.7.2: выезжает снизу, вспыхивает пояс, уходит в свет.
 
     Рисуется ПОД названием (как фон сцены), поэтому логотип и буквы остаются
-    читаемыми. Фигура — та же сетка 24×25 из shared/gamedata.json, что в меню.
+    читаемыми. Фигура — та же сетка 24×34 из shared/gamedata.json, что в меню,
+    с видимыми ногами в стоячей позе.
     """
     if p < 0.05 or p > 0.9:
         return
@@ -557,7 +558,7 @@ def _intro_hero(screen, cx, cy, p, t, skin_id=None):
         _rect(screen, line, (cx - sw // 2, podium_y - sh, sw, 2), alpha)
         podium_y -= sh
     # свечение вокруг героя
-    cell = max(3, int(h * 0.0112))          # при 720p — 8 px → фигура 192×200
+    cell = max(2, round(h * 0.0112 * 25 / 34))  # при 720p — 6 px → фигура 144×204
     spr = P._hero_sprite(skin["id"], cell)
     bob = int(round(math.sin(t * 2.4) * 2))
     sx = cx - spr.get_width() // 2

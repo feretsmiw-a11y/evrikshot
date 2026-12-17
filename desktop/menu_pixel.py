@@ -884,8 +884,9 @@ def draw_lobby(surf, layout, layout_skins, state: dict, t: float):
     halo = _halo_disc(glow_r, skin["main"], int(60 + 30 * pulse))
     surf.blit(halo, (gcx - halo.get_width() // 2, gcy - halo.get_height() // 2))
 
-    # герой: клетка 4 px → фигура 96×100 в сцене 332×277, слегка «дышит»
-    cell = max(2, min(4, int((sh * 0.42) // 25)))
+    # Высота героя подстраивается по общей сетке: теперь ноги видны и в idle.
+    hero_rows = max(1, int(_g.HERO.get("rows", 34)))
+    cell = max(2, min(4, int((sh * 0.42) // hero_rows)))
     spr = _hero_sprite(skin["id"], cell)
     bob = round(math.sin(t * 2.4) * 2)
     hx = gcx - spr.get_width() // 2
@@ -917,13 +918,26 @@ def draw_lobby(surf, layout, layout_skins, state: dict, t: float):
     # ------------------------------------------------ витрина скинов
     rx, ry, rw, rh = skins_rect.x, skins_rect.y, skins_rect.w, skins_rect.h
     panel(surf, (rx, ry, rw, rh), fill=(10, 18, 36), fill2=(14, 25, 50), shadow=4, alpha=238)
-    _blit_text(surf, "СКИН", 15, SKY, (rx + 10, ry + 8), 700, shadow=(4, 8, 18))
+    category_id = state.get("skin_category", "all")
+    category = _g.SKIN_CATEGORY_BY_ID.get(category_id)
+    category_label = "ВСЕ СТИЛИ" if category_id == "all" else \
+        (category["name"].upper() if category else "ВСЕ СТИЛИ")
+    filter_rect = layout["skin_category_button"]
+    hover = state.get("hover") or (None, None)
+    pressed = state.get("pressed") or (None, None)
+    filter_hover = hover == ("skin_category_toggle", None)
+    filter_down = pressed == ("skin_category_toggle", None)
+    filter_fill = (31, 60, 103) if filter_hover or filter_down else (13, 25, 49)
+    _rect(surf, filter_fill, filter_rect)
+    _frame(surf, filter_rect, SKY if filter_hover else (57, 82, 133), 1)
+    _blit_text(surf, f"СТИЛЬ · {category_label}", 11, TEXT if filter_hover else SKY,
+               (filter_rect.x + 8, filter_rect.centery), 700, anchor="ml")
+    _blit_text(surf, "^" if state.get("skin_category_open") else "v", 12, SKY,
+               (filter_rect.right - 10, filter_rect.centery), 700, anchor="mc")
     aw = 0
     for label in ("]", "["):
         aw += kbd(surf, label, rx + rw - 10 - aw - 24, ry + 5, 14) + 4
 
-    hover = state.get("hover") or (None, None)
-    pressed = state.get("pressed") or (None, None)
     for key, r in (layout_skins or {}).items():
         info = _g.skin_by_id(key)
         shop_item = _g.SHOP_SKIN_ITEMS.get(key)
@@ -938,11 +952,16 @@ def draw_lobby(surf, layout, layout_skins, state: dict, t: float):
                   selected=True, shadow=4)
         else:
             panel(surf, rr, fill=PANEL if not hov else (33, 54, 102), fill2=PANEL_2, shadow=3)
-        # мини-герой в своей раскраске: место над именем (20 px отведено под текст)
-        cell = max(1, min(2, (rr[3] - 22) // 25))
-        mini = _hero_sprite(key, cell)
+        # Мини-герой масштабируется по доступной высоте, чтобы ноги и подпись
+        # помещались даже в трёхстрочной сетке всех скинов.
+        mini = _hero_sprite(key, 1)
+        max_w, max_h = max(1, rr[2] - 8), max(1, rr[3] - 29)
+        scale = min(max_w / mini.get_width(), max_h / mini.get_height(), 1.0)
+        if scale < 1.0:
+            mini = pygame.transform.scale(mini, (max(1, int(mini.get_width() * scale)),
+                                                 max(1, int(mini.get_height() * scale))))
         mx = rr[0] + (rr[2] - mini.get_width()) // 2
-        my = rr[1] + 3 + max(0, (rr[3] - 20 - mini.get_height()) // 2)
+        my = rr[1] + 3 + max(0, (rr[3] - 24 - mini.get_height()) // 2)
         surf.blit(mini, (mx, my))
         # имя и полоска акцента под ним (полоска не наезжает на буквы)
         name = info["name"]
@@ -969,6 +988,23 @@ def draw_lobby(surf, layout, layout_skins, state: dict, t: float):
             _rect(surf, GOLD, (rr[0] + rr[2] // 2 - 2, rr[1] + rr[3] - 16, 5, 5))
             _blit_text(surf, str(price), 9, (255, 233, 173),
                        (rr[0] + rr[2] // 2 + 5, rr[1] + rr[3] - 18), 700)
+
+    if state.get("skin_category_open"):
+        options_panel = (rx + 4, ry + 27, rw - 8, rh - 31)
+        _rect(surf, (7, 14, 30), options_panel, 248)
+        _frame(surf, options_panel, (57, 82, 133), 1)
+        for key, option_rect in layout["skin_category_options"].items():
+            option = _g.SKIN_CATEGORY_BY_ID.get(key)
+            label = "ВСЕ СТИЛИ" if key == "all" else (option["name"].upper() if option else key.upper())
+            active = key == category_id
+            option_hover = hover == ("skin_category", key)
+            option_down = pressed == ("skin_category", key)
+            fill = SKY if active else (34, 57, 96) if option_hover or option_down else (11, 21, 43)
+            text = TAG_INK if active else TEXT if option_hover else MUTED
+            _rect(surf, fill, option_rect)
+            _frame(surf, option_rect, (216, 245, 255) if active else (65, 92, 145), 1)
+            _blit_text(surf, label, 10, text,
+                       (option_rect.x + 7, option_rect.centery), 700, anchor="ml")
 
 
 def _halo_disc(radius: int, color, alpha: int):
@@ -1343,7 +1379,12 @@ def draw_shop(surf, layout, state: dict, t: float):
             _g.draw_pickaxe_icon(surf, art.centerx, art.centery - 1, 1.25,
                                  style=item.get("style", "starter"))
         tx = rr.x + 91
-        tag_text = "БОЕЦ" if item.get("type") == "skin" else "КИРКА"
+        if item.get("type") == "skin":
+            skin_info = _g.skin_by_id(item.get("skinId", "crimson"))
+            category_info = _g.SKIN_CATEGORY_BY_ID.get(skin_info.get("category"), {})
+            tag_text = f"БОЕЦ · {category_info.get('name', 'CLASSIC').upper()}"
+        else:
+            tag_text = "КИРКА"
         _blit_text(surf, tag_text, 9, (155, 176, 211), (tx, rr.y + 8), 700)
         _blit_text(surf, rarity_labels.get(rarity, "ОБЫЧНОЕ"), 9, rarity_color,
                    (rr.right - 10, rr.y + 8), 700, anchor="tr")

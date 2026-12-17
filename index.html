@@ -126,8 +126,11 @@
             </div>
             <div class="pm-lobby-skins">
               <div class="pm-lobby-skins-head">
-                <span>СКИН</span>
-                <span class="pm-lobby-arrows"><kbd class="pm-kbd">[</kbd><kbd class="pm-kbd">]</kbd></span>
+                <label class="pm-skin-category-label" for="skin-category">
+                  <span>СТИЛЬ</span>
+                  <select id="skin-category" class="pm-skin-category" aria-label="Категория персонажей"></select>
+                </label>
+                <span class="pm-lobby-arrows" aria-label="Листать персонажей клавишами [ и ]"><kbd class="pm-kbd">[</kbd><kbd class="pm-kbd">]</kbd></span>
               </div>
               <div id="skin-list" class="pm-skin-grid" role="radiogroup" aria-label="Скин персонажа"></div>
             </div>

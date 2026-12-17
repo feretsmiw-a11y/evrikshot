@@ -206,15 +206,19 @@ def _hex_rgb(value):
     return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16))
 
 
-# Скины 2.7.2 — из того же блока skins, что видит веб-лобби.
+# Скины и категории — из тех же блоков shared/gamedata.json, что видит веб-лобби.
+SKIN_CATEGORIES = GAMEDATA.get("skinCategories", [])
+SKIN_CATEGORY_BY_ID = {category["id"]: category for category in SKIN_CATEGORIES}
 SKIN_LIST = [
-    dict(id=s["id"], name=s["name"], main=_hex_rgb(s["main"]), accent=_hex_rgb(s["accent"]))
+    dict(id=s["id"], name=s["name"], main=_hex_rgb(s["main"]), accent=_hex_rgb(s["accent"]),
+         category=s.get("category", "classic"))
     for s in GAMEDATA.get("skins", [])
 ]
 SKIN_BY_ID = {s["id"]: s for s in SKIN_LIST}
 DEFAULT_SKIN = "crimson"
 if not SKIN_LIST:      # страховка: данные не прочитались — игра не должна падать
-    SKIN_LIST = [dict(id=DEFAULT_SKIN, name="АЛЫЙ", main=(255, 107, 107), accent=(255, 217, 61))]
+    SKIN_LIST = [dict(id=DEFAULT_SKIN, name="АЛЫЙ", main=(255, 107, 107), accent=(255, 217, 61),
+                      category="classic")]
     SKIN_BY_ID = {s["id"]: s for s in SKIN_LIST}
 
 
@@ -230,13 +234,13 @@ def skin_pair(skin_id):
 
 
 # Пиксельный герой лобби и отдельные боевые кадры из общего файла данных.
-HERO = GAMEDATA.get("hero") or {"cols": 24, "rows": 25, "grid": [], "palette": {}}
+HERO = GAMEDATA.get("hero") or {"cols": 24, "rows": 34, "grid": [], "palette": {}}
 BATTLE_HERO = GAMEDATA.get("battleHero") or {
     "cols": HERO.get("cols", 24),
-    "rows": HERO.get("rows", 25),
+    "rows": HERO.get("rows", 34),
     "idle": HERO.get("grid", []),
     "walk": [],
-    "pivot": {"x": 12, "y": 29},
+    "pivot": {"x": 12, "y": 32},
     "palette": HERO.get("palette", {}),
 }
 
@@ -6901,7 +6905,7 @@ def blit_brand_flower(screen, cx, cy, size, color, alpha=255, rot=0.0, glow=0,
     screen.blit(surf, (int(cx - surf.get_width() / 2), int(cy - surf.get_height() / 2)))
 
 
-def menu_layout():
+def menu_layout(skin_category="all"):
     """Геометрия пиксельного меню 2.7.0 — та же раскладка, что в веб-версии.
 
     Слева сверху — сетка режимов 2×2, под ней панель управления клавишами;
@@ -6937,21 +6941,37 @@ def menu_layout():
     controls.bottom = min(controls.bottom, HEIGHT - 76)
     controls.height = max(90, controls.bottom - controls.y)
 
-    # средняя колонка: лобби — сцена с героем и витрина скинов
+    # средняя колонка: лобби — сцена с героем и фильтруемый каталог скинов
     lobby_stage = pygame.Rect(col_lobby_x, 147, col_lobby_w, 262)
     lobby_skins = pygame.Rect(col_lobby_x, 417, col_lobby_w, HEIGHT - 104 - 417)
     lobby_skins.height = max(150, lobby_skins.height)
-    skins = {}
-    skin_ids = [s["id"] for s in SKIN_LIST]
-    s_cols, s_gap, s_pad = 6, 5, 7
+    valid_categories = {category["id"] for category in SKIN_CATEGORIES}
+    if skin_category != "all" and skin_category not in valid_categories:
+        skin_category = "all"
+    skin_ids = [skin["id"] for skin in SKIN_LIST
+                if skin_category == "all" or skin.get("category") == skin_category]
+    s_cols, s_gap, s_pad = (6 if skin_category == "all" else 4), 5, 7
     s_rows = max(1, math.ceil(len(skin_ids) / s_cols))
     s_w = (lobby_skins.w - s_pad * 2 - (s_cols - 1) * s_gap) // s_cols
     s_top = lobby_skins.y + 30
-    s_h = (lobby_skins.bottom - s_pad - s_top - (s_rows - 1) * 5) // s_rows
+    available_h = lobby_skins.bottom - s_pad - s_top - (s_rows - 1) * 5
+    s_h = max(24, min(54, available_h // s_rows))
+    skins = {}
+    centered_offset = (s_cols - min(s_cols, len(skin_ids))) // 2 if skin_category != "all" else 0
     for i, sid in enumerate(skin_ids):
-        scol, srow = i % s_cols, i // s_cols
+        scol, srow = i % s_cols + centered_offset, i // s_cols
         skins[sid] = pygame.Rect(lobby_skins.x + s_pad + scol * (s_w + s_gap),
                                  s_top + srow * (s_h + 5), s_w, s_h)
+    skin_category_button = pygame.Rect(lobby_skins.x + s_pad, lobby_skins.y + 4, 184, 22)
+    category_options = [{"id": "all", "name": "ВСЕ СТИЛИ"}, *SKIN_CATEGORIES]
+    option_gap, option_h = 2, 18
+    option_w = (lobby_skins.w - s_pad * 2 - 4) // 2
+    skin_category_options = {}
+    for i, category in enumerate(category_options):
+        col, row = i % 2, i // 2
+        skin_category_options[category["id"]] = pygame.Rect(
+            lobby_skins.x + s_pad + col * (option_w + 4),
+            lobby_skins.y + 28 + row * (option_h + option_gap), option_w, option_h)
 
     # правая колонка: сложность, карта, запуск
     diff_w = right - diff_x
@@ -6993,6 +7013,8 @@ def menu_layout():
     return dict(tabs=tabs, modes=modes, diffs=diffs, play=play, maps=maps,
                 controls=controls, tips=controls, launch=launch, foot=foot,
                 lobby_stage=lobby_stage, lobby_skins=lobby_skins, skins=skins,
+                skin_category_button=skin_category_button,
+                skin_category_options=skin_category_options,
                 shop_title=shop_title, shop_wallet=shop_wallet, shop_daily=shop_daily,
                 shop_claim=shop_claim, shop_filters=shop_filters, shop_items=shop_items,
                 done=pygame.Rect(right - 214, HEIGHT - 84, 214, 40),
@@ -7081,9 +7103,9 @@ def _slider_value(name, mouse_x):
     return 0.0
 
 
-def menu_hit(x, y, tab="play", game=None):
+def menu_hit(x, y, tab="play", game=None, skin_category="all", skin_category_open=False):
     """Что нажали в меню: вкладка, карточка каталога, настройка или запуск."""
-    rects = menu_layout()
+    rects = menu_layout(skin_category)
     for name, rect in rects["tabs"].items():
         if rect.collidepoint(x, y):
             return ("tab", name)
@@ -7105,6 +7127,14 @@ def menu_hit(x, y, tab="play", game=None):
             kind, _, key = hit.partition(":")
             return (kind, key or None)
         return None
+    if skin_category_open:
+        for key, rect in rects["skin_category_options"].items():
+            if rect.collidepoint(x, y):
+                return ("skin_category", key)
+    if rects["skin_category_button"].collidepoint(x, y):
+        return ("skin_category_toggle", None)
+    if skin_category_open and rects["lobby_skins"].collidepoint(x, y):
+        return ("skin_category_close", None)
     for key, rect in rects["modes"].items():
         if rect.collidepoint(x, y):
             return ("mode", key)
@@ -7177,7 +7207,9 @@ def draw_menu(screen, fonts, best, t=0.0, difficulty="normal", mode="solo", sett
     приходит из settings-словаря.
     """
     import menu_pixel
-    menu_pixel.draw(screen, menu_layout(), best, t, difficulty, mode, settings or {}, tab, fonts)
+    settings = settings or {}
+    menu_pixel.draw(screen, menu_layout(settings.get("skin_category", "all")),
+                    best, t, difficulty, mode, settings, tab, fonts)
 
 
 VICTORY_BOOM_T = 10.0      # через сколько секунд после победы проявляется статистика
@@ -7435,6 +7467,8 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     fps = 60.0
     menu_tab = "play"          # вкладка меню: play / shop / settings
     menu_shop_filter = "all"
+    menu_skin_category = "all"
+    menu_skin_category_open = False
     menu_drag = None           # какой ползунок в настройках тянем мышью
     menu_hover = (None, None)  # что под курсором в меню: (вид, ключ)
     menu_pressed = (None, None)  # что нажато прямо сейчас — для эффекта продавливания
@@ -7596,8 +7630,22 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 inp.take_press(event)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if game.state == "menu" and event.button == 1:
-                    kind, key = menu_hit(*event.pos, tab=menu_tab, game=game) or (None, None)
+                    kind, key = menu_hit(*event.pos, tab=menu_tab, game=game,
+                                         skin_category=menu_skin_category,
+                                         skin_category_open=menu_skin_category_open) or (None, None)
                     menu_pressed = (kind, key)
+                    if menu_skin_category_open and kind not in ("skin_category", "skin_category_toggle"):
+                        menu_skin_category_open = False
+                    if kind == "skin_category_toggle":
+                        menu_skin_category_open = not menu_skin_category_open
+                        continue
+                    if kind == "skin_category":
+                        menu_skin_category = key
+                        menu_skin_category_open = False
+                        continue
+                    if kind == "skin_category_close":
+                        menu_skin_category_open = False
+                        continue
                     if kind in ("mode", "diff", "map", "skin"):
                         if kind == "mode":
                             game.mode = key
@@ -7783,7 +7831,9 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 continue
             elif event.type == pygame.MOUSEMOTION and game.state == "menu":
                 menu_mouse = event.pos
-                menu_hover = menu_hit(*event.pos, tab=menu_tab, game=game) or (None, None)
+                menu_hover = menu_hit(*event.pos, tab=menu_tab, game=game,
+                                       skin_category=menu_skin_category,
+                                       skin_category_open=menu_skin_category_open) or (None, None)
                 if menu_drag == "volume":
                     volume = clamp(_slider_value("volume", event.pos[0]), 0.0, 1.0)
                     game.set_setting("volume", round(volume, 2))
@@ -7840,10 +7890,14 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 intro_active = False
         elif game.state == "menu":
             if menu_mouse is not None:
-                menu_hover = menu_hit(*menu_mouse, tab=menu_tab, game=game) or (None, None)
+                menu_hover = menu_hit(*menu_mouse, tab=menu_tab, game=game,
+                                       skin_category=menu_skin_category,
+                                       skin_category_open=menu_skin_category_open) or (None, None)
             draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode,
                       settings={**game.profile.get("settings", {}), "map": game.map_id, "game": game,
                                 "shop": game.shop_state(), "shop_filter": menu_shop_filter,
+                                "skin_category": menu_skin_category,
+                                "skin_category_open": menu_skin_category_open,
                                 "flash": menu_flash if menu_flash_t > 0 else "",
                                 "hover": menu_hover, "pressed": menu_pressed}, tab=menu_tab)
             menu_flash_t = max(0.0, menu_flash_t - raw_dt)

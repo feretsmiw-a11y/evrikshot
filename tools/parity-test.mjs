@@ -121,21 +121,48 @@ const webRar = RARITIES.map((r) => [r.id, r.label, r.color, r.mult, r.weight]);
 const dataRar = data.rarities.map((r) => [r.id, r.label, r.color, r.mult, r.weight]);
 check(JSON.stringify(webRar) === JSON.stringify(dataRar), 'редкости: цвет, множитель и шанс совпадают');
 
-// скины и герой лобби (2.7.2): блоки skins/hero в gamedata — источник для веба и ПК
-const { SKIN_LIST, SKIN_PAIRS, HERO, BATTLE_HERO, heroPalette, skinById } = await import(join(root, 'src', 'skins.js'));
-const dataSkins = data.skins.map((s) => [s.id, s.name, s.main, s.accent]);
-const webSkins = SKIN_LIST.map((s) => [s.id, s.name, s.main, s.accent]);
+// Скины, категории и герой: shared/gamedata.json — источник для веба и ПК.
+const {
+  SKIN_LIST, SKIN_CATEGORIES, SKIN_CATEGORY_BY_ID, SKIN_PAIRS, HERO, BATTLE_HERO,
+  heroPalette, skinById, skinsInCategory,
+} = await import(join(root, 'src', 'skins.js'));
+const dataSkins = data.skins.map((s) => [s.id, s.name, s.main, s.accent, s.category]);
+const webSkins = SKIN_LIST.map((s) => [s.id, s.name, s.main, s.accent, s.category]);
 check(data.skins.length === 16, 'в gamedata 12 базовых и 4 магазинных скина', String(data.skins.length));
-check(JSON.stringify(webSkins) === JSON.stringify(dataSkins), 'скины: id, имя и цвета совпадают');
+check(JSON.stringify(webSkins) === JSON.stringify(dataSkins), 'скины: id, имя, цвета и категория совпадают');
 check(JSON.stringify(SKIN_PAIRS) === JSON.stringify(data.skins.map((s) => [s.main, s.accent])),
   'скины: пары [основной, акцент] в том же порядке');
-check(HERO.cols === 24 && HERO.rows === 25 && HERO.grid.length === 25
-  && HERO.grid.every((r) => r.length === 24), 'герой лобби: сетка 24×25');
+const expectedCategories = [
+  ['classic', 'Classic', 'Standard characters with distinctive clothing and appearance.'],
+  ['military', 'Military', 'Military looks, tactical clothing, and equipment.'],
+  ['futuristic', 'Futuristic', 'Futuristic, cyberpunk, neon, and technology-inspired outfits.'],
+  ['fantasy', 'Fantasy', 'Fantasy characters such as knights, mages, and unusual creatures.'],
+  ['sport', 'Sport', 'Sportswear, street style, and modern looks.'],
+  ['streetwear', 'Streetwear', 'Hoodies, jackets, masks, sneakers, and urban fashion.'],
+  ['robot', 'Robot', 'Robots, cyborgs, and mechanical characters.'],
+  ['animal', 'Animal', 'Animal characters and anthropomorphic creatures.'],
+  ['elite', 'Elite', 'Rare, detailed, premium looks.'],
+  ['original', 'Original', 'Fully original characters with unusual designs.'],
+];
+const actualCategories = SKIN_CATEGORIES.map(({ id, name, description }) => [id, name, description]);
+check(JSON.stringify(actualCategories) === JSON.stringify(expectedCategories)
+  && JSON.stringify(data.skinCategories.map(({ id, name, description }) => [id, name, description]))
+    === JSON.stringify(expectedCategories), 'в gamedata есть десять категорий с описаниями стилей');
+check(Object.keys(SKIN_CATEGORY_BY_ID).length === 10
+  && SKIN_LIST.every((skin) => SKIN_CATEGORY_BY_ID[skin.category]),
+  'каждый скин связан с известной категорией');
+check(SKIN_CATEGORIES.every((category) => skinsInCategory(category.id).length > 0
+  && skinsInCategory(category.id).every((skin) => skin.category === category.id))
+  && skinsInCategory('all').length === SKIN_LIST.length,
+  'каталог фильтрует персонажей по всем категориям и показывает полный список');
+check(HERO.cols === 24 && HERO.rows === 34 && HERO.grid.length === 34
+  && HERO.grid.every((r) => r.length === 24), 'герой лобби: сетка 24×34');
 check(HERO.grid.every((r) => [...r].every((ch) => ch === '.' || Object.hasOwn(HERO.palette, ch))),
   'герой лобби: все символы сетки есть в палитре');
-check(HERO.grid.every((row, i) => row === BATTLE_HERO.idle[i])
-  && !HERO.grid.join('').includes('F'),
-  'герой лобби: тот же вертикальный монстр, ноги скрыты в покое');
+const idleHasLegs = BATTLE_HERO.idle.slice(25).some((row) => /F.+F/.test(row))
+  && BATTLE_HERO.idle.at(-1).split('').some((ch) => ch !== '.');
+check(HERO.grid.every((row, i) => row === BATTLE_HERO.idle[i]) && idleHasLegs,
+  'герой лобби: idle совпадает с боевым и показывает две ноги');
 const battleFrames = [BATTLE_HERO.idle, ...(BATTLE_HERO.walk || [])];
 check(BATTLE_HERO.cols === 24 && BATTLE_HERO.rows === 34
   && BATTLE_HERO.idle?.length === 34 && BATTLE_HERO.idle.every((r) => r.length === 24),
@@ -147,10 +174,9 @@ check(JSON.stringify(BATTLE_HERO.pivot) === JSON.stringify(data.battleHero.pivot
   && BATTLE_HERO.pivot.x === BATTLE_HERO.cols / 2
   && BATTLE_HERO.pivot.y === BATTLE_HERO.rows - 2,
   'боевой монстр: общая точка опоры ходовых ног');
-check(BATTLE_HERO.idle.every((row) => !row.includes('F'))
-  && BATTLE_HERO.idle.slice(25).every((row) => row === '.'.repeat(BATTLE_HERO.cols))
+check(idleHasLegs
   && BATTLE_HERO.walk.every((frame) => frame.slice(25).some((row) => row.includes('F'))),
-  'боевой монстр: ноги скрыты в покое и появляются под телом при ходьбе');
+  'боевой монстр: ноги видны в покое и шагают в ходовых кадрах');
 check(new Set(BATTLE_HERO.walk?.map((frame) => frame.join('')) || []).size >= 3,
   'боевой монстр: кадры ходьбы содержат разные шаги');
 check(battleFrames.every((frame) => frame.every((r) => [...r].every((ch) =>
@@ -181,16 +207,20 @@ print(json.dumps({
   "lengths": {k: v["length"] for k, v in m.WEAPONS.items()},
   "rarities": [[r[0], r[1], "#%02x%02x%02x" % r[2], r[3], r[4]] for r in m.RARITIES],
   "skins": [{"id": s["id"], "name": s["name"],
-             "main": "#%02x%02x%02x" % s["main"], "accent": "#%02x%02x%02x" % s["accent"]}
+             "main": "#%02x%02x%02x" % s["main"], "accent": "#%02x%02x%02x" % s["accent"],
+             "category": s["category"]}
             for s in m.SKIN_LIST],
+  "skin_categories": m.SKIN_CATEGORIES,
   "hero_rows": len(m.HERO.get("grid") or []),
   "hero_cols": len((m.HERO.get("grid") or [""])[0]),
+  "hero_idle_has_legs": any("F" in row for row in (m.HERO.get("grid") or [])[25:]),
   "battle_hero": {
     "cols": m.BATTLE_HERO.get("cols"),
     "rows": m.BATTLE_HERO.get("rows"),
     "pivot": m.BATTLE_HERO.get("pivot"),
     "idle_valid": len(m.BATTLE_HERO.get("idle") or []) == m.BATTLE_HERO.get("rows")
       and all(len(row) == m.BATTLE_HERO.get("cols") for row in (m.BATTLE_HERO.get("idle") or [])),
+    "idle_has_legs": any("F" in row for row in (m.BATTLE_HERO.get("idle") or [])[25:]),
     "walk_count": len(m.BATTLE_HERO.get("walk") or []),
     "walk_valid": all(len(frame) == m.BATTLE_HERO.get("rows")
       and all(len(row) == m.BATTLE_HERO.get("cols") for row in frame)
@@ -242,12 +272,15 @@ if (pyOut) {
     check(py.lengths[id] === w.len, `десктоп ${id}: длина ствола ${w.len}`);
   }
   check(JSON.stringify(py.rarities) === JSON.stringify(dataRar), 'десктоп: редкости совпадают');
-  const pySkins = py.skins.map((s) => [s.id, s.name, s.main, s.accent]);
-  check(JSON.stringify(pySkins) === JSON.stringify(dataSkins), 'десктоп: скины совпадают с gamedata');
-  check(py.hero_rows === 25 && py.hero_cols === 24, 'десктоп: герой лобби той же сетки 24×25',
-    `${py.hero_cols}×${py.hero_rows}`);
+  const pySkins = py.skins.map((s) => [s.id, s.name, s.main, s.accent, s.category]);
+  check(JSON.stringify(pySkins) === JSON.stringify(dataSkins), 'десктоп: скины и категории совпадают с gamedata');
+  check(JSON.stringify(py.skin_categories.map(({ id, name, description }) => [id, name, description]))
+    === JSON.stringify(expectedCategories), 'десктоп: десять категорий и описания совпадают');
+  check(py.hero_rows === 34 && py.hero_cols === 24 && py.hero_idle_has_legs,
+    'десктоп: герой лобби 24×34 с ногами в покое', `${py.hero_cols}×${py.hero_rows}`);
   check(py.battle_hero.cols === 24 && py.battle_hero.rows === 34
-    && py.battle_hero.idle_valid && py.battle_hero.walk_count === 4 && py.battle_hero.walk_valid,
+    && py.battle_hero.idle_valid && py.battle_hero.idle_has_legs
+    && py.battle_hero.walk_count === 4 && py.battle_hero.walk_valid,
   'десктоп: боевой idle и четыре кадра ходьбы корректно загружаются');
   check(JSON.stringify(py.battle_hero.pivot) === JSON.stringify(data.battleHero.pivot),
     'десктоп: pivot ступней совпадает с общими данными');

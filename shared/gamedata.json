@@ -274,103 +274,171 @@
       "id": "crimson",
       "name": "АЛЫЙ",
       "main": "#ff6b6b",
-      "accent": "#ffd93d"
+      "accent": "#ffd93d",
+      "category": "classic"
     },
     {
       "id": "zenith",
       "name": "ЗЕНИТ",
       "main": "#4dabf7",
-      "accent": "#ffd43b"
+      "accent": "#ffd43b",
+      "category": "classic"
     },
     {
       "id": "jungle",
       "name": "ДЖУНГЛИ",
       "main": "#69db7c",
-      "accent": "#c0eb75"
+      "accent": "#c0eb75",
+      "category": "animal"
     },
     {
       "id": "amethyst",
       "name": "АМЕТИСТ",
       "main": "#b197fc",
-      "accent": "#ffa94d"
+      "accent": "#ffa94d",
+      "category": "fantasy"
     },
     {
       "id": "dawn",
       "name": "ЗАРЯ",
       "main": "#ffa8a8",
-      "accent": "#4dabf7"
+      "accent": "#4dabf7",
+      "category": "classic"
     },
     {
       "id": "sun",
       "name": "СОЛНЦЕ",
       "main": "#ffd43b",
-      "accent": "#f06595"
+      "accent": "#f06595",
+      "category": "classic"
     },
     {
       "id": "turbo",
       "name": "ВИРАЖ",
       "main": "#63e6be",
-      "accent": "#ff922b"
+      "accent": "#ff922b",
+      "category": "sport"
     },
     {
       "id": "neon",
       "name": "НЕОН",
       "main": "#da77f2",
-      "accent": "#74c0fc"
+      "accent": "#74c0fc",
+      "category": "futuristic"
     },
     {
       "id": "rose",
       "name": "РОЗА",
       "main": "#f783ac",
-      "accent": "#ffe066"
+      "accent": "#ffe066",
+      "category": "streetwear"
     },
     {
       "id": "ice",
       "name": "ЛЁД",
       "main": "#74c0fc",
-      "accent": "#b197fc"
+      "accent": "#b197fc",
+      "category": "elite"
     },
     {
       "id": "dunes",
       "name": "ПЕСКИ",
       "main": "#ffc078",
-      "accent": "#69db7c"
+      "accent": "#69db7c",
+      "category": "military"
     },
     {
       "id": "lavender",
       "name": "ЛАВАНДА",
       "main": "#e599f7",
-      "accent": "#99e9f2"
+      "accent": "#99e9f2",
+      "category": "original"
     },
     {
       "id": "forge",
       "name": "КУЗНЕЦ",
       "main": "#ff7043",
-      "accent": "#ffd166"
+      "accent": "#ffd166",
+      "category": "military"
     },
     {
       "id": "aurora",
       "name": "АВРОРА",
       "main": "#4c78ff",
-      "accent": "#60f0cf"
+      "accent": "#60f0cf",
+      "category": "futuristic"
     },
     {
       "id": "eclipse",
       "name": "ЗАТМЕНИЕ",
       "main": "#50406d",
-      "accent": "#ff5c87"
+      "accent": "#ff5c87",
+      "category": "robot"
     },
     {
       "id": "riptide",
       "name": "ПРИБОЙ",
       "main": "#168aad",
-      "accent": "#a9f5ff"
+      "accent": "#a9f5ff",
+      "category": "animal"
+    }
+  ],
+  "skinCategories": [
+    {
+      "id": "classic",
+      "name": "Classic",
+      "description": "Standard characters with distinctive clothing and appearance."
+    },
+    {
+      "id": "military",
+      "name": "Military",
+      "description": "Military looks, tactical clothing, and equipment."
+    },
+    {
+      "id": "futuristic",
+      "name": "Futuristic",
+      "description": "Futuristic, cyberpunk, neon, and technology-inspired outfits."
+    },
+    {
+      "id": "fantasy",
+      "name": "Fantasy",
+      "description": "Fantasy characters such as knights, mages, and unusual creatures."
+    },
+    {
+      "id": "sport",
+      "name": "Sport",
+      "description": "Sportswear, street style, and modern looks."
+    },
+    {
+      "id": "streetwear",
+      "name": "Streetwear",
+      "description": "Hoodies, jackets, masks, sneakers, and urban fashion."
+    },
+    {
+      "id": "robot",
+      "name": "Robot",
+      "description": "Robots, cyborgs, and mechanical characters."
+    },
+    {
+      "id": "animal",
+      "name": "Animal",
+      "description": "Animal characters and anthropomorphic creatures."
+    },
+    {
+      "id": "elite",
+      "name": "Elite",
+      "description": "Rare, detailed, premium looks."
+    },
+    {
+      "id": "original",
+      "name": "Original",
+      "description": "Fully original characters with unusual designs."
     }
   ],
   "hero": {
-    "_comment": "Пиксельный монстр лобби и заставки: сетка 24×25; голова сверху, щупальца вместо рук, ходовые ноги скрыты в покое. Цвета тела берутся из выбранного скина.",
+    "_comment": "Пиксельный монстр лобби и заставки: сетка 24×34; голова сверху, щупальца по бокам и две видимые ноги в покое. Цвета тела берутся из выбранного скина.",
     "cols": 24,
-    "rows": 25,
+    "rows": 34,
     "grid": [
       ".....TATK......KTAT.....",
       ".....KTTKKKKKKKKTTK.....",
@@ -396,7 +464,16 @@
       "..KVTKKKVKMMDMKVTKTTVTK.",
       "...TVVAKVVAKMAVVTAVVKK..",
       "...KKTTVTTKKKKKKVKKK....",
-      ".....KKKKKKKKK.KKK......"
+      ".....KKKKKKKKK.KKK......",
+      ".......KFFK...KFFK......",
+      ".......KFLK...KFLK......",
+      ".......KFFK...KFFK......",
+      ".......KFFK...KFFK......",
+      "......KKFFK...KFFKK.....",
+      "......KKFFK...KFFKK.....",
+      "......KKKKK...KKKKK.....",
+      "......KKAKK...KKAKK.....",
+      ".......KKK....KKK......."
     ],
     "palette": {
       "K": "#0d1424",
@@ -416,7 +493,7 @@
     }
   },
   "battleHero": {
-    "_comment": "Боевой пиксельный монстр стоит вертикально: голова всегда сверху, тело не поворачивается за прицелом. В idle ноги скрыты, четыре кадра ходьбы показывают ноги под телом; оружие прицеливается независимо. Точка pivot — опора ног ходового кадра.",
+    "_comment": "Боевой пиксельный монстр стоит вертикально: голова всегда сверху, тело не поворачивается за прицелом. В idle видны две устойчивые ноги, четыре кадра ходьбы показывают шаг; оружие прицеливается независимо. Точка pivot — опора ног.",
     "cols": 24,
     "rows": 34,
     "pivot": {
@@ -449,15 +526,15 @@
       "...TVVAKVVAKMAVVTAVVKK..",
       "...KKTTVTTKKKKKKVKKK....",
       ".....KKKKKKKKK.KKK......",
-      "........................",
-      "........................",
-      "........................",
-      "........................",
-      "........................",
-      "........................",
-      "........................",
-      "........................",
-      "........................"
+      ".......KFFK...KFFK......",
+      ".......KFLK...KFLK......",
+      ".......KFFK...KFFK......",
+      ".......KFFK...KFFK......",
+      "......KKFFK...KFFKK.....",
+      "......KKFFK...KFFKK.....",
+      "......KKKKK...KKKKK.....",
+      "......KKAKK...KKAKK.....",
+      ".......KKK....KKK......."
     ],
     "walk": [
       [

@@ -508,9 +508,10 @@ def test_render() -> None:
     p.walking = False
     idle_frame, idle_mask = view._actor_hero_sprite(p)
     idle_bounds = idle_frame.get_bounding_rect()
-    check("боевой idle показывает голову сверху и щупальца без ног",
-          idle_bounds.top == 0 and idle_bounds.bottom < idle_frame.get_height()
-          and all("F" not in row for row in G.BATTLE_HERO["idle"]))
+    check("боевой idle показывает голову сверху и две ноги до опоры",
+          idle_bounds.top == 0 and idle_bounds.bottom == idle_frame.get_height()
+          and any("F" in row and row.find("F") < row.rfind("F")
+                  for row in G.BATTLE_HERO["idle"][25:]))
 
     # Aim turns the weapon, not the monster: its rendered body stays vertical and unchanged.
     rotate_calls = []
@@ -1133,7 +1134,8 @@ def test_menu_layout() -> None:
         check(f"клик в настройках: {ident}", hit is not None and hit[0] == kind, str(hit))
         play_hit = G.menu_hit(rect.centerx, rect.centery, tab="play")
         check(f"на вкладке «Играть» {ident} — не настройка",
-              play_hit is None or play_hit[0] in ("mode", "diff", "map", "skin", "play"))
+              play_hit is None or play_hit[0] in ("mode", "diff", "map", "skin", "play",
+                                                       "skin_category_toggle"))
     rows = [rect for _i, rect, _k in G.settings_rows()]
     check("элементы настроек не пересекаются",
           not any(a.colliderect(b) for i, a in enumerate(rows) for b in rows[i + 1:]))
@@ -1151,6 +1153,11 @@ def test_menu_layout() -> None:
         G.draw_menu(screen, fonts, 3, 1.5, "normal", "solo", settings={
             "map": "winter", "hover": ("play", None), "pressed": ("mode", "blitz"),
             "game": G.Game(seed=5)})
+        catalog_game = G.Game(seed=5)
+        for category in G.SKIN_CATEGORIES:
+            G.draw_menu(screen, fonts, 3, 1.8, "normal", "solo", settings={
+                "skin_category": category["id"], "skin_category_open": True,
+                "hover": ("skin_category", category["id"]), "game": catalog_game})
     except Exception as exc:      # noqa: BLE001
         err = f"{type(exc).__name__}: {exc}"
     finally:
@@ -1169,14 +1176,39 @@ def test_menu_layout() -> None:
     data = G.GAMEDATA
     skin_ids = [sk["id"] for sk in data.get("skins", [])]
     check("в gamedata 12 базовых и 4 магазинных скина", len(skin_ids) == 16, str(len(skin_ids)))
+    check("в gamedata все десять категорий с описаниями",
+          len(G.SKIN_CATEGORIES) == 10 and all(category.get("description") for category in G.SKIN_CATEGORIES))
+    check("каждый скин имеет существующую категорию",
+          all(sk.get("category") in G.SKIN_CATEGORY_BY_ID for sk in G.SKIN_LIST))
     check("скины в раскладке совпадают с gamedata", sorted(layout["skins"]) == sorted(skin_ids),
           str(sorted(layout["skins"])))
-    check("герой лобби: сетка 24×25 из gamedata",
-          len(G.HERO.get("grid") or []) == 25 and all(len(r) == 24 for r in G.HERO["grid"]),
+    check("герой лобби: сетка 24×34 с ногами в idle",
+          len(G.HERO.get("grid") or []) == 34 and all(len(r) == 24 for r in G.HERO["grid"])
+          and any("F" in row for row in G.HERO["grid"][25:]),
           f"{len(G.HERO.get('grid') or [])} строк")
     for key, rect in layout["skins"].items():
         x, y = rect.center
         check(f"клик по скину {key}", G.menu_hit(x, y) == ("skin", key), str(G.menu_hit(x, y)))
+    filter_button = layout["skin_category_button"]
+    check("кнопка фильтра категории распознана",
+          G.menu_hit(*filter_button.center) == ("skin_category_toggle", None))
+    for category_id, option_rect in layout["skin_category_options"].items():
+        check(f"пункт категории {category_id} распознан",
+              G.menu_hit(*option_rect.center, skin_category_open=True) == ("skin_category", category_id))
+    for category in G.SKIN_CATEGORIES:
+        category_layout = G.menu_layout(category["id"])
+        expected = [skin["id"] for skin in G.SKIN_LIST if skin["category"] == category["id"]]
+        category_rects = list(category_layout["skins"].values())
+        check(f"каталог фильтрует категорию {category['id']}",
+              sorted(category_layout["skins"]) == sorted(expected) and bool(expected))
+        check(f"карточки категории {category['id']} помещаются и не пересекаются",
+              all(category_layout["lobby_skins"].contains(rect) for rect in category_rects)
+              and not any(a.colliderect(b) for i, a in enumerate(category_rects)
+                          for b in category_rects[i + 1:]))
+        first_id = expected[0]
+        first_rect = category_layout["skins"][first_id]
+        check(f"клик по персонажу категории {category['id']} работает",
+              G.menu_hit(*first_rect.center, skin_category=category["id"]) == ("skin", first_id))
     skin_rects = list(layout["skins"].values())
     check("плитки скинов не пересекаются",
           not any(a.colliderect(b) for i, a in enumerate(skin_rects) for b in skin_rects[i + 1:]))

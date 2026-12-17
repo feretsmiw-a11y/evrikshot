@@ -1,10 +1,10 @@
 // Скины (раскраски) и пиксельный герой лобби.
 //
 // Единый источник правды — shared/gamedata.json:
-//   • skins — раскраски основной мантии и свечения монстра;
-//   • hero — статичная пиксельная сетка лобби и заставки (поза без ног);
-//   • battleHero — вертикальный монстр со щупальцами: ноги скрыты в idle и
-//     появляются в кадрах ходьбы; сам корпус остаётся вертикальным, pivot — опора ног.
+//   • skins и skinCategories — раскраски, категории и стилистические описания;
+//   • hero — пиксельная сетка лобби и заставки, с видимыми ногами в покое;
+//   • battleHero — вертикальный монстр со щупальцами и ногами в idle и ходьбе;
+//     корпус остаётся вертикальным, pivot отмечает опору ног.
 //
 // В игре скин игрока берётся из настроек (settings.skin), боты носят остальные
 // раскраски по кругу — как и раньше.
@@ -13,7 +13,9 @@ import DATA from '../shared/gamedata.json' with { type: 'json' };
 import { shade } from './utils.js';
 
 export const SKIN_LIST = DATA.skins || [];
-export const HERO = DATA.hero || { cols: 24, rows: 26, grid: [], palette: {} };
+export const SKIN_CATEGORIES = DATA.skinCategories || [];
+export const SKIN_CATEGORY_BY_ID = Object.fromEntries(SKIN_CATEGORIES.map((category) => [category.id, category]));
+export const HERO = DATA.hero || { cols: 24, rows: 34, grid: [], palette: {} };
 export const BATTLE_HERO = DATA.battleHero || {
   cols: HERO.cols,
   rows: HERO.rows,
@@ -35,6 +37,11 @@ export function skinById(id) {
 export function skinPair(id) {
   const s = skinById(id);
   return [s.main, s.accent];
+}
+
+/** Все персонажи или только персонажи из выбранной категории. */
+export function skinsInCategory(categoryId = 'all') {
+  return categoryId === 'all' ? SKIN_LIST : SKIN_LIST.filter((skin) => skin.category === categoryId);
 }
 
 /** Развернуть палитру героя под выбранную раскраску. */

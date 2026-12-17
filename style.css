@@ -1871,8 +1871,8 @@ body.touch .spectate { bottom: auto; top: 40%; }
   position: absolute;
   left: 50%;
   bottom: 16%;
-  width: min(27vh, 250px);
-  aspect-ratio: 24 / 25;
+  width: min(20vh, 186px);
+  aspect-ratio: 24 / 34;
   transform: translateX(-50%);
   z-index: 2;
   filter: drop-shadow(0 0 26px rgba(127, 212, 255, 0.5));
@@ -1933,7 +1933,7 @@ body.touch .spectate { bottom: auto; top: 40%; }
    чтобы название читалось на чистом фоне */
 @media (max-height: 480px) {
   .intro-hero { left: 78%; bottom: 0; width: min(64vh, 300px); height: min(92vh, 430px); }
-  .intro-hero-slot { width: min(50vh, 232px); bottom: 14%; }
+  .intro-hero-slot { width: min(38vh, 176px); bottom: 14%; }
   .intro-hero-podium { bottom: 9%; height: 18px; }
 }
 /* на телефоне герой и подиум меньше, чтобы не спорить с названием */
@@ -4125,11 +4125,11 @@ body.touch .spectate { bottom: auto; top: 40%; }
 /* ==========================================================================
    2.7.2 — ЛОББИ В СТИЛЕ BATTLE ROYALE (Fortnite): герой на подиуме + скины
    --------------------------------------------------------------------------
-   • персонаж игрока встречает на входе: пиксельный герой (сетка 24×26 из
-     shared/gamedata.json → hero) стоит на подиуме с прожектором, лучами и
-     искрами; справа/слева от него — выбор раскраски;
-   • двенадцать скинов (блок skins в gamedata): плитка с мини-героем, именем и
-     полоской акцента; выбранная — со светящейся рамкой и «галочкой»;
+   • персонаж игрока встречает на входе: пиксельный герой (сетка 24×34 из
+     shared/gamedata.json → hero) стоит на подиуме с видимыми ногами, прожектором,
+     лучами и искрами; рядом — выбор раскраски и фильтр стилевых категорий;
+   • каталог скинов: плитка с мини-героем, именем и полоской акцента; выбранная —
+     со светящейся рамкой и «галочкой», закрытая ведёт в магазин;
    • всё в 16-bit стиле меню 2.7.0: прямые углы, объёмные тени, шаговые
      анимации; prefers-reduced-motion отключает движение.
    ========================================================================== */
@@ -4152,7 +4152,7 @@ body.touch .spectate { bottom: auto; top: 40%; }
   }
   .pixel-menu .pm-skin-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .pixel-menu .pm-lobby-stage { min-height: 210px; }
-  .pixel-menu .pm-lobby-hero { width: clamp(96px, 11vw, 132px); }
+  .pixel-menu .pm-lobby-hero { width: clamp(84px, 9vw, 106px); }
   .pixel-menu .pm-lobby-tag small { display: none; }
   .pixel-menu .pm-skin-card { padding: 3px 2px; }
   .pixel-menu .pm-skin-card .pm-skin-hero { width: 24px; height: 26px; }
@@ -4287,13 +4287,13 @@ body.touch .spectate { bottom: auto; top: 40%; }
   box-shadow: 0 0 18px rgba(127, 212, 255, 0.45);
 }
 
-/* герой: пиксельная фигура 24×26, стоит на верхней ступени подиума */
+/* герой 24×34: две ноги остаются видны в стоячей позе на подиуме */
 .pm-lobby-hero {
   position: absolute;
   left: 50%;
   bottom: calc(16% + 26px);
-  width: clamp(118px, 15vw, 168px);
-  aspect-ratio: 24 / 26;
+  width: clamp(92px, 10vw, 124px);
+  aspect-ratio: 24 / 34;
   transform: translateX(-50%);
   z-index: 2;
   filter: drop-shadow(0 10px 0 rgba(4, 8, 18, 0.45)) drop-shadow(0 0 22px var(--skin-main, #7fd4ff));
@@ -4378,12 +4378,39 @@ body.touch .spectate { bottom: auto; top: 40%; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   margin-bottom: 6px;
   font-size: 13px;
   letter-spacing: 0.16em;
   color: var(--px-sky);
 }
-.pm-lobby-arrows { display: inline-flex; gap: 4px; }
+.pm-skin-category-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--px-sky);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+.pm-skin-category {
+  min-width: 0;
+  max-width: 178px;
+  padding: 3px 20px 2px 7px;
+  color: #e4f4ff;
+  background: linear-gradient(180deg, #172b51, #0c1932);
+  border: 1px solid #466aa5;
+  box-shadow: 1px 2px 0 rgba(4, 8, 18, 0.55);
+  font-family: var(--px-font);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.pm-skin-category option { color: #e4f4ff; background: #101d38; }
+.pm-skin-category:focus-visible { outline: 2px solid #a9e8ff; outline-offset: 2px; }
+.pm-lobby-arrows { display: inline-flex; flex: none; gap: 4px; }
 .pm-lobby-arrows .pm-kbd { min-width: 20px; padding: 1px 4px 0; font-size: 11px; }
 
 .pm-skin-grid {
@@ -4413,6 +4440,25 @@ body.touch .spectate { bottom: auto; top: 40%; }
   border-color: var(--px-line-hi);
 }
 .pm-skin-card:active { transform: translate(1px, 2px); }
+.pm-skin-card[hidden] { display: none !important; }
+.pm-skin-card.is-locked .pm-skin-hero { opacity: 0.72; filter: grayscale(0.55) brightness(0.78); }
+.pm-skin-lock {
+  position: absolute;
+  z-index: 2;
+  top: 3px;
+  left: 2px;
+  right: 2px;
+  padding: 1px 0;
+  color: #ffe5a5;
+  background: rgba(6, 12, 25, 0.84);
+  border: 1px solid rgba(255, 209, 102, 0.62);
+  font-size: 6px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-align: center;
+  white-space: nowrap;
+}
+.pm-skin-card.is-locked:hover .pm-skin-lock { color: #fff; border-color: #ffe295; }
 .pm-skin-card .pm-skin-hero {
   display: block;
   width: 30px;
@@ -4484,7 +4530,7 @@ body.touch .spectate { bottom: auto; top: 40%; }
 @media (min-width: 861px) and (max-height: 800px) {
   .pixel-menu .pm-lobby { gap: 5px; }
   .pixel-menu .pm-lobby-stage { min-height: 0; }
-  .pixel-menu .pm-lobby-hero { width: clamp(92px, 11vw, 124px); bottom: calc(16% + 20px); }
+  .pixel-menu .pm-lobby-hero { width: clamp(82px, 9vw, 108px); bottom: calc(16% + 20px); }
   .pixel-menu .pm-lobby-podium { height: 38px; }
   .pixel-menu .pm-lobby-tag { top: 5px; padding: 2px 9px 1px; }
   .pixel-menu .pm-lobby-tag b { font-size: 15px; }
@@ -4497,7 +4543,7 @@ body.touch .spectate { bottom: auto; top: 40%; }
   .pixel-menu .pm-skin-name { font-size: 8.5px; }
 }
 @media (min-width: 861px) and (max-height: 660px) {
-  .pixel-menu .pm-lobby-hero { width: clamp(78px, 9vw, 104px); bottom: calc(16% + 16px); }
+  .pixel-menu .pm-lobby-hero { width: clamp(72px, 8vw, 92px); bottom: calc(16% + 16px); }
   .pixel-menu .pm-lobby-podium { height: 30px; }
   .pixel-menu .pm-lobby-skins { padding: 3px 6px 5px; }
   .pixel-menu .pm-skin-card .pm-skin-hero { width: 18px; height: 20px; }
@@ -4852,7 +4898,7 @@ body.touch #hud .hp-label { font-size: 12px; }
 .pm-shop-card-body { display: flex; flex: 1; flex-direction: column; min-height: 111px; padding: 8px 9px 9px; }
 .pm-shop-card-title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; }
 .pm-shop-card h3 { min-width: 0; margin: 0; overflow: hidden; color: #fff; font-family: var(--px-font); font-size: 17px; line-height: 1; letter-spacing: .045em; text-overflow: ellipsis; white-space: nowrap; }
-.pm-shop-type { flex: none; color: #91a9d0; font-size: 8px; letter-spacing: .1em; }
+.pm-shop-type { flex: none; color: #91a9d0; font-size: 8px; letter-spacing: .08em; text-transform: uppercase; }
 .pm-shop-card p { flex: 1; margin: 5px 0 7px; color: #acbddb; font-size: 11px; line-height: 1.25; }
 .pm-shop-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .pm-shop-price { display: inline-flex; align-items: center; gap: 4px; color: #ffe19a; font-family: var(--px-font); font-size: 15px; white-space: nowrap; }

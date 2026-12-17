@@ -7,7 +7,7 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "build:single": "npm run build && node tools/build-single.mjs",
-    "test": "node tools/smoke.mjs && node tools/frame-scheduler-test.mjs && node tools/render-interpolation-test.mjs && node tools/movement-test.mjs && node tools/nav-spatial-test.mjs && node tools/hero-render-test.mjs && node tools/bots-test.mjs && node tools/touch-test.mjs && node tools/hud-test.mjs && node tools/victory-test.mjs && node tools/render-cache-test.mjs && node tools/parity-test.mjs && node tools/shop-test.mjs",
+    "test": "node tools/smoke.mjs && node tools/frame-scheduler-test.mjs && node tools/render-interpolation-test.mjs && node tools/movement-test.mjs && node tools/nav-spatial-test.mjs && node tools/hero-render-test.mjs && node tools/bots-test.mjs && node tools/touch-test.mjs && node tools/hud-test.mjs && node tools/victory-test.mjs && node tools/render-cache-test.mjs && node tools/parity-test.mjs && node tools/shop-test.mjs && node tools/catalog-test.mjs",
     "build:android": "node tools/build-android.mjs",
     "android:open": "npm run build:android && npx cap open android"
   },
