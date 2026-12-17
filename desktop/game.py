@@ -4566,7 +4566,6 @@ class View:
         self.flash_bolts = []
         self._splat_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._body_cache = {}
-        self._hero_rotation_cache = {}
         self._tree_cache = {}
         self._decals = {}        # x,y -> (тип, слой) следы на земле (кровь, гильзы)
         self._splats = []        # ограниченный список для отрисовки
@@ -5985,26 +5984,11 @@ class View:
             self._body_cache[key] = cached
         return cached[0][pose_index], cached[1][pose_index]
 
-    def _orient_hero_sprite(self, body, mask, angle):
-        """Поворачивать кадр атласа к прицелу с квантом 15° и кэшем."""
-        q = (int(round(math.degrees(angle) / 15.0)) % 24) * 15
-        key = (id(body), q)
-        cached = self._hero_rotation_cache.get(key)
-        if cached is not None:
-            return cached[0], cached[1], q
-        rotated = pygame.transform.rotate(body, -q - 90)
-        rotated_mask = pygame.transform.rotate(mask, -q - 90)
-        cached = (rotated, rotated_mask)
-        self._hero_rotation_cache[key] = cached
-        if len(self._hero_rotation_cache) > 2400:
-            self._hero_rotation_cache.clear()
-        return rotated, rotated_mask, q
-
     @staticmethod
-    def _hero_sprite_layout(oriented, center):
-        """Центрировать повёрнутую позу относительно коллизии бойца."""
+    def _hero_sprite_layout(body, center):
+        """Центрировать вертикальную позу монстра над коллизией бойца."""
         center = (int(center[0]), int(center[1]))
-        return oriented.get_rect(center=center)
+        return body.get_rect(center=center)
 
     def draw_actor(self, game, cam, a):
         sx, sy = cam.to_screen(a.x, a.y)
@@ -6037,14 +6021,13 @@ class View:
             pygame.draw.line(self.screen, (int(104 + 125 * k), int(175 + 75 * k), 255),
                              tail, head, max(1, int(3 * k)))
 
-        # Боевой спрайт поворачивается вслед за прицелом; поза и маска урона
-        # берутся из одного атласа, а результат кэширован по углу и кадру.
+        # Монстр всегда стоит вертикально: голова остаётся сверху, ноги снизу.
+        # Кадр и маска урона берутся из одного атласа; оружие отдельно следует прицелу.
         body, mask = self._actor_hero_sprite(a)
-        oriented, oriented_mask, _q = self._orient_hero_sprite(body, mask, ang)
-        body_rect = self._hero_sprite_layout(oriented, (sx, sy))
-        self.screen.blit(oriented, body_rect)
+        body_rect = self._hero_sprite_layout(body, (sx, sy))
+        self.screen.blit(body, body_rect)
         if a.hurt_t > 0:
-            flash = oriented_mask.copy()
+            flash = mask.copy()
             flash.set_alpha(int(min(1.0, max(0.0, a.hurt_t) / 0.35) * 190))
             self.screen.blit(flash, body_rect)
 

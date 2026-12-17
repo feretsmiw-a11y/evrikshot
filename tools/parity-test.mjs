@@ -63,19 +63,19 @@ const webActorRender = webRenderSource.slice(
 const desktopActorRender = desktopSource.slice(
   desktopSource.indexOf('    def draw_actor('), desktopSource.indexOf('    def draw_actors('));
 check(webActorRender.includes('ctx.drawImage(hero.body')
-  && webActorRender.includes('ctx.rotate(angle + Math.PI / 2);')
+  && !webActorRender.includes('ctx.rotate(angle + Math.PI / 2);')
   && webActorRender.includes('ctx.rotate(angle);')
   && webActorRender.includes('const angle = interpolateRenderAngle(p, alpha);')
-  && desktopSource.includes('pygame.transform.rotate(body, -q - 90)')
-  && desktopActorRender.includes('self._orient_hero_sprite(body, mask, ang)')
-  && desktopActorRender.includes('self._hero_sprite_layout(oriented, (sx, sy))')
-  && desktopActorRender.includes('self.screen.blit(oriented, body_rect)')
+  && !desktopSource.includes('pygame.transform.rotate(body, -q - 90)')
+  && !desktopActorRender.includes('self._orient_hero_sprite(body, mask, ang)')
+  && desktopActorRender.includes('self._hero_sprite_layout(body, (sx, sy))')
+  && desktopActorRender.includes('self.screen.blit(body, body_rect)')
   && desktopActorRender.includes('ang = a.angle')
   && desktopActorRender.includes('draw_gun_model(self.screen, a.weapon, origin_x, origin_y, ang, model_len, a.skin[0])'),
-  'бойцы поворачиваются к прицелу, оружие держит его при движении назад на обеих платформах');
+  'монстр остаётся вертикальным, оружие отдельно следует прицелу на обеих платформах');
 check(webActorRender.includes('ctx.arc(0, 0, p.r + 5, 0, TAU);')
   && desktopActorRender.includes('tag = self.fonts.tiny.render("ТЫ"')
-  && desktopActorRender.indexOf('self.screen.blit(oriented, body_rect)') < desktopActorRender.indexOf('if a is game.player:'),
+  && desktopActorRender.indexOf('self.screen.blit(body, body_rect)') < desktopActorRender.indexOf('if a is game.player:'),
   'кольцо и метка «ТЫ» рисуются отдельными UI-слоями, а не в пиксельном спрайте');
 check(webGameSource.includes("input.hit('KeyG')") && webGameSource.includes("input.hit('KeyH')"),
   'веб: аптечка и щит используются клавишами G/H');
@@ -133,6 +133,9 @@ check(HERO.cols === 24 && HERO.rows === 25 && HERO.grid.length === 25
   && HERO.grid.every((r) => r.length === 24), 'герой лобби: сетка 24×25');
 check(HERO.grid.every((r) => [...r].every((ch) => ch === '.' || Object.hasOwn(HERO.palette, ch))),
   'герой лобби: все символы сетки есть в палитре');
+check(HERO.grid.every((row, i) => row === BATTLE_HERO.idle[i])
+  && !HERO.grid.join('').includes('F'),
+  'герой лобби: тот же вертикальный монстр, ноги скрыты в покое');
 const battleFrames = [BATTLE_HERO.idle, ...(BATTLE_HERO.walk || [])];
 check(BATTLE_HERO.cols === 24 && BATTLE_HERO.rows === 34
   && BATTLE_HERO.idle?.length === 34 && BATTLE_HERO.idle.every((r) => r.length === 24),
@@ -142,10 +145,14 @@ check(BATTLE_HERO.walk?.length === 4
   'боевой герой: четыре кадра ходьбы 24×34');
 check(JSON.stringify(BATTLE_HERO.pivot) === JSON.stringify(data.battleHero.pivot)
   && BATTLE_HERO.pivot.x === BATTLE_HERO.cols / 2
-  && BATTLE_HERO.pivot.y > BATTLE_HERO.rows / 2,
-  'боевой герой: общий pivot задан в точке опоры ступней');
+  && BATTLE_HERO.pivot.y === BATTLE_HERO.rows - 2,
+  'боевой монстр: общая точка опоры ходовых ног');
+check(BATTLE_HERO.idle.every((row) => !row.includes('F'))
+  && BATTLE_HERO.idle.slice(25).every((row) => row === '.'.repeat(BATTLE_HERO.cols))
+  && BATTLE_HERO.walk.every((frame) => frame.slice(25).some((row) => row.includes('F'))),
+  'боевой монстр: ноги скрыты в покое и появляются под телом при ходьбе');
 check(new Set(BATTLE_HERO.walk?.map((frame) => frame.join('')) || []).size >= 3,
-  'боевой герой: кадры ходьбы содержат разные шаги');
+  'боевой монстр: кадры ходьбы содержат разные шаги');
 check(battleFrames.every((frame) => frame.every((r) => [...r].every((ch) =>
   ch === '.' || Object.hasOwn(BATTLE_HERO.palette, ch)))),
   'боевой герой: все символы кадров есть в палитре');
@@ -153,7 +160,9 @@ check(battleFrames.every((frame) => frame.every((r) => [...r].every((ch) =>
   const sk = skinById('crimson');
   const pal = heroPalette(sk);
   check(pal.M === sk.main && pal.A === sk.accent, 'герой: палитра раскрывает @main и @accent');
-  check(pal.K === HERO.palette.K && pal.V === HERO.palette.V, 'герой: постоянные цвета без замены');
+  check(pal.K === HERO.palette.K && pal.V === HERO.palette.V
+    && pal.T === HERO.palette.T && pal.t === HERO.palette.t && pal.F === HERO.palette.F,
+  'монстр: контрастные щупальца и ходовые ноги используют общую палитру');
 }
 
 // --------------------------------------------------------- 2. настольная

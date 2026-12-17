@@ -503,57 +503,41 @@ def test_render() -> None:
         cam.follow(p, 1 / 60, g.shake)
         view.draw(g, cam, (700, 300))
 
-    body, mask = view._actor_hero_sprite(p)
     angles = [i * math.tau / 8 for i in range(8)]
     anchor = (700.0, 300.0)
-    center_errors = []
-    direction_errors = []
-    oriented_sizes = set()
-    cardinal_sizes = []
-    marker = pygame.Surface(body.get_size(), pygame.SRCALPHA)
-    pivot_data = G.BATTLE_HERO.get("pivot", {"x": 12, "y": 29})
-    foot = (body.get_width() // 2,
-            round(pivot_data["y"] * body.get_height() / G.BATTLE_HERO["rows"]))
-    head = (body.get_width() // 2, 3)
-    pygame.draw.circle(marker, (255, 0, 0, 255), head, 1)
-    pygame.draw.circle(marker, (0, 255, 0, 255), foot, 1)
-    for angle in angles:
-        oriented, oriented_mask, q = view._orient_hero_sprite(body, mask, angle)
-        body_rect = view._hero_sprite_layout(oriented, anchor)
-        center_errors.append(math.hypot(body_rect.centerx - anchor[0], body_rect.centery - anchor[1]))
-        oriented_sizes.add(oriented.get_size())
-        if angle in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
-            cardinal_sizes.append(oriented.get_size())
-        check("маска урона вращается вместе с корпусом", oriented_mask.get_size() == oriented.get_size())
-        marker_oriented, _, _ = view._orient_hero_sprite(marker, marker, angle)
-        red = [(x, y) for y in range(marker_oriented.get_height()) for x in range(marker_oriented.get_width())
-               if marker_oriented.get_at((x, y)).r > 200 and marker_oriented.get_at((x, y)).g < 50]
-        green = [(x, y) for y in range(marker_oriented.get_height()) for x in range(marker_oriented.get_width())
-                 if marker_oriented.get_at((x, y)).g > 200 and marker_oriented.get_at((x, y)).r < 50]
-        red_center = (sum(x for x, _ in red) / len(red), sum(y for _, y in red) / len(red)) if red else (0, 0)
-        green_center = (sum(x for x, _ in green) / len(green), sum(y for _, y in green) / len(green)) if green else (0, 0)
-        actual = math.atan2(red_center[1] - green_center[1], red_center[0] - green_center[0])
-        direction_errors.append(abs((actual - angle + math.pi) % math.tau - math.pi))
-        check("поворот корпуса калибруется с точностью до 15°", q % 15 == 0)
-    expected_cardinals = [(body.get_height(), body.get_width()),
-                          (body.get_width(), body.get_height()),
-                          (body.get_height(), body.get_width()),
-                          (body.get_width(), body.get_height())]
-    check("размер спрайта меняется при повороте к прицелу",
-          len(oriented_sizes) > 1 and cardinal_sizes == expected_cardinals)
-    check("голова/визор направлены по углу прицела",
-          max(direction_errors, default=math.tau) <= math.radians(12),
-          f"макс. отклонение {math.degrees(max(direction_errors, default=math.tau)):.2f}°")
-    check("повёрнутый спрайт центрируется над коллизией", max(center_errors, default=1) <= 0.72,
-          f"макс. смещение центра {max(center_errors, default=1):.3f} px")
-
     p.walking = False
-    idle_frame, _ = view._actor_hero_sprite(p)
+    idle_frame, idle_mask = view._actor_hero_sprite(p)
+    idle_bounds = idle_frame.get_bounding_rect()
+    check("боевой idle показывает голову сверху и щупальца без ног",
+          idle_bounds.top == 0 and idle_bounds.bottom < idle_frame.get_height()
+          and all("F" not in row for row in G.BATTLE_HERO["idle"]))
+
+    # Aim turns the weapon, not the monster: its rendered body stays vertical and unchanged.
+    rotate_calls = []
+    original_rotate = pygame.transform.rotate
+    pygame.transform.rotate = lambda surf, angle: (rotate_calls.append((surf, angle)),
+                                                    original_rotate(surf, angle))[1]
+    centered = True
+    try:
+        for angle in angles:
+            p.angle = angle
+            pose, pose_mask = view._actor_hero_sprite(p)
+            body_rect = view._hero_sprite_layout(pose, anchor)
+            centered = centered and body_rect.center == (int(anchor[0]), int(anchor[1]))
+            centered = centered and pose is idle_frame and pose_mask is idle_mask
+            view.draw_actor(g, cam, p)
+    finally:
+        pygame.transform.rotate = original_rotate
+    check("монстр остаётся вертикальным при любом угле прицела", centered and not rotate_calls)
+
     p.walking = True
     p.step_phase = 0.4
     walk_frame, _ = view._actor_hero_sprite(p)
-    check("боевой атлас показывает отдельную позу шага",
-          pygame.image.tostring(idle_frame, "RGBA") != pygame.image.tostring(walk_frame, "RGBA"))
+    walk_bounds = walk_frame.get_bounding_rect()
+    check("ходьба показывает отдельный кадр и ноги ниже корпуса",
+          pygame.image.tostring(idle_frame, "RGBA") != pygame.image.tostring(walk_frame, "RGBA")
+          and walk_bounds.bottom == walk_frame.get_height()
+          and any("F" in row for row in G.BATTLE_HERO["walk"][0][25:]))
 
     backpedal_angle = math.pi
     p.angle = backpedal_angle

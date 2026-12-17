@@ -1705,12 +1705,11 @@ export class Renderer {
         ctx.restore();
       }
 
-      // The original battle sprite is authored upright (facing north); turn the
-      // whole pose toward aim so its visor, limbs, and walk cycle stay coherent.
+      // Keep the monster upright on screen: its head stays above its feet.
+      // The weapon below tracks the aim independently of the body's pose.
       const sourceX = frameIndex * BATTLE_HERO.cols;
       const smoothing = ctx.imageSmoothingEnabled;
       ctx.save();
-      ctx.rotate(angle + Math.PI / 2);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(hero.body, sourceX, 0, BATTLE_HERO.cols, BATTLE_HERO.rows, ...spriteBox);
       if (p.hurtT > 0) {

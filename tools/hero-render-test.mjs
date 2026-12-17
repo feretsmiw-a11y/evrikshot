@@ -1,5 +1,5 @@
-// Check that the battle atlas turns with aim, animates its walk frames, and
-// keeps weapon aim independent of travel direction (including backpedalling).
+// Check that the tentacled monster stays upright, hides its legs at rest,
+// reveals them in the walk cycle, and keeps weapon aim independent of travel.
 import assert from 'node:assert/strict';
 
 globalThis.window = globalThis.window || {
@@ -55,6 +55,12 @@ const { Game } = await import('../src/game.js');
 const { Renderer } = await import('../src/render.js');
 const { makeWeapon } = await import('../src/weapons.js');
 const { BATTLE_HERO } = await import('../src/skins.js');
+assert.ok(BATTLE_HERO.idle.slice(0, 9).some((row) => row.includes('W')),
+  'monster eyes and head are in the upper part of the idle pose');
+assert.ok(BATTLE_HERO.idle.every((row) => !row.includes('F')),
+  'walking legs are hidden while the monster is idle');
+assert.ok(BATTLE_HERO.walk.every((frame) => frame.slice(25).some((row) => row.includes('F'))),
+  'walking frames reveal legs below the body');
 const game = new Game(null);
 const player = game.player;
 assert.ok(player, 'game has a player');
@@ -86,16 +92,14 @@ for (let i = 0; i < 8; i++) {
   context.images.length = 0;
   renderer._drawPlayers(context, game, view);
 
-  assert.equal(context.rotations.length, 1, `body uses one aim rotation at direction ${i}`);
-  assert.ok(Math.abs(context.rotations[0] - (angle + Math.PI / 2)) < 1e-9,
-    `body faces the aim angle at direction ${i}`);
+  assert.equal(context.rotations.length, 0, `body stays upright at aim direction ${i}`);
   assert.deepEqual(context.translations[0], [player.x, player.y],
     `idle body remains centred on the collision in direction ${i}`);
   assert.deepEqual(context.translations[1], [3, 13], `shadow stays under the centered actor in direction ${i}`);
 
   const bodyDraw = context.images.find((args) => args.length === 9
     && createdCanvases.includes(args[0]) && args[3] === BATTLE_HERO.cols && args[4] === BATTLE_HERO.rows);
-  assert.ok(bodyDraw, `original battle sprite drawn in direction ${i}`);
+  assert.ok(bodyDraw, `upright battle monster drawn at aim direction ${i}`);
   const expectedWidth = player.r * 2.8 * BATTLE_HERO.cols / BATTLE_HERO.rows;
   const expectedHeight = player.r * 2.8;
   assert.ok(Math.abs(bodyDraw[7] - expectedWidth) < 1e-9
@@ -120,14 +124,12 @@ context.images.length = 0;
 renderer._drawPlayers(context, game, view);
 assert.ok(player.vx * Math.cos(backpedalAngle) + player.vy * Math.sin(backpedalAngle) < 0,
   'test actor is moving opposite to its aim');
-assert.equal(context.rotations.length, 2, 'body and pistol each use their own aim transform');
-assert.ok(Math.abs(context.rotations[0] - (backpedalAngle + Math.PI / 2)) < 1e-9,
-  'body still faces the independent aim while backpedalling');
-assert.ok(Math.abs(context.rotations[1] - backpedalAngle) < 1e-9,
-  'pistol remains aimed at the target while the actor retreats');
+assert.equal(context.rotations.length, 1, 'only the pistol uses an aim transform');
+assert.ok(Math.abs(context.rotations[0] - backpedalAngle) < 1e-9,
+  'pistol tracks the target while the monster stays upright and retreats');
 const walkingBody = context.images.find((args) => args.length === 9
   && createdCanvases.includes(args[0]) && args[3] === BATTLE_HERO.cols && args[4] === BATTLE_HERO.rows);
 assert.ok(walkingBody && walkingBody[1] === BATTLE_HERO.cols,
   'walking selects a limb-motion frame while backpedalling');
 
-console.log('✓ web hero: aim-facing sprite, walk cycle, separate pistol aim, and backpedalling pass');
+console.log('✓ web monster: upright pose, hidden idle legs, walking legs, separate pistol aim, and backpedalling pass');
