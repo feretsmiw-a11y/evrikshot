@@ -71,6 +71,15 @@ export function drawWeaponModel(ctx, weapon, x, y, length) {
   ctx.fillRect(muzzleStart + length * 0.05, cy - h * 0.14, Math.max(1, (right - muzzleStart) * 0.56), Math.max(0.7, h * 0.06));
   ctx.fillStyle = dark;
   ctx.fillRect(right - Math.max(1.5, s * 1.6), cy - h * 0.28, Math.max(1.5, s * 1.6), h * 0.56);
+  // Machined muzzle brake: a steel collar, two ports and a narrow bore highlight.
+  ctx.fillStyle = shell;
+  ctx.fillRect(right - Math.max(3, s * 3.4), cy - h * 0.3, Math.max(1, s * 0.7), h * 0.6);
+  ctx.fillStyle = '#0b1018';
+  for (const portY of [-0.13, 0.08]) {
+    ctx.fillRect(right - Math.max(2.5, s * 2.7), cy + h * portY, Math.max(1, s * 0.9), Math.max(0.7, h * 0.08));
+  }
+  ctx.fillStyle = '#dce7f3';
+  ctx.fillRect(right - Math.max(1.2, s * 1.25), cy - h * 0.18, Math.max(0.6, s * 0.45), h * 0.36);
 
   // Main receiver with a raised top plane and a small rarity-colored detail.
   roundRect(ctx, bodyX, bodyY, bodyW, bodyH, Math.max(1, s * 1.8));
@@ -86,6 +95,44 @@ export function drawWeaponModel(ctx, weapon, x, y, length) {
   ctx.fillRect(bodyX + bodyW * 0.12, bodyY + bodyH * 0.18, bodyW * 0.45, Math.max(0.8, h * 0.12));
   ctx.fillStyle = accent;
   ctx.fillRect(bodyX + bodyW * 0.66, bodyY + bodyH * 0.18, Math.max(1, bodyW * 0.16), Math.max(1, h * 0.18));
+
+  // Ejection port, charging handle and receiver pins give every firearm a
+  // readable machined side instead of a single flat block.
+  const portX = bodyX + bodyW * (id === 'pistol' || id === 'deagle' ? 0.17 : 0.48);
+  const portW = Math.max(2.2, bodyW * (id === 'lmg' ? 0.24 : 0.2));
+  roundRect(ctx, portX, cy - h * 0.02, portW, Math.max(1.2, h * 0.24), Math.max(0.6, s * 0.55));
+  ctx.fillStyle = '#101722';
+  ctx.fill();
+  ctx.fillStyle = '#8799ad';
+  ctx.fillRect(portX + portW * 0.12, cy + h * 0.01, Math.max(0.7, portW * 0.68), Math.max(0.65, h * 0.04));
+  ctx.fillStyle = dark;
+  ctx.fillRect(portX + portW + h * 0.16, cy - h * 0.08, Math.max(1, s * 1.3), Math.max(1, h * 0.18));
+  for (const pinX of [bodyX + bodyW * 0.12, bodyX + bodyW * 0.88]) {
+    ctx.beginPath();
+    ctx.arc(pinX, cy + bodyH * 0.23, Math.max(0.55, s * 0.42), 0, Math.PI * 2);
+    ctx.fillStyle = '#a7b6c8';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(pinX - s * 0.3, cy + bodyH * 0.23);
+    ctx.lineTo(pinX + s * 0.3, cy + bodyH * 0.23);
+    ctx.strokeStyle = '#273345';
+    ctx.lineWidth = Math.max(0.45, s * 0.3);
+    ctx.stroke();
+  }
+  if (id === 'pistol' || id === 'deagle') {
+    // Rear slide serrations and front sight make handguns distinct from rifles.
+    for (let i = 0; i < 4; i++) {
+      const sx = bodyX + bodyW * 0.1 + i * Math.max(1.1, s * 1.35);
+      ctx.strokeStyle = '#111823';
+      ctx.lineWidth = Math.max(0.5, s * 0.45);
+      ctx.beginPath();
+      ctx.moveTo(sx, bodyY + bodyH * 0.09);
+      ctx.lineTo(sx + s * 0.55, bodyY + bodyH * 0.45);
+      ctx.stroke();
+    }
+    ctx.fillStyle = light;
+    ctx.fillRect(bodyX + bodyW * 0.08, bodyY - h * 0.12, Math.max(1, s * 1.2), Math.max(1, h * 0.12));
+  }
 
   // Pistol grip, trigger, and trigger guard.
   const gripX = bodyX + bodyW * (id === 'pistol' || id === 'deagle' ? 0.56 : 0.34);

@@ -7,6 +7,8 @@ import { STORM_PHASES } from './game.js';
 import { ITEMS } from './weapons.js';
 import { BATTLE_HERO, heroPalette, skinById } from './skins.js';
 import { drawWeaponSprite } from './weapon-model.js';
+import { drawPickaxeModel } from './pickaxe-model.js';
+import { cosmeticShop } from './shop.js';
 import { interpolateRenderAngle, interpolateRenderValue } from './render-interpolation.js';
 
 const GROUND_SCALE = 0.5;
@@ -1622,29 +1624,22 @@ export class Renderer {
       const angle = interpolateRenderAngle(p, alpha);
       const stepPhase = interpolateRenderValue(p, 'stepPhase', alpha);
       const walking = p.walking ?? p.moving;
+      const bob = Math.sin((Number(stepPhase) || 0) * 2) * (walking ? 0.8 : 0);
       const hero = battleHeroSprite(p.skinId);
       const walkPhase = ((Number(stepPhase) || 0) % TAU + TAU) % TAU;
       const walkIndex = walking && hero.walkCount
         ? Math.floor((walkPhase / TAU) * hero.walkCount) : -1;
       const frameIndex = walkIndex < 0 ? 0 : walkIndex + 1;
       const spriteH = p.r * 2.8;
-      const spriteScale = spriteH / BATTLE_HERO.rows;
       const spriteW = spriteH * BATTLE_HERO.cols / BATTLE_HERO.rows;
-      const pivotX = (BATTLE_HERO.pivot?.x ?? BATTLE_HERO.cols / 2) * spriteScale;
-      const pivotY = (BATTLE_HERO.pivot?.y ?? BATTLE_HERO.rows) * spriteScale;
       const spriteBox = [-spriteW / 2, -spriteH / 2, spriteW, spriteH];
-      const facingLeft = Math.cos(angle) < -1e-6;
-      const footLocalX = (pivotX - spriteW / 2) * (facingLeft ? -1 : 1);
-      const footLocalY = pivotY - spriteH / 2;
-      const footX = footLocalX;
-      const footY = footLocalY;
       ctx.save();
-      // Корпус остаётся вертикальным над коллизией; pivot держит тень у ног.
-      ctx.translate(x, y);
+      // В атласе боец смотрит вверх; поворачиваем всю позу по углу прицела.
+      ctx.translate(x, y + bob);
 
-      // мягкая тень под фактической точкой контакта ступней
+      // мягкая тень под бойцом
       ctx.save();
-      ctx.translate(footX, footY);
+      ctx.translate(3, 13);
       ctx.scale(1, 0.46);
       const sh = ctx.createRadialGradient(0, 0, 2, 0, 0, 20);
       sh.addColorStop(0, 'rgba(8,16,10,0.34)');
@@ -1710,12 +1705,12 @@ export class Renderer {
         ctx.restore();
       }
 
-      // Исходный боевой спрайт всегда стоит вертикально: голова сверху, ноги снизу.
-      // Влево он смотрит зеркально, но никогда не ложится при повороте к прицелу.
+      // The original battle sprite is authored upright (facing north); turn the
+      // whole pose toward aim so its visor, limbs, and walk cycle stay coherent.
       const sourceX = frameIndex * BATTLE_HERO.cols;
       const smoothing = ctx.imageSmoothingEnabled;
       ctx.save();
-      if (facingLeft) ctx.scale(-1, 1);
+      ctx.rotate(angle + Math.PI / 2);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(hero.body, sourceX, 0, BATTLE_HERO.cols, BATTLE_HERO.rows, ...spriteBox);
       if (p.hurtT > 0) {
@@ -1736,27 +1731,15 @@ export class Renderer {
         ctx.restore();
       }
 
-      // Кирка остаётся в руках, но не подменяет форму бойца.
+      // Кирка — отдельная косметическая модель; корпус и оружие сохраняют
+      // общий угол прицеливания, даже если боец движется назад.
       if (!p.buildMode && p.picking === 'pickaxe' && !p.isBot) {
         const swing = p.swingT > 0 ? Math.sin((1 - p.swingT) * Math.PI) * 0.7 : 0;
         ctx.save();
         ctx.rotate(angle);
         ctx.translate(24, 0);
         ctx.rotate(swing - 0.2);
-        ctx.strokeStyle = '#8a5a33';
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(16, 0);
-        ctx.stroke();
-        ctx.fillStyle = '#cfd6df';
-        ctx.beginPath();
-        ctx.moveTo(14, -2);
-        ctx.lineTo(26, -10);
-        ctx.lineTo(28, -6);
-        ctx.lineTo(18, 2);
-        ctx.closePath();
-        ctx.fill();
+        drawPickaxeModel(ctx, cosmeticShop.selectedPickaxe, 0, 0, 38);
         ctx.restore();
       }
 
@@ -2342,24 +2325,7 @@ export class Renderer {
       }
 
       if (s.type === 'pickaxe') {
-        ctx.strokeStyle = '#c9d2dc';
-        ctx.lineWidth = 5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(x + 20, y0 + 46);
-        ctx.lineTo(x + 42, y0 + 20);
-        ctx.stroke();
-        ctx.strokeStyle = '#8a5a33';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.moveTo(x + 18, y0 + 48);
-        ctx.lineTo(x + 32, y0 + 33);
-        ctx.stroke();
-        ctx.strokeStyle = '#e2e8ee';
-        ctx.beginPath();
-        ctx.moveTo(x + 34, y0 + 16);
-        ctx.lineTo(x + 50, y0 + 24);
-        ctx.stroke();
+        drawPickaxeModel(ctx, cosmeticShop.selectedPickaxe, x + 12, y0 + 34, 40);
       } else if (s.type === 'weapon') {
         const w = s.weapon;
         if (w) {

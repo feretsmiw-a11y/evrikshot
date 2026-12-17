@@ -507,57 +507,68 @@ def test_render() -> None:
     angles = [i * math.tau / 8 for i in range(8)]
     anchor = (700.0, 300.0)
     center_errors = []
-    pivot_errors = []
+    direction_errors = []
     oriented_sizes = set()
     cardinal_sizes = []
-    facing_checks = []
     marker = pygame.Surface(body.get_size(), pygame.SRCALPHA)
     pivot_data = G.BATTLE_HERO.get("pivot", {"x": 12, "y": 29})
-    foot = (round(pivot_data["x"] * body.get_width() / G.BATTLE_HERO["cols"]),
+    foot = (body.get_width() // 2,
             round(pivot_data["y"] * body.get_height() / G.BATTLE_HERO["rows"]))
     head = (body.get_width() // 2, 3)
     pygame.draw.circle(marker, (255, 0, 0, 255), head, 1)
     pygame.draw.circle(marker, (0, 255, 0, 255), foot, 1)
-    marker_mask = marker.copy()
-    vertical_errors = []
-    head_above_feet = []
     for angle in angles:
-        oriented, oriented_mask, pivot_x, pivot_y = view._orient_hero_sprite(body, mask, angle)
-        facing_left = math.cos(angle) < -1e-6
-        facing_checks.append((facing_left, oriented is not body))
-        body_rect, foot_screen = view._hero_sprite_layout(oriented, pivot_x, pivot_y, anchor)
+        oriented, oriented_mask, q = view._orient_hero_sprite(body, mask, angle)
+        body_rect = view._hero_sprite_layout(oriented, anchor)
         center_errors.append(math.hypot(body_rect.centerx - anchor[0], body_rect.centery - anchor[1]))
-        source_pivot_x = pivot_data["x"] * body.get_width() / G.BATTLE_HERO["cols"]
-        source_pivot_y = pivot_data["y"] * body.get_height() / G.BATTLE_HERO["rows"]
-        expected_pivot_x = body.get_width() - source_pivot_x if facing_left else source_pivot_x
-        expected_foot = (round(anchor[0] + expected_pivot_x - body.get_width() / 2),
-                         round(anchor[1] + source_pivot_y - body.get_height() / 2))
-        pivot_errors.append(math.hypot(foot_screen[0] - expected_foot[0], foot_screen[1] - expected_foot[1]))
         oriented_sizes.add(oriented.get_size())
         if angle in (0, math.pi / 2, math.pi, 3 * math.pi / 2):
             cardinal_sizes.append(oriented.get_size())
-        check("маска урона зеркалится вместе с корпусом", oriented_mask.get_size() == oriented.get_size())
-        marker_oriented, _, _, _ = view._orient_hero_sprite(marker, marker_mask, angle)
+        check("маска урона вращается вместе с корпусом", oriented_mask.get_size() == oriented.get_size())
+        marker_oriented, _, _ = view._orient_hero_sprite(marker, marker, angle)
         red = [(x, y) for y in range(marker_oriented.get_height()) for x in range(marker_oriented.get_width())
                if marker_oriented.get_at((x, y)).r > 200 and marker_oriented.get_at((x, y)).g < 50]
         green = [(x, y) for y in range(marker_oriented.get_height()) for x in range(marker_oriented.get_width())
                  if marker_oriented.get_at((x, y)).g > 200 and marker_oriented.get_at((x, y)).r < 50]
         red_center = (sum(x for x, _ in red) / len(red), sum(y for _, y in red) / len(red)) if red else (0, 0)
         green_center = (sum(x for x, _ in green) / len(green), sum(y for _, y in green) / len(green)) if green else (0, 0)
-        vx, vy = red_center[0] - green_center[0], red_center[1] - green_center[1]
-        vertical_errors.append(abs(vx))
-        head_above_feet.append(-vy)
-    expected_cardinals = [body.get_size()] * 4
-    check("корпус и hit-flash сохраняют исходные вертикальные размеры во всех направлениях",
-          len(oriented_sizes) == 1 and cardinal_sizes == expected_cardinals)
-    check("голова остаётся сверху, ноги снизу при любом прицеле",
-          max(vertical_errors, default=99) <= 4.0 and min(head_above_feet, default=-1) > 0,
-          f"макс. поперечное отклонение {max(vertical_errors, default=99):.2f} px")
-    check("корпус зеркалится только при взгляде влево", all(left == flipped for left, flipped in facing_checks))
-    check("корпус центрирован над коллизией", max(center_errors, default=1) <= 0.72,
+        actual = math.atan2(red_center[1] - green_center[1], red_center[0] - green_center[0])
+        direction_errors.append(abs((actual - angle + math.pi) % math.tau - math.pi))
+        check("поворот корпуса калибруется с точностью до 15°", q % 15 == 0)
+    expected_cardinals = [(body.get_height(), body.get_width()),
+                          (body.get_width(), body.get_height()),
+                          (body.get_height(), body.get_width()),
+                          (body.get_width(), body.get_height())]
+    check("размер спрайта меняется при повороте к прицелу",
+          len(oriented_sizes) > 1 and cardinal_sizes == expected_cardinals)
+    check("голова/визор направлены по углу прицела",
+          max(direction_errors, default=math.tau) <= math.radians(12),
+          f"макс. отклонение {math.degrees(max(direction_errors, default=math.tau)):.2f}°")
+    check("повёрнутый спрайт центрируется над коллизией", max(center_errors, default=1) <= 0.72,
           f"макс. смещение центра {max(center_errors, default=1):.3f} px")
-    check("тень остаётся непосредственно под ступнями", max(pivot_errors, default=99) <= 1.5,
-          f"макс. ошибка pivot {max(pivot_errors, default=99):.3f} px")
+
+    p.walking = False
+    idle_frame, _ = view._actor_hero_sprite(p)
+    p.walking = True
+    p.step_phase = 0.4
+    walk_frame, _ = view._actor_hero_sprite(p)
+    check("боевой атлас показывает отдельную позу шага",
+          pygame.image.tostring(idle_frame, "RGBA") != pygame.image.tostring(walk_frame, "RGBA"))
+
+    backpedal_angle = math.pi
+    p.angle = backpedal_angle
+    p.vx = -math.cos(backpedal_angle) * 100
+    p.vy = -math.sin(backpedal_angle) * 100
+    weapon_angles = []
+    original_draw_gun_model = G.draw_gun_model
+    G.draw_gun_model = lambda _screen, _weapon, _x, _y, aim, _length, _hand=None: weapon_angles.append(aim)
+    try:
+        view.draw_actor(g, cam, p)
+    finally:
+        G.draw_gun_model = original_draw_gun_model
+    check("пистолет сохраняет прицел при движении назад",
+          p.vx * math.cos(backpedal_angle) + p.vy * math.sin(backpedal_angle) < 0
+          and len(weapon_angles) == 1 and abs(weapon_angles[0] - backpedal_angle) < 1e-9)
     check("кадр рисуется без ошибок", True)
     check("слои графики: пост-обработка и bloom",
           all(hasattr(view, n) for n in ("_atmos", "_dust", "_bloom", "_cloud_tile")))
@@ -1173,7 +1184,7 @@ def test_menu_layout() -> None:
     # ---------------------------------------------------- лобби 2.7.2: скины
     data = G.GAMEDATA
     skin_ids = [sk["id"] for sk in data.get("skins", [])]
-    check("в gamedata 12 скинов", len(skin_ids) == 12, str(len(skin_ids)))
+    check("в gamedata 12 базовых и 4 магазинных скина", len(skin_ids) == 16, str(len(skin_ids)))
     check("скины в раскладке совпадают с gamedata", sorted(layout["skins"]) == sorted(skin_ids),
           str(sorted(layout["skins"])))
     check("герой лобби: сетка 24×25 из gamedata",
@@ -1221,6 +1232,124 @@ def test_menu_layout() -> None:
     check("лобби с выбранным скином рисуется", err is None, err or "")
     check("игрок в бою носит выбранный скин",
           lobby_skin == G.skin_pair("neon"), str(lobby_skin))
+
+
+def test_cosmetic_shop() -> None:
+    """Магазин: daily coins, покупки, экипировка, hit-testing и сохранение."""
+    print("магазин косметики:")
+    items = G.SHOP_ITEMS
+    skin_items = [item for item in items if item.get("type") == "skin"]
+    pickaxe_items = [item for item in items if item.get("type") == "pickaxe"
+                     and item.get("id") != G.SHOP_DEFAULT_PICKAXE]
+    check("ежедневная награда равна 100 монетам", G.SHOP_DAILY_REWARD == 100,
+          str(G.SHOP_DAILY_REWARD))
+    check("магазин содержит новые скины и кирки", len(skin_items) == 4 and len(pickaxe_items) == 4,
+          f"{len(skin_items)} скинов / {len(pickaxe_items)} кирок")
+    check("цены скинов в диапазоне 250–1000",
+          all(250 <= int(item["price"]) <= 1000 for item in skin_items))
+    check("цены кирок в диапазоне 400–1200",
+          all(400 <= int(item["price"]) <= 1200 for item in pickaxe_items))
+
+    layout = G.menu_layout()
+    card_rects = list(layout["shop_items"].values())
+    check("все карточки магазина помещаются в экран",
+          all(0 <= rect.x and rect.right <= G.WIDTH and 0 <= rect.y and rect.bottom <= G.HEIGHT
+              for rect in card_rects))
+    check("карточки магазина не пересекаются",
+          not any(a.colliderect(b) for i, a in enumerate(card_rects) for b in card_rects[i + 1:]))
+
+    old_xdg = os.environ.get("XDG_DATA_HOME")
+    with tempfile.TemporaryDirectory(prefix="evrikshot-shop-test-") as profile_dir:
+        os.environ["XDG_DATA_HOME"] = profile_dir
+        try:
+            game = G.Game(seed=41)
+            state = game.shop_state()
+            check("новый профиль получает стартовую кирку бесплатно",
+                  state["owned"] == [G.SHOP_DEFAULT_PICKAXE]
+                  and state["pickaxe"] == G.SHOP_DEFAULT_PICKAXE, str(state))
+            check("новый профиль начинает с нулевым балансом", state["coins"] == 0, str(state["coins"]))
+
+            # Хит-тесты повторяют реальные позиции меню и используют game, как основной цикл.
+            claim_rect = layout["shop_claim"]
+            check("клик по награде распознан",
+                  G.menu_hit(*claim_rect.center, tab="shop", game=game) == ("shop_claim", None))
+            for key, rect in layout["shop_filters"].items():
+                check(f"фильтр магазина {key} распознан",
+                      G.menu_hit(*rect.center, tab="shop", game=game) == ("shop_filter", key))
+            for item_id in ("skin_forge", "pickaxe_cinder"):
+                rect = layout["shop_items"][item_id]
+                check(f"карточка магазина {item_id} распознана",
+                      G.menu_hit(*rect.center, tab="shop", game=game) == ("shop_item", item_id))
+            tab_shop = layout["tabs"]["shop"]
+            check("вкладка магазина распознана",
+                  G.menu_hit(*tab_shop.center, tab="play", game=game) == ("tab", "shop"))
+            locked = layout["skins"]["forge"]
+            check("закрытый скин в лобби ведёт в магазин",
+                  G.menu_hit(*locked.center, tab="play", game=game) == ("tab", "shop"))
+
+            check("ежедневную награду можно забрать один раз",
+                  game.claim_daily_coins() and not game.claim_daily_coins()
+                  and game.shop_state()["coins"] == G.SHOP_DAILY_REWARD,
+                  str(game.shop_state()))
+            check("покупка без монет не проходит",
+                  game.purchase_cosmetic("skin_forge") == "insufficient"
+                  and "skin_forge" not in game.shop_state()["owned"])
+            check("неизвестная покупка отклоняется", game.purchase_cosmetic("not-a-cosmetic") == "unknown")
+
+            # Выдаём тестовый баланс, чтобы проверить и skin, и pickaxe через реальные методы профиля.
+            game.shop_state()["coins"] = 1_500
+            game.save_best()
+            check("скин покупается и баланс уменьшается",
+                  game.purchase_cosmetic("skin_forge") == "purchased"
+                  and game.shop_state()["coins"] == 850
+                  and "skin_forge" in game.shop_state()["owned"], str(game.shop_state()))
+            game.set_setting("skin", "forge")
+            check("купленный скин доступен в лобби",
+                  G.menu_hit(*locked.center, tab="play", game=game) == ("skin", "forge"))
+            check("кирка покупается", game.purchase_cosmetic("pickaxe_cinder") == "purchased"
+                  and game.shop_state()["coins"] == 400, str(game.shop_state()))
+            check("купленную кирку можно экипировать",
+                  game.equip_pickaxe("pickaxe_cinder")
+                  and game.shop_state()["pickaxe"] == "pickaxe_cinder")
+            check("повторная покупка не списывает монеты",
+                  game.purchase_cosmetic("skin_forge") == "owned" and game.shop_state()["coins"] == 400)
+            game.save_best()
+
+            loaded = G.Game(seed=42)
+            restored = loaded.shop_state()
+            check("покупки, экипировка и награда переживают перезапуск",
+                  restored["coins"] == 400 and "skin_forge" in restored["owned"]
+                  and "pickaxe_cinder" in restored["owned"]
+                  and restored["pickaxe"] == "pickaxe_cinder"
+                  and restored["lastDailyClaim"] == G.shop_day_key()
+                  and loaded.setting("skin") == "forge", str(restored))
+
+            screen = pygame.display.set_mode((G.WIDTH, G.HEIGHT))
+            fonts = G.Fonts()
+            render_error = None
+            _strict_pygame(True)
+            try:
+                for filter_id in ("all", "skin", "pickaxe"):
+                    settings = {**loaded.profile.get("settings", {}),
+                                "game": loaded, "shop": restored,
+                                "shop_filter": filter_id, "flash": "",
+                                "hover": ("shop_filter", filter_id),
+                                "pressed": (None, None)}
+                    G.draw_menu(screen, fonts, loaded.best, 1.25, loaded.difficulty,
+                                loaded.mode, settings=settings, tab="shop")
+                    pixels = pygame.image.tostring(screen, "RGB")
+                    check(f"витрина магазина рисуется с фильтром {filter_id}",
+                          len(pixels) == G.WIDTH * G.HEIGHT * 3 and len(set(pixels)) > 1)
+            except Exception as exc:      # noqa: BLE001 — ошибка отрисовки runtime важна
+                render_error = f"{type(exc).__name__}: {exc}"
+            finally:
+                _strict_pygame(False)
+            check("магазин отрисовывается без ошибки pygame", render_error is None, render_error or "")
+        finally:
+            if old_xdg is None:
+                os.environ.pop("XDG_DATA_HOME", None)
+            else:
+                os.environ["XDG_DATA_HOME"] = old_xdg
 
 
 def test_intro() -> None:
@@ -1820,6 +1949,7 @@ TESTS = [
     ("вступление", test_intro),
     ("боты и препятствия", test_bots_never_push_walls),
     ("меню и режимы", test_menu_layout),
+    ("магазин косметики", test_cosmetic_shop),
     ("качество карты", test_world_quality),
     ("звук", test_audio_gain),
     ("пауза и победа", test_pause_and_victory),

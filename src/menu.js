@@ -7,6 +7,8 @@ import {
   settings, MODES, DIFFICULTIES, QUALITY, FPS_LIMITS, MAPS, SEASONS,
 } from './settings.js';
 import { SKIN_LIST, skinById, heroSVG } from './skins.js';
+import { drawPickaxeModel } from './pickaxe-model.js';
+import { cosmeticShop, SHOP_ITEMS, DAILY_REWARD, nextDailyResetMs, shopItemMeta } from './shop.js';
 import { syncSoundButton } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -209,11 +211,16 @@ export class MenuUI {
     this.onPlay = onPlay;
     this.onBack = onBack;
     this.tab = 'play';
+    this.shopFilter = 'all';
+    this.shopCards = new Map();
+    this.shopToday = '';
+    this.shopMessageTimer = null;
 
     this.buildModeCards();
     this.buildDifficultyCards();
     this.buildMapCards();
     this.buildSkinCards();
+    this.buildShopCards();
     this.buildQualityOptions();
     this.buildFpsOptions();
     this.applyFpsLabels();
@@ -222,6 +229,12 @@ export class MenuUI {
     this.buildBindings();
     this.refresh();
     settings.on(() => this.refresh());
+    cosmeticShop.on(() => this.refreshShop());
+    window.setInterval(() => {
+      const day = new Date().toISOString().slice(0, 10);
+      if (day !== this.shopToday) this.refreshShop();
+      this.updateShopClock();
+    }, 1000);
   }
 
   // ------------------------------------------------------------- построение
@@ -321,7 +334,7 @@ export class MenuUI {
     const host = $('skin-list');
     if (!host) return;
     host.innerHTML = '';
-    SKIN_LIST.forEach((s, i) => {
+    SKIN_LIST.filter((skin) => cosmeticShop.isSkinOwned(skin.id)).forEach((s, i) => {
       const card = el('button', 'pm-skin-card');
       card.style.setProperty('--i', String(i));
       card.dataset.skin = s.id;
@@ -337,6 +350,163 @@ export class MenuUI {
       card.addEventListener('click', () => this.pick('skin', s.id));
       host.appendChild(card);
     });
+  }
+
+  buildShopCards() {
+    const host = $('shop-grid');
+    if (!host) return;
+    host.innerHTML = '';
+    this.shopCards.clear();
+    const rarityLabels = { common: 'ОБЫЧНОЕ', uncommon: 'НЕОБЫЧНОЕ', rare: 'РЕДКОЕ', epic: 'ЭПИЧЕСКОЕ', legendary: 'ЛЕГЕНДАРНОЕ' };
+    SHOP_ITEMS.forEach((raw) => {
+      const item = shopItemMeta(raw);
+      const article = el('article', 'pm-shop-card');
+      article.dataset.shopCard = item.id;
+      article.dataset.shopType = item.type;
+      article.style.setProperty('--rarity', item.rarityColor);
+      const art = item.type === 'skin'
+        ? `<span class="pm-shop-skin-art" aria-hidden="true">${heroSVG(item.skinId)}</span>`
+        : `<canvas class="pm-shop-pickaxe-art" data-pickaxe-preview="${item.id}" width="368" height="200" role="img" aria-label="Кирка ${item.name}"></canvas>`;
+      article.innerHTML = `
+        <div class="pm-shop-card-art">
+          ${art}
+          <span class="pm-shop-rarity">${rarityLabels[item.rarity] || rarityLabels.common}</span>
+        </div>
+        <div class="pm-shop-card-body">
+          <div class="pm-shop-card-title-row">
+            <h3>${item.name}</h3><span class="pm-shop-type">${item.type === 'skin' ? 'БОЕЦ' : 'КИРКА'}</span>
+          </div>
+          <p>${item.description || ''}</p>
+          <div class="pm-shop-card-foot">
+            <span class="pm-shop-price ${item.price === 0 ? 'is-free' : ''}">
+              ${item.price === 0 ? 'БЕСПЛАТНО' : `<i aria-hidden="true">◈</i><span>${item.price}</span>`}
+            </span>
+            <button class="pm-shop-action" type="button" data-shop-action="${item.id}"></button>
+          </div>
+        </div>`;
+      host.appendChild(article);
+      this.shopCards.set(item.id, article);
+    });
+    for (const canvas of host.querySelectorAll('[data-pickaxe-preview]')) {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      ctx.setTransform(2, 0, 0, 2, 0, 0);
+      ctx.clearRect(0, 0, 184, 100);
+      drawPickaxeModel(ctx, canvas.dataset.pickaxePreview, 51, 51, 82);
+    }
+    host.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-shop-action]');
+      if (button) this.handleShopAction(button.dataset.shopAction);
+    });
+    const claim = $('shop-claim');
+    claim?.addEventListener('click', () => {
+      const result = cosmeticShop.claimDaily();
+      if (result.ok) this.showShopMessage(`Получено +${result.reward} монет. Следующая награда — после сброса дня.`);
+      else this.showShopMessage('Ежедневный подарок за сегодня уже забран.', true);
+      this.refreshShop();
+    });
+    for (const button of document.querySelectorAll('[data-shop-filter]')) {
+      button.addEventListener('click', () => {
+        this.shopFilter = button.dataset.shopFilter;
+        this.refreshShop();
+      });
+    }
+    this.refreshShop();
+  }
+
+  showShopMessage(message, isError = false) {
+    const host = $('shop-feedback');
+    if (!host) return;
+    host.textContent = message;
+    host.classList.toggle('is-error', isError);
+    window.clearTimeout(this.shopMessageTimer);
+    this.shopMessageTimer = window.setTimeout(() => { host.textContent = ''; }, 4200);
+  }
+
+  updateShopClock() {
+    const node = $('shop-countdown');
+    if (!node) return;
+    const seconds = Math.ceil(nextDailyResetMs() / 1000);
+    const hh = String(Math.floor(seconds / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
+    const ss = String(seconds % 60).padStart(2, '0');
+    node.textContent = `СБРОС ВИТРИНЫ · ${hh}:${mm}:${ss} UTC`;
+  }
+
+  refreshShop() {
+    const coins = $('shop-coins');
+    if (coins) coins.textContent = String(cosmeticShop.coins);
+    const reward = $('shop-reward-value');
+    if (reward) reward.textContent = `+${DAILY_REWARD}`;
+    const claim = $('shop-claim');
+    const claimLabel = $('shop-claim-label');
+    const canClaim = cosmeticShop.canClaimDaily();
+    if (claim) {
+      claim.disabled = !canClaim;
+      claim.setAttribute('aria-label', canClaim ? `Забрать ${DAILY_REWARD} ежедневных монет` : 'Ежедневная награда уже получена');
+    }
+    if (claimLabel) claimLabel.textContent = canClaim ? 'ЗАБРАТЬ' : 'ПОЛУЧЕНО';
+    const today = new Date().toISOString().slice(0, 10);
+    const featured = new Set(cosmeticShop.dailyOffers().map((item) => item.id));
+    if (this.shopToday !== today) this.shopToday = today;
+    for (const [id, card] of this.shopCards) {
+      const item = SHOP_ITEMS.find((entry) => entry.id === id);
+      if (!item) continue;
+      const owned = cosmeticShop.isOwned(id);
+      const equipped = item.type === 'skin'
+        ? settings.get('skin') === item.skinId
+        : cosmeticShop.selectedPickaxe === id;
+      const action = card.querySelector('[data-shop-action]');
+      card.classList.toggle('is-owned', owned);
+      card.classList.toggle('today', featured.has(id));
+      card.hidden = this.shopFilter !== 'all' && this.shopFilter !== item.type;
+      if (action) {
+        if (owned) {
+          action.textContent = equipped ? (item.type === 'skin' ? 'НАДЕТО' : 'ВЫБРАНО') : (item.type === 'skin' ? 'НАДЕТЬ' : 'ЭКИПИРОВАТЬ');
+          action.classList.toggle('is-equip', !equipped);
+          action.classList.toggle('is-equipped', equipped);
+          action.disabled = equipped;
+        } else {
+          action.textContent = cosmeticShop.coins >= item.price ? 'КУПИТЬ' : 'МАЛО МОНЕТ';
+          action.classList.remove('is-equip', 'is-equipped');
+          action.disabled = cosmeticShop.coins < item.price;
+        }
+      }
+    }
+    for (const button of document.querySelectorAll('[data-shop-filter]')) {
+      const active = button.dataset.shopFilter === this.shopFilter;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    this.updateShopClock();
+  }
+
+  handleShopAction(itemId) {
+    const item = SHOP_ITEMS.find((entry) => entry.id === itemId);
+    if (!item) return;
+    if (cosmeticShop.isOwned(itemId)) {
+      if (item.type === 'skin') settings.set('skin', item.skinId);
+      else cosmeticShop.equipPickaxe(itemId);
+      this.showShopMessage(item.type === 'skin' ? `${item.name} надет.` : `${item.name} экипирована.`);
+      this.refreshShop();
+      return;
+    }
+    const result = cosmeticShop.purchase(itemId);
+    if (!result.ok) {
+      const msg = result.reason === 'insufficient-coins'
+        ? `Не хватает монет. Забери ежедневный подарок: +${DAILY_REWARD}.`
+        : 'Не удалось купить предмет.';
+      this.showShopMessage(msg, true);
+      return;
+    }
+    if (item.type === 'skin') {
+      this.buildSkinCards();
+      settings.set('skin', item.skinId);
+    } else {
+      cosmeticShop.equipPickaxe(item.id);
+    }
+    this.showShopMessage(`${item.name} добавлен в коллекцию.`);
+    this.refreshShop();
   }
 
   /** Обновить витрину лобби: герой на подиуме, имя и подпись выбранного скина. */
@@ -506,15 +676,17 @@ export class MenuUI {
   }
 
   setTab(tab) {
+    if (!['play', 'shop', 'settings'].includes(tab)) tab = 'play';
     this.tab = tab;
-    const play = $('tab-play');
-    const opts = $('tab-settings');
-    if (play) play.classList.toggle('hidden', tab !== 'play');
-    if (opts) opts.classList.toggle('hidden', tab !== 'settings');
+    const panels = { play: $('tab-play'), shop: $('tab-shop'), settings: $('tab-settings') };
+    for (const [name, panel] of Object.entries(panels)) {
+      if (panel) panel.classList.toggle('hidden', name !== tab);
+    }
     for (const t of document.querySelectorAll('[data-tab]')) {
+      if (t.classList.contains('pm-tab')) continue;
       t.classList.toggle('active', t.dataset.tab === tab);
     }
-    // Кнопки вкладок: подсветка активной (role=tab + aria-selected)
+    // Кнопки вкладок: подсветка активной (role=tab + aria-selected).
     for (const t of document.querySelectorAll('.pm-tab[data-tab]')) {
       const on = t.dataset.tab === tab;
       t.classList.toggle('active', on);
@@ -522,12 +694,13 @@ export class MenuUI {
     }
     // Кнопка «Играть» видна только на вкладке игры.
     $('play-btn')?.classList.toggle('hidden', tab !== 'play');
-    const panel = $(tab === 'play' ? 'tab-play' : 'tab-settings');
+    const panel = panels[tab];
     if (panel) {
       // перезапуск анимации появления панели при смене раздела
       panel.classList.remove('pm-enter');
       void panel.offsetWidth;
       panel.classList.add('pm-enter');
+      if (tab === 'shop') this.refreshShop();
     }
   }
 
@@ -632,6 +805,7 @@ export class MenuUI {
     setBadge('badge-map', (map.label || '').toUpperCase());
     const seasonTag = $('map-season');
     if (seasonTag) seasonTag.textContent = season.label;
+    this.refreshShop();
     syncSoundButton($('sound-btn'), v.muted || v.volume === 0);
   }
 }

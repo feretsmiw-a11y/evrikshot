@@ -17,6 +17,7 @@ import os
 import random
 import sys
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -100,6 +101,60 @@ for _r in GAMEDATA["rarities"]:
                      _r["mult"], _r["weight"]))
 
 WEAPONS = {wid: {**w, "length": w["len"]} for wid, w in GAMEDATA["weapons"].items()}
+SHOP_DATA = GAMEDATA.get("cosmeticShop", {})
+SHOP_ITEMS = SHOP_DATA.get("items", [])
+SHOP_ITEM_BY_ID = {item["id"]: item for item in SHOP_ITEMS}
+SHOP_SKIN_ITEMS = {item["skinId"]: item for item in SHOP_ITEMS
+                   if item.get("type") == "skin" and item.get("skinId")}
+SHOP_DAILY_REWARD = max(0, int(SHOP_DATA.get("dailyReward", 100)))
+SHOP_DEFAULT_PICKAXE = "pickaxe_starter"
+SHOP_DEFAULT_STATE = dict(coins=0, owned=[SHOP_DEFAULT_PICKAXE],
+                          pickaxe=SHOP_DEFAULT_PICKAXE, lastDailyClaim=None)
+
+
+def normalize_shop_state(raw):
+    """Проверить локальную коллекцию магазина, не ломая старые профили."""
+    raw = raw if isinstance(raw, dict) else {}
+    known = set(SHOP_ITEM_BY_ID)
+    owned = list(dict.fromkeys(x for x in raw.get("owned", [])
+                               if isinstance(x, str) and x in known)) if isinstance(raw.get("owned", []), list) else []
+    if SHOP_DEFAULT_PICKAXE in known and SHOP_DEFAULT_PICKAXE not in owned:
+        owned.insert(0, SHOP_DEFAULT_PICKAXE)
+    try:
+        coins = max(0, min(1_000_000_000, int(raw.get("coins", 0))))
+    except (TypeError, ValueError, OverflowError):
+        coins = 0
+    selected = SHOP_ITEM_BY_ID.get(raw.get("pickaxe"))
+    pickaxe = selected["id"] if selected and selected.get("type") == "pickaxe" \
+        and selected["id"] in owned else SHOP_DEFAULT_PICKAXE
+    last = raw.get("lastDailyClaim")
+    if not isinstance(last, str) or len(last) != 10 or last[4:5] != "-" or last[7:8] != "-":
+        last = None
+    return dict(coins=coins, owned=owned, pickaxe=pickaxe, lastDailyClaim=last)
+
+
+def shop_day_key(now=None):
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
+
+
+def shop_daily_offers(now=None):
+    """Четыре предложения меняются по UTC-дню и совпадают с веб-версией."""
+    count = max(1, int(SHOP_DATA.get("dailyOfferCount", 4)))
+    skins = [item for item in SHOP_ITEMS if item.get("type") == "skin"]
+    axes = [item for item in SHOP_ITEMS if item.get("type") == "pickaxe"
+            and item.get("id") != SHOP_DEFAULT_PICKAXE]
+    day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().toordinal() - 719163
+    skin_count = (count + 1) // 2
+    pick_count = count - skin_count
+
+    def rotate(items, offset, take):
+        if not items:
+            return []
+        start = offset % len(items)
+        return [items[(start + i) % len(items)] for i in range(min(take, len(items)))]
+
+    return rotate(skins, day, skin_count) + rotate(axes, day + 1, pick_count)
+
 
 # крупные достопримечательности — их видно на мини-карте, там жирный лут
 LANDMARKS = ["Радиовышка «Маяк»", "Завод «Гудрон»", "Сгоревший цирк", "Стадион «Вихрь»"]
@@ -1220,17 +1275,18 @@ class Game:
     def load_best(self):
         self.best = 0
         self.profile = dict(records={}, matches=0, wins=0, kills=0, mode="solo", difficulty="normal",
-                            settings=dict(DEFAULT_SETTINGS))
+                            settings=dict(DEFAULT_SETTINGS), shop=normalize_shop_state(None))
         try:
             with open(self.save_path(), "r", encoding="utf-8") as f:
                 data = json.load(f)
             self.best = int(data.get("best_kills", 0))
             self.profile.update({k: v for k, v in data.items()
                                  if k in ("records", "matches", "wins", "kills", "mode", "difficulty",
-                                          "settings")})
+                                          "settings", "shop")})
             saved = data.get("settings")
             if isinstance(saved, dict):
                 self.profile["settings"] = {**DEFAULT_SETTINGS, **saved}
+            self.profile["shop"] = normalize_shop_state(data.get("shop"))
             self.mode = self.profile.get("mode", "solo")
             self.difficulty = self.profile.get("difficulty", "normal")
         except Exception:
@@ -1256,6 +1312,47 @@ class Game:
     def set_setting(self, key, value):
         self.profile.setdefault("settings", dict(DEFAULT_SETTINGS))[key] = value
         self.save_best()
+
+    def shop_state(self):
+        self.profile["shop"] = normalize_shop_state(self.profile.get("shop"))
+        return self.profile["shop"]
+
+    def claim_daily_coins(self):
+        state = self.shop_state()
+        today = shop_day_key()
+        if state.get("lastDailyClaim") == today:
+            return False
+        state["coins"] = min(1_000_000_000, state["coins"] + SHOP_DAILY_REWARD)
+        state["lastDailyClaim"] = today
+        self.save_best()
+        return True
+
+    def purchase_cosmetic(self, item_id):
+        item = SHOP_ITEM_BY_ID.get(item_id)
+        if not item:
+            return "unknown"
+        state = self.shop_state()
+        if item_id in state["owned"]:
+            return "owned"
+        try:
+            price = max(0, int(item.get("price", 0)))
+        except (TypeError, ValueError, OverflowError):
+            return "unknown"
+        if state["coins"] < price:
+            return "insufficient"
+        state["coins"] -= price
+        state["owned"].append(item_id)
+        self.save_best()
+        return "purchased"
+
+    def equip_pickaxe(self, item_id):
+        item = SHOP_ITEM_BY_ID.get(item_id)
+        state = self.shop_state()
+        if not item or item.get("type") != "pickaxe" or item_id not in state["owned"]:
+            return False
+        state["pickaxe"] = item_id
+        self.save_best()
+        return True
 
     def best_for_mode(self, mode=None):
         return int(self.profile.get("records", {}).get(mode or self.mode, 0))
@@ -3978,21 +4075,196 @@ def p_build_label(p):
         p.build_piece, BUILD[p.build_piece]["label"].upper())
 
 
-def draw_pickaxe_icon(screen, cx, cy, scale=1.0):
-    """Кирка: рукоять, голова и блик — вписана в 36×36."""
-    s = scale
-    handle = [(cx - 13 * s, cy + 13 * s), (cx + 8 * s, cy - 10 * s)]
-    pygame.draw.line(screen, (24, 18, 12), (handle[0][0], handle[0][1] + 1),
-                     (handle[1][0] + 1, handle[1][1] + 1), int(7 * s))
-    pygame.draw.line(screen, (138, 90, 51), handle[0], handle[1], int(5 * s))
-    pygame.draw.line(screen, (176, 122, 72), (handle[0][0] + 1, handle[0][1]),
-                     (handle[1][0] - 3 * s, handle[1][1] + 2 * s), 2)
-    head = [(cx + 3 * s, cy - 15 * s), (cx + 15 * s, cy - 5 * s), (cx + 11 * s, cy + 1 * s),
-            (cx + 1 * s, cy - 8 * s)]
-    pygame.draw.polygon(screen, (30, 36, 46), [(x + 1, y + 1) for x, y in head])
-    pygame.draw.polygon(screen, (170, 180, 196), head)
-    pygame.draw.line(screen, (223, 231, 241), (cx + 4 * s, cy - 13 * s),
-                     (cx + 13 * s, cy - 6 * s), 2)
+PICKAXE_STYLES = {
+    "starter": dict(shaft="#81502f", grip="#3c2b23", head="#b9c5d3", edge="#f4f7fb", gem="#ffd166"),
+    "ember": dict(shaft="#3b2730", grip="#241820", head="#702f27", edge="#ff7548", gem="#ffd166"),
+    "frost": dict(shaft="#364d68", grip="#1e344e", head="#6bc8ee", edge="#e8fbff", gem="#9ef3ff"),
+    "star": dict(shaft="#8a5c20", grip="#4b3216", head="#d98b19", edge="#fff0a8", gem="#fff6c9"),
+    "rift": dict(shaft="#382c69", grip="#211a45", head="#6745bb", edge="#b995ff", gem="#58edff"),
+}
+
+
+def draw_pickaxe_model(screen, cx, cy, length=40, angle=0.0, style="starter"):
+    """Подробная кирка в локальной системе координат: рукоять, обмотка, металл и декор."""
+    model = PICKAXE_STYLES.get(style, PICKAXE_STYLES["starter"])
+    shaft, grip, head = (_hex_rgb(model[k]) for k in ("shaft", "grip", "head"))
+    edge, gem = (_hex_rgb(model[k]) for k in ("edge", "gem"))
+    sc = max(0.2, float(length) / 40.0)
+    ca, sa = math.cos(angle), math.sin(angle)
+
+    def pt(x, y):
+        x, y = x * sc, y * sc
+        return (int(round(cx + ca * x - sa * y)), int(round(cy + sa * x + ca * y)))
+
+    def poly(points, color, outline=None, width=1):
+        points = [pt(x, y) for x, y in points]
+        pygame.draw.polygon(screen, color, points)
+        if outline:
+            pygame.draw.polygon(screen, outline, points, max(1, int(round(width * sc))))
+
+    def line(points, color, width=1):
+        pygame.draw.lines(screen, color, False, [pt(x, y) for x, y in points], max(1, int(round(width * sc))))
+
+    # Тёмная подложка, суженный деревянный стержень и волокно на грани.
+    poly([(-2, 13), (1, 10), (22, -12), (26, -10), (4, 16)], (20, 20, 25))
+    poly([(-1, 11), (2, 8), (22, -13), (25, -10), (3, 14)], shaft, shade(shaft, -0.55), 0.8)
+    line([(3, 10), (21, -9)], shade(shaft, 0.38), 1.2)
+    line([(0, 10), (6, 4)], grip, 3)
+    line([(-0.7, 8), (4.5, 3)], shade(grip, 0.24), 0.8)
+    line([(1.2, 11), (6.2, 6)], shade(grip, 0.24), 0.8)
+    poly([(-3, 11), (0, 9), (4, 13), (1, 17)], shade(grip, -0.2), (22, 24, 30), 0.8)
+    poly([(19, -12), (22, -15), (27, -10), (24, -7)], (201, 210, 222), (32, 39, 50), 0.8)
+    line([(21, -12), (24, -9)], (238, 245, 252), 0.7)
+
+    outer = shade(head, -0.68)
+    if style == "star":
+        poly([(20,-10),(24,-17),(28,-11),(36,-13),(33,-6),(38,0),(30,2),(27,9),(22,3),(14,5),(17,-3),(12,-8)], outer, (42,27,12), 1.2)
+        poly([(21,-9),(24,-14),(27,-9),(33,-11),(31,-5),(35,0),(29,1),(26,6),(22,2),(16,4),(18,-3),(15,-7)], head, edge)
+        poly([(23,-5),(28,-5),(28,1),(23,1)], gem)
+        poly([(24,-4),(26,-4),(26,-2),(24,-2)], (255,255,232))
+    elif style == "frost":
+        poly([(19,-7),(25,-13),(29,-10),(39,-12),(34,-6),(38,-2),(30,-1),(24,5),(21,1),(14,4),(17,-3),(11,-8)], outer, (16,40,60), 1.2)
+        poly([(20,-7),(25,-11),(28,-8),(36,-10),(32,-5),(35,-2),(29,0),(24,3),(21,0),(16,2),(18,-3),(13,-7)], head, edge)
+        poly([(23,-8),(26,-8),(24,-1),(21,-2)], (245,255,255))
+        poly([(29,-5),(34,-7),(31,-3)], gem)
+    elif style == "rift":
+        poly([(20,-8),(25,-17),(28,-10),(37,-9),(32,-3),(37,2),(28,2),(23,9),(20,2),(13,5),(17,-2),(12,-7)], outer, (32,23,62), 1.2)
+        poly([(21,-8),(25,-14),(27,-9),(34,-8),(30,-3),(34,1),(27,1),(23,6),(21,1),(16,3),(19,-2),(15,-6)], head, edge)
+        line([(23,-10),(25,-5),(22,-1),(26,3)], gem, 1.7)
+    elif style == "ember":
+        poly([(19,-8),(24,-16),(29,-11),(38,-10),(35,-4),(39,2),(30,1),(24,7),(21,2),(14,5),(17,-2),(11,-8)], outer, (40,23,27), 1.2)
+        poly([(20,-7),(25,-13),(28,-9),(35,-8),(32,-4),(36,1),(29,0),(24,5),(22,1),(17,3),(19,-2),(14,-7)], head, edge)
+        poly([(25,-11),(28,-9),(35,-8),(29,-6),(23,-5)], (255,176,93))
+        poly([(23,-4),(27,-4),(27,0),(23,0)], gem)
+    else:
+        poly([(20,-8),(24,-15),(28,-10),(37,-8),(32,-2),(36,3),(27,2),(23,7),(20,2),(13,5),(17,-2),(11,-8)], outer, (23,32,45), 1.2)
+        poly([(21,-7),(24,-12),(27,-9),(34,-7),(30,-2),(33,1),(27,0),(23,5),(21,1),(16,3),(19,-2),(14,-7)], head, edge)
+        poly([(25,-10),(28,-8),(34,-7),(28,-6)], (248,251,255))
+        poly([(21,-4),(26,-4),(26,0),(21,0)], gem)
+    poly([(18,-8),(22,-10),(27,-4),(24,2),(19,0)], shade(grip, 0.25), (24,26,35), 0.8)
+    line([(20,-6),(22,-2)], gem, 1.3)
+    pygame.draw.circle(screen, gem, pt(18.5, -4.5), max(1, int(round(1.6 * sc))))
+
+
+def draw_pickaxe_icon(screen, cx, cy, scale=1.0, style="starter"):
+    """Иконка в слоте — тот же детальный материал и узор, что и игровая модель."""
+    draw_pickaxe_model(screen, cx - 14 * scale, cy, 32 * scale, 0.0, style)
+
+
+def draw_gun_model(screen, weapon, cx, cy, angle, length, hand_color=None):
+    """Детализированная модель оружия в руках; отдельные силуэты для всех типов."""
+    if not weapon or length <= 0:
+        return
+    wid = weapon.id
+    scale = max(0.42, float(length) / 40.0)
+    h = max(3.6, 6.0 * scale)
+    dark, shell, mid, light = (20, 27, 38), (43, 54, 70), (76, 91, 111), (161, 180, 200)
+    accent = weapon.color
+    ca, sa = math.cos(angle), math.sin(angle)
+
+    def pt(x, y):
+        x, y = x * scale, y * scale
+        return (int(round(cx + ca * x - sa * y)), int(round(cy + sa * x + ca * y)))
+
+    def poly(points, color, outline=None, width=1):
+        pts = [pt(x, y) for x, y in points]
+        pygame.draw.polygon(screen, color, pts)
+        if outline:
+            pygame.draw.polygon(screen, outline, pts, max(1, int(round(width * scale))))
+
+    def line(points, color, width=1):
+        pygame.draw.lines(screen, color, False, [pt(x, y) for x, y in points], max(1, int(round(width * scale))))
+
+    def rect(x, y, w, hh, color, outline=None):
+        poly([(x,y),(x+w,y),(x+w,y+hh),(x,y+hh)], color, outline, 0.8)
+
+    right = 40.0
+    stocked = wid in ("smg", "rifle", "shotgun", "sniper", "marksman", "crossbow", "lmg")
+    body_x = 7.2 if stocked else 2.4
+    body_w = 17 if wid not in ("pistol", "deagle") else 22
+    body_h = h * (1.18 if wid in ("deagle", "lmg") else 1.0)
+    # Buttstock and adjustment rails.
+    if stocked:
+        poly([(0,-h*.35),(4.4,-h*.52),(body_x+0.8,-h*.34),(body_x+0.8,h*.34),
+              (4.8,h*.5),(0,h*.28)], shell, dark, 1.2)
+        line([(0.8,-h*.22),(body_x,h*.2)], light, .7)
+        rect(0, -h*.18, 3.2, h*.36, mid)
+    # Barrel and muzzle brake.
+    muzzle_start = body_x + body_w * (0.62 if wid == "pistol" else 0.68 if wid == "deagle" else 0.64)
+    poly([(muzzle_start,-h*.18),(right,-h*.18),(right,h*.18),(muzzle_start,h*.18)], mid, dark, .8)
+    line([(muzzle_start+2,-h*.13),(right-3,-h*.13)], light, .55)
+    rect(right-4,-h*.29,1.1,h*.58,shell)
+    rect(right-1.4,-h*.24,1.2,h*.48,dark)
+    line([(right-2,-h*.13),(right-2,h*.13)], light, .6)
+    # Receiver with raised slide, bevel and the rarity-colored maker's mark.
+    poly([(body_x, -body_h*.43),(body_x+body_w*.12,-body_h*.5),
+          (body_x+body_w*.92,-body_h*.42),(body_x+body_w,0.0),
+          (body_x+body_w*.94,body_h*.42),(body_x+body_w*.1,body_h*.5),
+          (body_x,body_h*.32)], dark, (12,17,25), 1.2)
+    poly([(body_x+1,-body_h*.34),(body_x+body_w*.16,-body_h*.39),
+          (body_x+body_w*.82,-body_h*.33),(body_x+body_w*.88,-body_h*.03),
+          (body_x+body_w*.08,body_h*.05)], shell)
+    line([(body_x+2,-body_h*.3),(body_x+body_w*.56,-body_h*.3)], mid, .7)
+    rect(body_x+body_w*.68,-body_h*.25,max(1.2,body_w*.14),max(1,h*.18),accent)
+    # Ejection port, slide serrations and two visible receiver pins.
+    rect(body_x+body_w*.42,-h*.02,body_w*.2,h*.24,(16,22,32),light)
+    line([(body_x+body_w*.46,h*.04),(body_x+body_w*.57,h*.04)], light, .6)
+    for i in range(3):
+        px = body_x + body_w*(.14 + i*.07)
+        pygame.draw.circle(screen, light, pt(px, body_h*.27), max(1,int(scale*.48)))
+    if wid in ("pistol", "deagle"):
+        for i in range(4):
+            x = body_x + body_w*.1 + i*1.4
+            line([(x,-body_h*.4),(x+.55,-body_h*.14)], dark, .7)
+    # Grip and trigger guard.
+    grip_x = body_x + body_w*(.56 if wid in ("pistol","deagle") else .34)
+    poly([(grip_x,body_h*.25),(grip_x+h*.62,body_h*.22),
+          (grip_x+h*.88,h*1.22),(grip_x+h*.24,h*1.3)], shell, dark, .9)
+    line([(grip_x+h*.16,body_h*.4),(grip_x+h*.55,h*1.05)], light, .65)
+    line([(grip_x-h*.14,body_h*.18),(grip_x+h*.34,h*.92),(grip_x+h*.92,body_h*.26)], dark, .9)
+    # Magazine, feed box and model-specific fore-end.
+    if wid == "smg":
+        poly([(body_x+body_w*.56,body_h*.28),(body_x+body_w*.56+h*.62,body_h*.3),
+              (body_x+body_w*.56+h*.54,h*1.6),(body_x+body_w*.56-h*.08,h*1.55)],dark,light,.7)
+    elif wid in ("rifle","marksman"):
+        poly([(body_x+body_w*.48,body_h*.28),(body_x+body_w*.48+h*.62,body_h*.34),
+              (body_x+body_w*.48+h*.9,h*1.1),(body_x+body_w*.48+h*.3,h*1.55),
+              (body_x+body_w*.48-h*.18,h*1.05)],dark,light,.7)
+        line([(body_x+body_w*.53,h*.63),(body_x+body_w*.72,h*1.05)],mid,.8)
+    elif wid == "lmg":
+        poly([(body_x+body_w*.35,body_h*.28),(body_x+body_w*.86,body_h*.28),
+              (body_x+body_w*.9,h*1.34),(body_x+body_w*.38,h*1.34)],dark,light,.8)
+        for i in range(3): line([(body_x+body_w*(.43+i*.12),body_h*.5),(body_x+body_w*(.43+i*.12),h*1.15)],accent,.55)
+    elif wid == "shotgun":
+        rect(muzzle_start-length*.12, h*.24, right-muzzle_start+length*.1, h*.19,dark,light)
+        rect(body_x+body_w*.68,h*.16,body_w*.5,h*.45,shade(accent,-.26),dark)
+        for i in range(3): line([(body_x+body_w*.73+i*.8,h*.2),(body_x+body_w*.73+i*.8,h*.52)],shade(accent,.18),.6)
+    elif wid == "deagle":
+        pygame.draw.circle(screen, mid, pt(body_x+body_w*.5,body_h*.2), max(1,int(h*.28*scale)))
+        pygame.draw.circle(screen, light, pt(body_x+body_w*.5,body_h*.2), max(1,int(h*.28*scale)), max(1,int(scale*.6)))
+    # Top rail and raised sight/scope.
+    if wid in ("smg","rifle","marksman","sniper","lmg"):
+        line([(body_x+body_w*.12,-h*.62),(body_x+body_w*.83,-h*.62)], light,.7)
+        for i in range(4): rect(body_x+body_w*(.2+i*.15),-h*.88,max(.45,scale*.45),h*.22,light)
+    if wid in ("sniper","marksman"):
+        poly([(body_x+body_w*.3,-h*.65),(body_x+body_w*.37,-h*1.04),
+              (body_x+body_w*.78,-h*1.04),(body_x+body_w*.84,-h*.65)],dark,light,.8)
+        rect(body_x+body_w*.4,-h*1.0,body_w*.3,h*.24,mid)
+        rect(body_x+body_w*.52,-h*.97,max(1,body_w*.1),h*.16,accent)
+        line([(body_x+body_w*.42,-h*.92),(body_x+body_w*.52,-h*.92)],(225,241,255),.55)
+    # Crossbow limbs and cable, or folded bipod on precision/support guns.
+    if wid == "crossbow":
+        x = right*.72
+        line([(x,-h*1.72),(x+right*.11,0),(x,h*1.72)],shade(accent,-.18),1.7)
+        line([(x,-h*1.68),(right*.45,0),(x,h*1.68)],light,.7)
+        rect(right*.22,-.45,right*.52,.9,(242,228,199))
+    elif wid in ("sniper","lmg"):
+        x = right*.72
+        line([(x,h*.2),(x-right*.04,h*1.14)],light,.7)
+        line([(x,h*.2),(x+right*.08,h*1.14)],light,.7)
+    # Hand sits on top of the receiver and ties the weapon to the fighter.
+    pygame.draw.circle(screen, shade(hand_color or (210, 176, 146), -.12),
+                       pt(grip_x, body_h*.14), max(1,int(h*.34*scale)))
 
 
 def draw_item_icon(screen, kind, cx, cy, size, col, count):
@@ -4294,7 +4566,7 @@ class View:
         self.flash_bolts = []
         self._splat_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         self._body_cache = {}
-        self._hero_orient_cache = {}
+        self._hero_rotation_cache = {}
         self._tree_cache = {}
         self._decals = {}        # x,y -> (тип, слой) следы на земле (кровь, гильзы)
         self._splats = []        # ограниченный список для отрисовки
@@ -5714,53 +5986,43 @@ class View:
         return cached[0][pose_index], cached[1][pose_index]
 
     def _orient_hero_sprite(self, body, mask, angle):
-        """Оставить бойца вертикальным; для взгляда влево зеркалить по X."""
-        cols = max(1, int(BATTLE_HERO.get("cols", 24)))
-        rows = max(1, int(BATTLE_HERO.get("rows", 34)))
-        pivot = BATTLE_HERO.get("pivot") or {}
-        px = float(pivot.get("x", cols / 2)) * body.get_width() / cols
-        py = float(pivot.get("y", rows)) * body.get_height() / rows
-        facing_left = math.cos(angle) < -1e-6
-        if not facing_left:
-            return body, mask, px, py
-
-        key = (id(body), "flip-x")
-        cached = self._hero_orient_cache.get(key)
+        """Поворачивать кадр атласа к прицелу с квантом 15° и кэшем."""
+        q = (int(round(math.degrees(angle) / 15.0)) % 24) * 15
+        key = (id(body), q)
+        cached = self._hero_rotation_cache.get(key)
         if cached is not None:
-            self._hero_orient_cache.pop(key)
-            self._hero_orient_cache[key] = cached
-            return cached
-        oriented = pygame.transform.flip(body, True, False)
-        oriented_mask = pygame.transform.flip(mask, True, False)
-        cached = (oriented, oriented_mask, body.get_width() - px, py)
-        self._hero_orient_cache[key] = cached
-        if len(self._hero_orient_cache) > 120:
-            self._hero_orient_cache.pop(next(iter(self._hero_orient_cache)))
-        return cached
+            return cached[0], cached[1], q
+        rotated = pygame.transform.rotate(body, -q - 90)
+        rotated_mask = pygame.transform.rotate(mask, -q - 90)
+        cached = (rotated, rotated_mask)
+        self._hero_rotation_cache[key] = cached
+        if len(self._hero_rotation_cache) > 2400:
+            self._hero_rotation_cache.clear()
+        return rotated, rotated_mask, q
 
     @staticmethod
-    def _hero_sprite_layout(oriented, pivot_x, pivot_y, center):
-        """Центрировать корпус над коллизией и вернуть экранную точку ступней."""
-        center = (int(round(center[0])), int(round(center[1])))
-        rect = oriented.get_rect(center=center)
-        foot = (int(round(rect.left + pivot_x)), int(round(rect.top + pivot_y)))
-        return rect, foot
+    def _hero_sprite_layout(oriented, center):
+        """Центрировать повёрнутую позу относительно коллизии бойца."""
+        center = (int(center[0]), int(center[1]))
+        return oriented.get_rect(center=center)
 
     def draw_actor(self, game, cam, a):
         sx, sy = cam.to_screen(a.x, a.y)
         if not (-90 < sx < WIDTH + 90 and -90 < sy < HEIGHT + 90):
             return
         r = a.r
-        # направление взгляда
+        walking = getattr(a, "walking", False)
+        step = math.sin(a.step_phase * 2)
+        bob = step * (0.8 if walking else 0.0)
+        bob -= 3 if a.dash_t > 0 else 0
+        sy += bob
+        # направление взгляда и независимое от перемещения прицеливание
         ang = a.angle
         fx, fy = math.cos(ang), math.sin(ang)
         px, py = -fy, fx  # перпендикуляр
-        body, mask = self._actor_hero_sprite(a)
-        oriented, oriented_mask, pivot_x, pivot_y = self._orient_hero_sprite(body, mask, ang)
-        body_rect, (foot_x, foot_y) = self._hero_sprite_layout(oriented, pivot_x, pivot_y, (sx, sy))
-        body_anchor = body_rect.topleft
 
-        self.draw_shadow(foot_x, foot_y, int(r * 1.28), int(r * 0.44), 96)
+        self.draw_shadow(sx + r * 0.45, cam.to_screen(a.x, a.y)[1] + r * 0.92,
+                         int(r * 1.28), int(r * 0.44), 96)
 
         # Направленный след рывка рисуется линиями прямо в кадр: без частиц
         # и временных Surface, эффект живёт только короткие 0.16 секунды.
@@ -5775,52 +6037,35 @@ class View:
             pygame.draw.line(self.screen, (int(104 + 125 * k), int(175 + 75 * k), 255),
                              tail, head, max(1, int(3 * k)))
 
-        # Корпус остаётся вертикальным; зеркальный спрайт смотрит влево без поворота на бок.
-        self.screen.blit(oriented, body_anchor)
+        # Боевой спрайт поворачивается вслед за прицелом; поза и маска урона
+        # берутся из одного атласа, а результат кэширован по углу и кадру.
+        body, mask = self._actor_hero_sprite(a)
+        oriented, oriented_mask, _q = self._orient_hero_sprite(body, mask, ang)
+        body_rect = self._hero_sprite_layout(oriented, (sx, sy))
+        self.screen.blit(oriented, body_rect)
         if a.hurt_t > 0:
             flash = oriented_mask.copy()
             flash.set_alpha(int(min(1.0, max(0.0, a.hurt_t) / 0.35) * 190))
-            self.screen.blit(flash, body_anchor)
+            self.screen.blit(flash, body_rect)
 
-        # Оружие рисуется поверх общего героя и следует углу прицеливания.
+        # Модель оружия поверх бойца смотрит вслед за прицелом, даже
+        # когда движение направлено в противоположную сторону.
         if a.weapon:
-            reach = 20 + a.weapon.length * 0.6
-            wx, wy = sx + fx * reach, sy + fy * reach
             hand_x = sx + fx * (r * 0.62) + px * r * 0.14
             hand_y = sy + fy * (r * 0.62) + py * r * 0.14
-            dark = (16, 22, 30)
-            body = (34, 40, 52)
-            pygame.draw.line(self.screen, dark,
-                             (int(hand_x + 2), int(hand_y + 4)), (int(wx + 2), int(wy + 4)), 5)
-            pygame.draw.line(self.screen, body,
-                             (int(hand_x), int(hand_y)), (int(wx), int(wy)), 8)
-            pygame.draw.line(self.screen, (78, 86, 102),
-                             (int(hand_x), int(hand_y)), (int(wx), int(wy)), 5)
-            pygame.draw.line(self.screen, shade(a.weapon.color, 0.25),
-                             (int(hand_x + fx * 7), int(hand_y + fy * 7)),
-                             (int(wx - fx * 3), int(wy - fy * 3)), 2)
-            if a.weapon.id == "crossbow":
-                bx, by = sx + fx * reach * 0.78, sy + fy * reach * 0.78
-                limb_a = (int(bx - px * 10), int(by - py * 10))
-                limb_b = (int(bx + px * 10), int(by + py * 10))
-                center = (int(bx), int(by))
-                pygame.draw.line(self.screen, shade(a.weapon.color, -0.35), limb_a, limb_b, 4)
-                pygame.draw.line(self.screen, (238, 226, 198), limb_a, center, 1)
-                pygame.draw.line(self.screen, (238, 226, 198), limb_b, center, 1)
-                pygame.draw.line(self.screen, (255, 242, 208),
-                                 (int(hand_x), int(hand_y)), (int(wx + fx * 4), int(wy + fy * 4)), 1)
-            else:
-                pygame.draw.circle(self.screen, (22, 26, 34), (int(wx), int(wy)), 3)
-            pygame.draw.circle(self.screen, shade(a.skin[0], -0.12),
-                               (int(hand_x), int(hand_y)), max(3, int(r * 0.22)))
+            model_len = max(24.0, min(46.0, a.weapon.length * 0.92))
+            sc = model_len / 40.0
+            origin_x = hand_x - fx * (13.0 * sc)
+            origin_y = hand_y - fy * (13.0 * sc)
+            draw_gun_model(self.screen, a.weapon, origin_x, origin_y, ang, model_len, a.skin[0])
         elif a is game.player and a.picking == "pickaxe":
-            # Маленькая кирка видна в том же направлении, что и спрайт героя.
-            hx, hy = sx + fx * (r * 0.72), sy + fy * (r * 0.72)
-            tx, ty = sx + fx * (r * 1.55), sy + fy * (r * 1.55)
-            pygame.draw.line(self.screen, (138, 90, 51), (int(hx), int(hy)), (int(tx), int(ty)), 4)
-            pygame.draw.line(self.screen, (207, 214, 223),
-                             (int(tx - py * 7), int(ty + px * 7)),
-                             (int(tx + py * 7), int(ty - px * 7)), 4)
+            state = game.shop_state()
+            item = SHOP_ITEM_BY_ID.get(state["pickaxe"], {})
+            style = item.get("style", "starter")
+            swing = math.sin((1 - a.swing_t) * math.pi) * 0.55 if a.swing_t > 0 else 0.0
+            hx = sx + fx * (r * 0.5) + px * r * 0.12
+            hy = sy + fy * (r * 0.5) + py * r * 0.12
+            draw_pickaxe_model(self.screen, hx, hy, 38, ang + swing - 0.16, style)
 
         # индикатор перезарядки — тонкая дуга у ног, видно и у ботов
         if getattr(a, "reloading", False) and a.weapon:
@@ -6156,7 +6401,9 @@ class View:
 
             icon_cy = r.top + 23
             if kind == "pickaxe":
-                draw_pickaxe_icon(self.screen, r.centerx, icon_cy, 0.95)
+                pickaxe_id = game.shop_state()["pickaxe"]
+                style = SHOP_ITEM_BY_ID.get(pickaxe_id, {}).get("style", "starter")
+                draw_pickaxe_icon(self.screen, r.centerx, icon_cy, 0.95, style=style)
                 _slot_label(self.screen, r, "КИРКА", (196, 208, 226))
             elif kind == "weapon":
                 if gun:
@@ -6682,8 +6929,9 @@ def menu_layout():
     left, right = 50, WIDTH - 50
     tab_y, tab_h = 18, 36
     tabs = {
-        "play": pygame.Rect(right - 202 + 6, tab_y, 78, tab_h),
-        "settings": pygame.Rect(right - 202 + 6 + 84, tab_y, 108, tab_h),
+        "play": pygame.Rect(right - 306 + 6, tab_y, 78, tab_h),
+        "shop": pygame.Rect(right - 306 + 6 + 84, tab_y, 88, tab_h),
+        "settings": pygame.Rect(right - 306 + 6 + 84 + 94, tab_y, 108, tab_h),
     }
 
     # три колонки, как в веб-меню 2.7.2: режимы | лобби | сложность и карта
@@ -6713,9 +6961,10 @@ def menu_layout():
     skins = {}
     skin_ids = [s["id"] for s in SKIN_LIST]
     s_cols, s_gap, s_pad = 6, 5, 7
+    s_rows = max(1, math.ceil(len(skin_ids) / s_cols))
     s_w = (lobby_skins.w - s_pad * 2 - (s_cols - 1) * s_gap) // s_cols
     s_top = lobby_skins.y + 30
-    s_h = ((lobby_skins.bottom - s_pad - s_top) - 1 * 5) // 2
+    s_h = (lobby_skins.bottom - s_pad - s_top - (s_rows - 1) * 5) // s_rows
     for i, sid in enumerate(skin_ids):
         scol, srow = i % s_cols, i // s_cols
         skins[sid] = pygame.Rect(lobby_skins.x + s_pad + scol * (s_w + s_gap),
@@ -6740,9 +6989,29 @@ def menu_layout():
     launch = pygame.Rect(diff_x, 505, diff_w, 105)
     foot = pygame.Rect(left, HEIGHT - 88 + 62, right - left, 17)
 
+    # Магазин: ежедневная награда и крупные карточки каталога.
+    shop_title = pygame.Rect(left, 130, 760, 54)
+    shop_wallet = pygame.Rect(right - 258, 128, 258, 60)
+    shop_daily = pygame.Rect(left, 198, right - left, 70)
+    shop_claim = pygame.Rect(right - 207, 211, 174, 44)
+    shop_filters = {
+        "all": pygame.Rect(left, 279, 86, 31),
+        "skin": pygame.Rect(left + 94, 279, 100, 31),
+        "pickaxe": pygame.Rect(left + 202, 279, 100, 31),
+    }
+    shop_items = {}
+    shop_cols, shop_gap, shop_top, shop_h = 3, 10, 320, 98
+    shop_w = (right - left - (shop_cols - 1) * shop_gap) // shop_cols
+    for i, item in enumerate(SHOP_ITEMS):
+        col, row = i % shop_cols, i // shop_cols
+        shop_items[item["id"]] = pygame.Rect(left + col * (shop_w + shop_gap),
+                                             shop_top + row * (shop_h + 8), shop_w, shop_h)
+
     return dict(tabs=tabs, modes=modes, diffs=diffs, play=play, maps=maps,
                 controls=controls, tips=controls, launch=launch, foot=foot,
                 lobby_stage=lobby_stage, lobby_skins=lobby_skins, skins=skins,
+                shop_title=shop_title, shop_wallet=shop_wallet, shop_daily=shop_daily,
+                shop_claim=shop_claim, shop_filters=shop_filters, shop_items=shop_items,
                 done=pygame.Rect(right - 214, HEIGHT - 84, 214, 40),
                 settings=pygame.Rect(left, 104, right - left, 580))
 
@@ -6829,15 +7098,22 @@ def _slider_value(name, mouse_x):
     return 0.0
 
 
-def menu_hit(x, y, tab="play"):
-    """Что нажали в меню: ("tab", имя), ("mode", ключ), ("diff", ключ), ("play", None)...
-
-    Вкладка настроек отдаёт свой набор: см. settings_hit().
-    """
+def menu_hit(x, y, tab="play", game=None):
+    """Что нажали в меню: вкладка, карточка каталога, настройка или запуск."""
     rects = menu_layout()
     for name, rect in rects["tabs"].items():
         if rect.collidepoint(x, y):
             return ("tab", name)
+    if tab == "shop":
+        if rects["shop_claim"].collidepoint(x, y):
+            return ("shop_claim", None)
+        for key, rect in rects["shop_filters"].items():
+            if rect.collidepoint(x, y):
+                return ("shop_filter", key)
+        for key, rect in rects["shop_items"].items():
+            if rect.collidepoint(x, y):
+                return ("shop_item", key)
+        return None
     if tab != "play":
         if rects["done"].collidepoint(x, y):
             return ("tab", "play")
@@ -6857,6 +7133,9 @@ def menu_hit(x, y, tab="play"):
             return ("map", key)
     for key, rect in rects.get("skins", {}).items():
         if rect.collidepoint(x, y):
+            shop_item = SHOP_SKIN_ITEMS.get(key)
+            if game is not None and shop_item and shop_item["id"] not in game.shop_state()["owned"]:
+                return ("tab", "shop")
             return ("skin", key)
     if rects["play"].collidepoint(x, y):
         return ("play", None)
@@ -7171,7 +7450,8 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
     inp = Input()
     clock = pygame.time.Clock()
     fps = 60.0
-    menu_tab = "play"          # вкладка меню: play / settings
+    menu_tab = "play"          # вкладка меню: play / shop / settings
+    menu_shop_filter = "all"
     menu_drag = None           # какой ползунок в настройках тянем мышью
     menu_hover = (None, None)  # что под курсором в меню: (вид, ключ)
     menu_pressed = (None, None)  # что нажато прямо сейчас — для эффекта продавливания
@@ -7333,7 +7613,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 inp.take_press(event)
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if game.state == "menu" and event.button == 1:
-                    kind, key = menu_hit(*event.pos, tab=menu_tab) or (None, None)
+                    kind, key = menu_hit(*event.pos, tab=menu_tab, game=game) or (None, None)
                     menu_pressed = (kind, key)
                     if kind in ("mode", "diff", "map", "skin"):
                         if kind == "mode":
@@ -7353,6 +7633,42 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                         menu_tab = key
                         if _sfx:
                             _sfx.play("switch_gun")
+                        continue
+                    if kind == "shop_filter":
+                        menu_shop_filter = key
+                        continue
+                    if kind == "shop_claim":
+                        claimed = game.claim_daily_coins()
+                        menu_flash = f"получено +{SHOP_DAILY_REWARD} монет" if claimed \
+                            else "награда уже получена сегодня"
+                        menu_flash_t = 2.8
+                        if _sfx:
+                            _sfx.play("pickup" if claimed else "click")
+                        continue
+                    if kind == "shop_item":
+                        item = SHOP_ITEM_BY_ID.get(key)
+                        status = "owned" if game.shop_state()["owned"].count(key) else game.purchase_cosmetic(key)
+                        if status == "owned" and item:
+                            if item.get("type") == "skin":
+                                game.set_setting("skin", item["skinId"])
+                                menu_flash = f"скин «{item['name']}» выбран"
+                            elif game.equip_pickaxe(key):
+                                menu_flash = f"кирка «{item['name']}» экипирована"
+                            menu_flash_t = 2.5
+                        elif status == "purchased" and item:
+                            if item.get("type") == "skin":
+                                game.set_setting("skin", item["skinId"])
+                            else:
+                                game.equip_pickaxe(key)
+                            menu_flash = f"«{item['name']}» добавлен в коллекцию"
+                            menu_flash_t = 2.5
+                            if _sfx:
+                                _sfx.play("pickup")
+                        elif status == "insufficient":
+                            menu_flash = "не хватает монет — забери ежедневную награду"
+                            menu_flash_t = 2.5
+                            if _sfx:
+                                _sfx.play("click")
                         continue
                     if kind in ("volume", "sensitivity"):
                         menu_drag = kind       # ползунок тянется движением мыши
@@ -7484,7 +7800,7 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 continue
             elif event.type == pygame.MOUSEMOTION and game.state == "menu":
                 menu_mouse = event.pos
-                menu_hover = menu_hit(*event.pos, tab=menu_tab) or (None, None)
+                menu_hover = menu_hit(*event.pos, tab=menu_tab, game=game) or (None, None)
                 if menu_drag == "volume":
                     volume = clamp(_slider_value("volume", event.pos[0]), 0.0, 1.0)
                     game.set_setting("volume", round(volume, 2))
@@ -7541,9 +7857,10 @@ def run(max_frames=None, deterministic_mouse=None, screenshot=None, demo=False):
                 intro_active = False
         elif game.state == "menu":
             if menu_mouse is not None:
-                menu_hover = menu_hit(*menu_mouse, tab=menu_tab) or (None, None)
+                menu_hover = menu_hit(*menu_mouse, tab=menu_tab, game=game) or (None, None)
             draw_menu(screen, view.fonts, game.best, time.time() * 0.5, game.difficulty, game.mode,
                       settings={**game.profile.get("settings", {}), "map": game.map_id, "game": game,
+                                "shop": game.shop_state(), "shop_filter": menu_shop_filter,
                                 "flash": menu_flash if menu_flash_t > 0 else "",
                                 "hover": menu_hover, "pressed": menu_pressed}, tab=menu_tab)
             menu_flash_t = max(0.0, menu_flash_t - raw_dt)

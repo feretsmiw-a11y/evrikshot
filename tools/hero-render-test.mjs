@@ -1,4 +1,5 @@
-// Verify the original hero stays upright, pivots at the feet, and only mirrors for left-facing aim.
+// Check that the battle atlas turns with aim, animates its walk frames, and
+// keeps weapon aim independent of travel direction (including backpedalling).
 import assert from 'node:assert/strict';
 
 globalThis.window = globalThis.window || {
@@ -19,8 +20,13 @@ class FakeContext {
   }
   createRadialGradient() { return { addColorStop() {} }; }
   beginPath() {}
-  fillRect() {}
+  closePath() {}
+  moveTo() {}
+  lineTo() {}
+  quadraticCurveTo() {}
   arc() {}
+  arcTo() {}
+  fillRect() {}
   fill() {}
   stroke() {}
   save() {}
@@ -47,6 +53,7 @@ globalThis.document = { createElement: (tag) => {
 
 const { Game } = await import('../src/game.js');
 const { Renderer } = await import('../src/render.js');
+const { makeWeapon } = await import('../src/weapons.js');
 const { BATTLE_HERO } = await import('../src/skins.js');
 const game = new Game(null);
 const player = game.player;
@@ -70,38 +77,31 @@ const context = new FakeContext(true);
 const renderer = Object.create(Renderer.prototype);
 renderer.renderAlpha = 1;
 const view = { x: 0, y: 0, w: 4000, h: 4000 };
-const expectedPivotX = BATTLE_HERO.pivot.x * (player.r * 2.8 / BATTLE_HERO.rows);
-const expectedPivotY = BATTLE_HERO.pivot.y * (player.r * 2.8 / BATTLE_HERO.rows);
 
 for (let i = 0; i < 8; i++) {
   const angle = i * Math.PI / 4;
   player.angle = angle;
   context.rotations.length = 0;
   context.translations.length = 0;
-  context.scales.length = 0;
   context.images.length = 0;
   renderer._drawPlayers(context, game, view);
 
-  const facingLeft = Math.cos(angle) < -1e-6;
-  assert.equal(context.rotations.length, 0, `body remains upright at direction ${i}`);
-  assert.equal(context.scales.some(([sx, sy]) => sx === -1 && sy === 1), facingLeft,
-    `body mirrors left/right without rolling onto its side in direction ${i}`);
-  assert.deepEqual(context.translations[0], [player.x, player.y], `body stays centred on the collision in direction ${i}`);
+  assert.equal(context.rotations.length, 1, `body uses one aim rotation at direction ${i}`);
+  assert.ok(Math.abs(context.rotations[0] - (angle + Math.PI / 2)) < 1e-9,
+    `body faces the aim angle at direction ${i}`);
+  assert.deepEqual(context.translations[0], [player.x, player.y],
+    `idle body remains centred on the collision in direction ${i}`);
+  assert.deepEqual(context.translations[1], [3, 13], `shadow stays under the centered actor in direction ${i}`);
 
-  const bodyDraw = context.images.find(([image]) => createdCanvases.includes(image));
+  const bodyDraw = context.images.find((args) => args.length === 9
+    && createdCanvases.includes(args[0]) && args[3] === BATTLE_HERO.cols && args[4] === BATTLE_HERO.rows);
   assert.ok(bodyDraw, `original battle sprite drawn in direction ${i}`);
-  const [, , , , , x, y, width, height] = bodyDraw;
   const expectedWidth = player.r * 2.8 * BATTLE_HERO.cols / BATTLE_HERO.rows;
   const expectedHeight = player.r * 2.8;
-  assert.ok(Math.abs(width - expectedWidth) < 1e-9 && Math.abs(height - expectedHeight) < 1e-9,
-    `sprite keeps its original proportions in direction ${i}`);
-  const footLocalX = (expectedPivotX - expectedWidth / 2) * (facingLeft ? -1 : 1);
-  const footLocalY = expectedPivotY - expectedHeight / 2;
-  const shadowTranslate = context.translations[1];
-  assert.ok(Math.abs(shadowTranslate[0] - footLocalX) < 1e-9, `shadow follows foot pivot horizontally in direction ${i}`);
-  assert.ok(Math.abs(shadowTranslate[1] - footLocalY) < 1e-9, `shadow stays below the actor under its feet in direction ${i}`);
-  assert.ok(Math.abs(x + width / 2) < 1e-9 && Math.abs(y + height / 2) < 1e-9,
-    `body stays centred on the collision in direction ${i}`);
+  assert.ok(Math.abs(bodyDraw[7] - expectedWidth) < 1e-9
+    && Math.abs(bodyDraw[8] - expectedHeight) < 1e-9,
+  `sprite keeps its original proportions in direction ${i}`);
+  assert.equal(bodyDraw[1], 0, `idle pose selected in direction ${i}`);
 }
 
 const backpedalAngle = Math.PI;
@@ -112,19 +112,22 @@ Object.assign(player, {
   stepPhase: 0.4,
   vx: -Math.cos(backpedalAngle) * 100,
   vy: -Math.sin(backpedalAngle) * 100,
+  weapon: makeWeapon('pistol', 'common'),
 });
 context.rotations.length = 0;
 context.translations.length = 0;
-context.scales.length = 0;
 context.images.length = 0;
 renderer._drawPlayers(context, game, view);
-assert.equal(context.rotations.length, 0, 'body stays upright while moving backwards');
-assert.ok(context.scales.some(([sx, sy]) => sx === -1 && sy === 1),
-  'body faces left by mirroring, not by rotating sideways');
 assert.ok(player.vx * Math.cos(backpedalAngle) + player.vy * Math.sin(backpedalAngle) < 0,
   'test actor is moving opposite to its aim');
-const backpedalBody = context.images.find(([image]) => createdCanvases.includes(image));
-assert.ok(backpedalBody && backpedalBody[1] === BATTLE_HERO.cols,
-  'walking selects an original limb-motion frame while backpedalling');
+assert.equal(context.rotations.length, 2, 'body and pistol each use their own aim transform');
+assert.ok(Math.abs(context.rotations[0] - (backpedalAngle + Math.PI / 2)) < 1e-9,
+  'body still faces the independent aim while backpedalling');
+assert.ok(Math.abs(context.rotations[1] - backpedalAngle) < 1e-9,
+  'pistol remains aimed at the target while the actor retreats');
+const walkingBody = context.images.find((args) => args.length === 9
+  && createdCanvases.includes(args[0]) && args[3] === BATTLE_HERO.cols && args[4] === BATTLE_HERO.rows);
+assert.ok(walkingBody && walkingBody[1] === BATTLE_HERO.cols,
+  'walking selects a limb-motion frame while backpedalling');
 
-console.log('✓ web hero: upright original sprite, foot pivot, idle/walk and backpedal aim pass');
+console.log('✓ web hero: aim-facing sprite, walk cycle, separate pistol aim, and backpedalling pass');

@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import time
 
 import pygame
 
@@ -855,6 +856,7 @@ def draw_lobby(surf, layout, layout_skins, state: dict, t: float):
         import game as _g  # noqa: PLC0415
         skin_list = _g.SKIN_LIST
         skin = _g.skin_by_id(state.get("skin"))
+        owned_shop_items = set((state.get("shop") or {}).get("owned", []))
     except Exception:
         return
     pulse = 0.5 + 0.5 * math.sin(t * 2.4)
@@ -924,7 +926,9 @@ def draw_lobby(surf, layout, layout_skins, state: dict, t: float):
     pressed = state.get("pressed") or (None, None)
     for key, r in (layout_skins or {}).items():
         info = _g.skin_by_id(key)
-        active = info["id"] == skin["id"]
+        shop_item = _g.SHOP_SKIN_ITEMS.get(key)
+        locked = bool(shop_item and shop_item["id"] not in owned_shop_items)
+        active = info["id"] == skin["id"] and not locked
         hov = hover == ("skin", key)
         down = pressed == ("skin", key)
         dy = 2 if down else (-2 if hov else 0)
@@ -954,6 +958,17 @@ def draw_lobby(surf, layout, layout_skins, state: dict, t: float):
             cw = 14
             _rect(surf, SKY, (rr[0] + rr[2] - cw - 4, rr[1] + 4, cw, cw))
             _check(surf, rr[0] + rr[2] - cw - 1, rr[1] + 8, TAG_INK, 2)
+        if locked:
+            shade_layer = pygame.Surface((rr[2], rr[3]), pygame.SRCALPHA)
+            shade_layer.fill((5, 10, 22, 164))
+            surf.blit(shade_layer, (rr[0], rr[1]))
+            _rect(surf, (9, 17, 36), (rr[0] + 5, rr[1] + 4, rr[2] - 10, 15), 235)
+            _blit_text(surf, "В МАГАЗИНЕ", 8, (215, 226, 246),
+                       (rr[0] + rr[2] // 2, rr[1] + 6), 700, anchor="tc")
+            price = int(shop_item.get("price", 0))
+            _rect(surf, GOLD, (rr[0] + rr[2] // 2 - 2, rr[1] + rr[3] - 16, 5, 5))
+            _blit_text(surf, str(price), 9, (255, 233, 173),
+                       (rr[0] + rr[2] // 2 + 5, rr[1] + rr[3] - 18), 700)
 
 
 def _halo_disc(radius: int, color, alpha: int):
@@ -1209,6 +1224,162 @@ def draw_play(surf, layout, state: dict, t: float):
     _blit_text(surf, "ENTER", 14, (10, 54, 27), (ex + ew // 2, ey + eh // 2), 700, anchor="mc")
 
 
+def draw_shop(surf, layout, state: dict, t: float):
+    """Локальный магазин: ежедневные монеты, ротация витрины и косметика."""
+    try:
+        import game as _g  # noqa: PLC0415
+        from datetime import datetime, timezone
+    except Exception:
+        return
+    shop = state.get("shop") or {}
+    coins = int(shop.get("coins", 0))
+    owned = set(shop.get("owned", []))
+    selected_pickaxe = shop.get("pickaxe", _g.SHOP_DEFAULT_PICKAXE)
+    selected_skin = state.get("skin", "crimson")
+    hover = state.get("hover") or (None, None)
+    pressed = state.get("pressed") or (None, None)
+    filter_id = state.get("shop_filter", "all")
+    today = set(item["id"] for item in _g.shop_daily_offers())
+    rarity_colors = {
+        "common": (185, 194, 204), "uncommon": (94, 224, 122), "rare": (65, 166, 255),
+        "epic": (195, 123, 255), "legendary": (255, 179, 31),
+    }
+    rarity_labels = {"common": "ОБЫЧНОЕ", "uncommon": "НЕОБЫЧНОЕ", "rare": "РЕДКОЕ",
+                     "epic": "ЭПИЧЕСКОЕ", "legendary": "ЛЕГЕНДАРНОЕ"}
+
+    title = layout["shop_title"]
+    _blit_text(surf, "МАГАЗИН ПРЕДМЕТОВ", 32, (255, 240, 200), (title.x + 8, title.y + 1), 700,
+               shadow=(4, 8, 18))
+    _blit_text(surf, "НОВЫЙ ОБРАЗ · ТВОИ ПРАВИЛА · БЕЗ БОЕВЫХ БУСТОВ", 13, SKY,
+               (title.x + 10, title.y + 36), 500)
+
+    wallet = layout["shop_wallet"]
+    panel(surf, wallet, fill=(12, 21, 43), fill2=(7, 14, 31), stroke=(98, 120, 182), shadow=3)
+    _blit_text(surf, "МОИ МОНЕТЫ", 12, MUTED, (wallet.x + 12, wallet.y + 8), 700)
+    _rect(surf, GOLD, (wallet.x + 13, wallet.y + 31, 12, 12))
+    _rect(surf, (255, 244, 208), (wallet.x + 17, wallet.y + 35, 4, 4))
+    _blit_text(surf, f"{coins:,}".replace(",", " "), 26, (255, 231, 166),
+               (wallet.x + 34, wallet.y + 19), 700, shadow=(4, 8, 18))
+    _blit_text(surf, "ЭВРИК-МОНЕТЫ", 10, (117, 139, 177),
+               (wallet.right - 12, wallet.y + 41), 500, anchor="tr")
+
+    daily = layout["shop_daily"]
+    panel(surf, daily, fill=(39, 36, 78), fill2=(20, 28, 56), stroke=(108, 101, 173), shadow=3)
+    pulse = 0.5 + 0.5 * math.sin(t * 2.4)
+    _rect(surf, (125, 106, 214), (daily.x + 12, daily.y + 13, 42, 42))
+    _frame(surf, (daily.x + 12, daily.y + 13, 42, 42), (210, 198, 255), 2)
+    _blit_text(surf, "✦", 25, (255, 242, 184), (daily.x + 33, daily.y + 19), 700, anchor="tc")
+    _blit_text(surf, "ЕЖЕДНЕВНЫЙ ПОДАРОК", 18, (239, 234, 255),
+               (daily.x + 66, daily.y + 13), 700)
+    _blit_text(surf, f"{_g.SHOP_DAILY_REWARD} монет · один раз в сутки · обновление по UTC",
+               13, (185, 196, 229), (daily.x + 66, daily.y + 38), 500)
+    claim_rect = layout["shop_claim"]
+    can_claim = shop.get("lastDailyClaim") != _g.shop_day_key()
+    is_hover = hover == ("shop_claim", None)
+    if can_claim:
+        fill = (255, 224, 142) if is_hover else (255, 209, 102)
+        _shadow(surf, claim_rect, 3, 180)
+        _rect(surf, fill, claim_rect)
+        _frame(surf, claim_rect, (255, 245, 205), 2)
+        _rect(surf, (197, 128, 32), (claim_rect.x + 2, claim_rect.bottom - 5, claim_rect.w - 4, 3))
+        _blit_text(surf, f"ЗАБРАТЬ +{_g.SHOP_DAILY_REWARD}", 17, TAG_INK,
+                   (claim_rect.centerx, claim_rect.centery - 1), 700, anchor="mc")
+    else:
+        _rect(surf, (49, 61, 83), claim_rect)
+        _frame(surf, claim_rect, (100, 117, 148), 2)
+        _blit_text(surf, "ПОЛУЧЕНО СЕГОДНЯ", 13, (185, 196, 215),
+                   (claim_rect.centerx, claim_rect.centery), 700, anchor="mc")
+    now = datetime.now(timezone.utc)
+    seconds = 86400 - (int(now.timestamp()) % 86400)
+    countdown = f"{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
+    _blit_text(surf, f"СБРОС ВИТРИНЫ ЧЕРЕЗ {countdown}", 10, (160, 174, 202),
+               (daily.right - 10, daily.bottom - 8), 500, anchor="br")
+
+    filters = layout["shop_filters"]
+    for key, label_text in (("all", "ВСЁ"), ("skin", "СКИНЫ"), ("pickaxe", "КИРКИ")):
+        rect = filters[key]
+        active = filter_id == key
+        hov = hover == ("shop_filter", key)
+        if active:
+            _rect(surf, SKY, rect)
+            _frame(surf, rect, (216, 245, 255), 2)
+            _blit_text(surf, label_text, 15, TAG_INK, (rect.centerx, rect.centery), 700, anchor="mc")
+        else:
+            _rect(surf, (27, 42, 75) if hov else (11, 20, 42), rect)
+            _frame(surf, rect, (61, 86, 135) if hov else (43, 66, 120), 2)
+            _blit_text(surf, label_text, 15, TEXT if hov else MUTED,
+                       (rect.centerx, rect.centery), 700, anchor="mc")
+    _blit_text(surf, "ПОДБОРКА ДНЯ", 11, GOLD,
+               (layout["shop_filters"]["pickaxe"].right + 15, 287), 700)
+
+    for key, rect in layout["shop_items"].items():
+        item = _g.SHOP_ITEM_BY_ID.get(key)
+        if not item or filter_id not in ("all", item.get("type")):
+            continue
+        hov = hover == ("shop_item", key)
+        down = pressed == ("shop_item", key)
+        dy = 2 if down else (-2 if hov else 0)
+        rr = pygame.Rect(rect.x, rect.y + dy, rect.w, rect.h)
+        rarity = item.get("rarity", "common")
+        rarity_color = rarity_colors.get(rarity, rarity_colors["common"])
+        is_owned = key in owned
+        equipped = (selected_skin == item.get("skinId")) if item.get("type") == "skin" \
+            else selected_pickaxe == key
+        panel(surf, rr, fill=(24, 36, 69) if not is_owned else (22, 54, 48),
+              fill2=(13, 24, 49) if not is_owned else (12, 35, 30),
+              stroke=(74, 155, 117) if is_owned else rarity_color,
+              shadow=4, glow=(104, 226, 167) if is_owned else rarity_color,
+              glow_k=pulse, selected=bool(hov or equipped))
+        art = pygame.Rect(rr.x + 9, rr.y + 8, 70, rr.h - 16)
+        _rect(surf, (7, 15, 32), art)
+        _frame(surf, art, (57, 78, 122), 1)
+        if item.get("type") == "skin":
+            mini = _hero_sprite(item.get("skinId", "crimson"), 2)
+            if not is_owned:
+                mini = mini.copy()
+                mini.fill((75, 88, 112, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            surf.blit(mini, (art.centerx - mini.get_width() // 2, art.centery - mini.get_height() // 2))
+        else:
+            _g.draw_pickaxe_icon(surf, art.centerx, art.centery - 1, 1.25,
+                                 style=item.get("style", "starter"))
+        tx = rr.x + 91
+        tag_text = "БОЕЦ" if item.get("type") == "skin" else "КИРКА"
+        _blit_text(surf, tag_text, 9, (155, 176, 211), (tx, rr.y + 8), 700)
+        _blit_text(surf, rarity_labels.get(rarity, "ОБЫЧНОЕ"), 9, rarity_color,
+                   (rr.right - 10, rr.y + 8), 700, anchor="tr")
+        name = item.get("name", key)
+        name_size = 16
+        while _text_size(name, name_size, 700)[0] > rr.right - tx - 12 and name_size > 11:
+            name_size -= 1
+        _blit_text(surf, name, name_size, (255, 244, 214) if is_owned else TEXT,
+                   (tx, rr.y + 23), 700)
+        desc = item.get("description", "")
+        desc_size = 11
+        while _text_size(desc, desc_size, 500)[0] > rr.right - tx - 12 and desc_size > 8:
+            desc_size -= 1
+        _blit_text(surf, desc, desc_size, (166, 186, 213), (tx, rr.y + 47), 500)
+        price = int(item.get("price", 0))
+        price_text = "БЕСПЛАТНО" if price == 0 else str(price)
+        _rect(surf, GOLD, (tx, rr.y + 73, 6, 6))
+        _blit_text(surf, price_text, 11, (255, 225, 156), (tx + 10, rr.y + 68), 700)
+        action = ("ВЫБРАНО" if equipped else "ЭКИПИРОВАТЬ") if is_owned \
+            else ("КУПИТЬ" if coins >= price else "НУЖНЫ МОНЕТЫ")
+        button_rect = pygame.Rect(rr.right - 123, rr.bottom - 30, 112, 22)
+        button_color = (111, 211, 148) if is_owned and equipped else \
+            (100, 197, 140) if is_owned else (255, 209, 102) if coins >= price else (78, 91, 115)
+        _rect(surf, button_color, button_rect)
+        _frame(surf, button_rect, (230, 247, 255) if hov else (41, 60, 92), 1)
+        _blit_text(surf, action, 11, TAG_INK if coins >= price or is_owned else (205, 213, 226),
+                   (button_rect.centerx, button_rect.centery), 700, anchor="mc")
+        if key in today:
+            tag(surf, "СЕГОДНЯ", rr.right - 12, rr.y + 2, GOLD, 10)
+
+    flash = state.get("flash", "")
+    if flash:
+        _blit_text(surf, flash, 12, (169, 240, 193),
+                   (layout["shop_title"].x + 10, layout["shop_title"].y + 56), 700)
+
+
 def draw_settings(surf, layout, settings: dict, rows, t: float):
     """Вкладка настроек: две колонки пиксельных панелей, те же элемены, что settings_rows()."""
     rect_by_id = {ident: rect for ident, rect, _k in rows}
@@ -1409,12 +1580,12 @@ def draw(surf, layout, best, t, difficulty, mode, settings, tab, fonts=None):
 
     # ------------------------------------------------ вкладки справа сверху
     tabs = layout["tabs"]
-    _shadow(surf, (tabs["play"].x - 6, tabs["play"].y - 6, 206, tabs["play"].h + 12), 3, 170)
-    _rect(surf, (8, 14, 30), (tabs["play"].x - 6, tabs["play"].y - 6, 206, tabs["play"].h + 12), 230)
-    _frame(surf, (tabs["play"].x - 6, tabs["play"].y - 6, 206, tabs["play"].h + 12), (36, 54, 95), 2)
+    _shadow(surf, (tabs["play"].x - 6, tabs["play"].y - 6, 300, tabs["play"].h + 12), 3, 170)
+    _rect(surf, (8, 14, 30), (tabs["play"].x - 6, tabs["play"].y - 6, 300, tabs["play"].h + 12), 230)
+    _frame(surf, (tabs["play"].x - 6, tabs["play"].y - 6, 300, tabs["play"].h + 12), (36, 54, 95), 2)
     hover = settings.get("hover") or (None, None)
     pressed = settings.get("pressed") or (None, None)
-    for name, label_text in (("play", "ИГРАТЬ"), ("settings", "НАСТРОЙКИ")):
+    for name, label_text in (("play", "ИГРАТЬ"), ("shop", "МАГАЗИН"), ("settings", "НАСТРОЙКИ")):
         r = tabs[name]
         active = tab == name
         hov = hover == ("tab", name)
@@ -1443,9 +1614,11 @@ def draw(surf, layout, best, t, difficulty, mode, settings, tab, fonts=None):
     rows = []
     if tab == "play":
         state = dict(mode=mode, difficulty=difficulty, map=map_id,
-                     skin=settings.get("skin", "crimson"),
+                     skin=settings.get("skin", "crimson"), shop=settings.get("shop", {}),
                      hover=hover, pressed=pressed)
         draw_play(surf, layout, state, t)
+    elif tab == "shop":
+        draw_shop(surf, layout, settings, t)
     else:
         try:
             import game as _g  # noqa: PLC0415
@@ -1464,7 +1637,9 @@ def draw(surf, layout, best, t, difficulty, mode, settings, tab, fonts=None):
 
     # ------------------------------------------------ подвал
     foot = layout["foot"]
-    _blit_text(surf, "ЭВРИКШОТ · ПРОТОТИП   ·   ПИКСЕЛЬНОЕ МЕНЮ 2.7.0", 14, (111, 134, 168),
+    foot_label = "ЭВРИКШОТ · ПОКУПКИ СОХРАНЯЮТСЯ В ЛОКАЛЬНОМ ПРОФИЛЕ" if tab == "shop" \
+        else "ЭВРИКШОТ · ПРОТОТИП   ·   ПИКСЕЛЬНОЕ МЕНЮ 2.7.0"
+    _blit_text(surf, foot_label, 14, (111, 134, 168),
                (foot.x, foot.y + 2), 500)
     _blit_text(surf, "Tab — вкладка · 1–4 режим · F1–F3 сложность · Enter — играть · F11 — полный экран",
                14, (111, 134, 168), (foot.x + foot.w, foot.y + 2), 500, anchor="tr")

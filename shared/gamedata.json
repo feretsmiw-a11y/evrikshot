@@ -341,6 +341,30 @@
       "name": "ЛАВАНДА",
       "main": "#e599f7",
       "accent": "#99e9f2"
+    },
+    {
+      "id": "forge",
+      "name": "КУЗНЕЦ",
+      "main": "#ff7043",
+      "accent": "#ffd166"
+    },
+    {
+      "id": "aurora",
+      "name": "АВРОРА",
+      "main": "#4c78ff",
+      "accent": "#60f0cf"
+    },
+    {
+      "id": "eclipse",
+      "name": "ЗАТМЕНИЕ",
+      "main": "#50406d",
+      "accent": "#ff5c87"
+    },
+    {
+      "id": "riptide",
+      "name": "ПРИБОЙ",
+      "main": "#168aad",
+      "accent": "#a9f5ff"
     }
   ],
   "hero": {
@@ -389,10 +413,13 @@
     }
   },
   "battleHero": {
-    "_comment": "Оригинальный боевой спрайт остаётся вертикальным: idle и четыре кадра шага; корпус зеркалится для взгляда влево, оружие следует за прицелом, pivot задаёт точку ступней для тени.",
+    "_comment": "Боевой спрайт исходно направлен вверх: idle и четыре кадра шага; в игре весь спрайт и оружие поворачиваются к углу прицеливания, даже при движении назад. pivot указывает опору ступней.",
     "cols": 24,
     "rows": 34,
-    "pivot": { "x": 12, "y": 29 },
+    "pivot": {
+      "x": 12,
+      "y": 29
+    },
     "idle": [
       "..........KKKK..........",
       "........KKMMMMKK........",
@@ -649,5 +676,92 @@
       "ammo": 0.16,
       "adrenaline": 0.12
     }
+  },
+  "cosmeticShop": {
+    "dailyReward": 100,
+    "dailyOfferCount": 4,
+    "items": [
+      {
+        "id": "skin_forge",
+        "type": "skin",
+        "skinId": "forge",
+        "name": "КУЗНЕЦ",
+        "rarity": "rare",
+        "price": 650,
+        "description": "Закалённая броня с жарким золотым акцентом."
+      },
+      {
+        "id": "skin_aurora",
+        "type": "skin",
+        "skinId": "aurora",
+        "name": "АВРОРА",
+        "rarity": "epic",
+        "price": 950,
+        "description": "Холодный свет северного неба."
+      },
+      {
+        "id": "skin_eclipse",
+        "type": "skin",
+        "skinId": "eclipse",
+        "name": "ЗАТМЕНИЕ",
+        "rarity": "epic",
+        "price": 1000,
+        "description": "Тёмный силуэт с розовым свечением."
+      },
+      {
+        "id": "skin_riptide",
+        "type": "skin",
+        "skinId": "riptide",
+        "name": "ПРИБОЙ",
+        "rarity": "rare",
+        "price": 700,
+        "description": "Морская палитра для быстрой высадки."
+      },
+      {
+        "id": "pickaxe_starter",
+        "type": "pickaxe",
+        "name": "ДОБЫТЧИК",
+        "rarity": "common",
+        "price": 0,
+        "style": "starter",
+        "description": "Надёжный инструмент. Уже в коллекции."
+      },
+      {
+        "id": "pickaxe_cinder",
+        "type": "pickaxe",
+        "name": "УГОЛЬНЫЙ КЛЫК",
+        "rarity": "rare",
+        "price": 450,
+        "style": "ember",
+        "description": "Кованое лезвие с горячим сердечником."
+      },
+      {
+        "id": "pickaxe_permafrost",
+        "type": "pickaxe",
+        "name": "ЛЕДОКОЛ",
+        "rarity": "epic",
+        "price": 750,
+        "style": "frost",
+        "description": "Прозрачная сталь, будто из зимнего шторма."
+      },
+      {
+        "id": "pickaxe_constellation",
+        "type": "pickaxe",
+        "name": "ЗВЁЗДНЫЙ РАСКОЛ",
+        "rarity": "legendary",
+        "price": 1200,
+        "style": "star",
+        "description": "Золотая звезда оставляет за собой искры."
+      },
+      {
+        "id": "pickaxe_rift",
+        "type": "pickaxe",
+        "name": "РАЗЛОМ",
+        "rarity": "epic",
+        "price": 900,
+        "style": "rift",
+        "description": "Энергетическое лезвие из глубины шторма."
+      }
+    ]
   }
 }

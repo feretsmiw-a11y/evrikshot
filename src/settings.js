@@ -7,6 +7,7 @@
 import { sfx } from './audio.js';
 import gamedata from '../shared/gamedata.json' with { type: 'json' };
 import { DEFAULT_SKIN, SKIN_BY_ID } from './skins.js';
+import { cosmeticShop } from './shop.js';
 
 // Ключ localStorage; вынесен, чтобы тесты могли проверить миграцию профиля.
 
@@ -196,7 +197,7 @@ export class Settings {
     if (!MAPS[this.values.map]) this.values.map = DEFAULTS.map;
     if (!DIFFICULTIES[this.values.difficulty]) this.values.difficulty = DEFAULTS.difficulty;
     if (!FPS_LIMITS.some((f) => f.id === this.values.fpsLimit)) this.values.fpsLimit = DEFAULTS.fpsLimit;
-    if (!SKIN_BY_ID[this.values.skin]) this.values.skin = DEFAULT_SKIN;
+    if (!SKIN_BY_ID[this.values.skin] || !cosmeticShop.isSkinOwned(this.values.skin)) this.values.skin = DEFAULT_SKIN;
     this.values.targetFps = clampNum(this.values.targetFps, 30, 144, DEFAULTS.targetFps);
     return this.values;
   }

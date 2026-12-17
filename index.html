@@ -74,6 +74,7 @@
         <div class="pm-head-right">
           <nav class="pm-tabs" role="tablist" aria-label="Разделы меню">
             <button class="pm-tab active" type="button" data-tab="play" role="tab" aria-selected="true">ИГРАТЬ</button>
+            <button class="pm-tab" type="button" data-tab="shop" role="tab" aria-selected="false">МАГАЗИН</button>
             <button class="pm-tab" type="button" data-tab="settings" role="tab" aria-selected="false">НАСТРОЙКИ</button>
           </nav>
           <div class="pm-sound">
@@ -166,6 +167,47 @@
           <span>ЭВРИКШОТ · ПРОТОТИП</span>
           <span class="pm-foot-dots" aria-hidden="true">·</span>
           <span>ПИКСЕЛЬНОЕ МЕНЮ 2.7.2</span>
+        </footer>
+      </section>
+
+      <!-- ------------------------------------------------ вкладка «магазин» -->
+      <section id="tab-shop" class="tab-panel pm-panel pm-shop hidden" aria-label="Магазин косметики">
+        <header class="pm-shop-hero">
+          <div class="pm-shop-title">
+            <span class="pm-shop-kicker">ВИТРИНА ОСТРОВА · КОСМЕТИКА</span>
+            <h2>СОБЕРИ СВОЙ СТИЛЬ</h2>
+            <p>Скины и кирки. Покупки сохраняются в этом профиле.</p>
+          </div>
+          <div class="pm-shop-wallet" aria-live="polite" aria-label="Баланс монет">
+            <span>МОИ МОНЕТЫ</span>
+            <b><i aria-hidden="true">◈</i><strong id="shop-coins">0</strong></b>
+            <small>ЭВРИК-МОНЕТЫ</small>
+          </div>
+        </header>
+
+        <section class="pm-shop-daily" aria-label="Ежедневная награда">
+          <div class="pm-shop-daily-icon" aria-hidden="true">✦</div>
+          <div class="pm-shop-daily-copy">
+            <b>ЕЖЕДНЕВНЫЙ ПОДАРОК</b>
+            <span>Забирай монеты раз в сутки — они пригодятся в витрине.</span>
+          </div>
+          <button id="shop-claim" class="pm-shop-claim" type="button"><span id="shop-claim-label">ЗАБРАТЬ</span> <strong id="shop-reward-value">+100</strong></button>
+          <span id="shop-countdown" class="pm-shop-reset">СЛЕДУЮЩИЙ ПОДАРОК · UTC 00:00</span>
+        </section>
+
+        <div class="pm-shop-toolbar">
+          <div class="pm-shop-filters" role="group" aria-label="Категория предметов">
+            <button class="pm-shop-filter active" type="button" data-shop-filter="all" aria-pressed="true">ВСЁ</button>
+            <button class="pm-shop-filter" type="button" data-shop-filter="skin" aria-pressed="false">СКИНЫ</button>
+            <button class="pm-shop-filter" type="button" data-shop-filter="pickaxe" aria-pressed="false">КИРКИ</button>
+          </div>
+          <span class="pm-shop-daily-label">ПОДБОРКА ДНЯ</span>
+        </div>
+        <p id="shop-feedback" class="pm-shop-feedback" role="status" aria-live="polite"></p>
+        <div id="shop-grid" class="pm-shop-grid" aria-label="Косметические предметы"></div>
+        <footer class="pm-shop-foot">
+          <span>ВАЛЮТА И ПОКУПКИ СОХРАНЯЮТСЯ ЛОКАЛЬНО НА ЭТОМ УСТРОЙСТВЕ</span>
+          <span>1 ПОДАРОК В СУТКИ · СБРОС В 00:00 UTC</span>
         </footer>
       </section>
 

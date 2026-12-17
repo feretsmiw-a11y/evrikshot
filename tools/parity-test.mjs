@@ -63,17 +63,20 @@ const webActorRender = webRenderSource.slice(
 const desktopActorRender = desktopSource.slice(
   desktopSource.indexOf('    def draw_actor('), desktopSource.indexOf('    def draw_actors('));
 check(webActorRender.includes('ctx.drawImage(hero.body')
-  && webActorRender.includes('if (facingLeft) ctx.scale(-1, 1);')
-  && webActorRender.includes('const spriteBox = [-spriteW / 2, -spriteH / 2, spriteW, spriteH];')
-  && webActorRender.includes('ctx.translate(footX, footY);')
+  && webActorRender.includes('ctx.rotate(angle + Math.PI / 2);')
   && webActorRender.includes('ctx.rotate(angle);')
-  && desktopSource.includes('pygame.transform.flip(body, True, False)')
+  && webActorRender.includes('const angle = interpolateRenderAngle(p, alpha);')
+  && desktopSource.includes('pygame.transform.rotate(body, -q - 90)')
   && desktopActorRender.includes('self._orient_hero_sprite(body, mask, ang)')
-  && desktopActorRender.includes('self._hero_sprite_layout(oriented, pivot_x, pivot_y, (sx, sy))')
-  && desktopActorRender.includes('self.draw_shadow(foot_x, foot_y')
-  && desktopActorRender.includes('self.screen.blit(oriented, body_anchor)')
-  && desktopActorRender.includes('wx, wy = sx + fx * reach, sy + fy * reach'),
-  'корпус остаётся вертикальным, ступни стоят на земле, оружие следует за прицелом на обеих платформах');
+  && desktopActorRender.includes('self._hero_sprite_layout(oriented, (sx, sy))')
+  && desktopActorRender.includes('self.screen.blit(oriented, body_rect)')
+  && desktopActorRender.includes('ang = a.angle')
+  && desktopActorRender.includes('draw_gun_model(self.screen, a.weapon, origin_x, origin_y, ang, model_len, a.skin[0])'),
+  'бойцы поворачиваются к прицелу, оружие держит его при движении назад на обеих платформах');
+check(webActorRender.includes('ctx.arc(0, 0, p.r + 5, 0, TAU);')
+  && desktopActorRender.includes('tag = self.fonts.tiny.render("ТЫ"')
+  && desktopActorRender.indexOf('self.screen.blit(oriented, body_rect)') < desktopActorRender.indexOf('if a is game.player:'),
+  'кольцо и метка «ТЫ» рисуются отдельными UI-слоями, а не в пиксельном спрайте');
 check(webGameSource.includes("input.hit('KeyG')") && webGameSource.includes("input.hit('KeyH')"),
   'веб: аптечка и щит используются клавишами G/H');
 check(desktopSource.includes('pygame.K_g') && desktopSource.includes('pygame.K_h'),
@@ -122,7 +125,7 @@ check(JSON.stringify(webRar) === JSON.stringify(dataRar), 'редкости: ц�
 const { SKIN_LIST, SKIN_PAIRS, HERO, BATTLE_HERO, heroPalette, skinById } = await import(join(root, 'src', 'skins.js'));
 const dataSkins = data.skins.map((s) => [s.id, s.name, s.main, s.accent]);
 const webSkins = SKIN_LIST.map((s) => [s.id, s.name, s.main, s.accent]);
-check(data.skins.length === 12, 'в gamedata 12 скинов', String(data.skins.length));
+check(data.skins.length === 16, 'в gamedata 12 базовых и 4 магазинных скина', String(data.skins.length));
 check(JSON.stringify(webSkins) === JSON.stringify(dataSkins), 'скины: id, имя и цвета совпадают');
 check(JSON.stringify(SKIN_PAIRS) === JSON.stringify(data.skins.map((s) => [s.main, s.accent])),
   'скины: пары [основной, акцент] в том же порядке');
@@ -159,6 +162,7 @@ let pyOut = null;
 try {
   pyOut = execFileSync('python3', ['-c', `
 import importlib.util, json, sys
+from datetime import datetime, timezone
 spec = importlib.util.spec_from_file_location("g", r"${join(root, 'desktop', 'game.py')}")
 m = importlib.util.module_from_spec(spec)
 sys.modules["g"] = m
@@ -184,6 +188,9 @@ print(json.dumps({
       for frame in (m.BATTLE_HERO.get("walk") or [])),
   },
   "default_skin": m.DEFAULT_SKIN,
+  "shop_daily_reward": m.SHOP_DAILY_REWARD,
+  "shop_daily_offers": [item["id"] for item in m.shop_daily_offers(
+    datetime(2026, 12, 11, 23, 59, tzinfo=timezone.utc))],
   "weapon_styles": sorted(m.WEAPONS_STYLE),
   "items": m.ITEMS,
   "loot": m.LOOT_TABLE,
@@ -201,6 +208,14 @@ print(json.dumps({
 }
 if (pyOut) {
   const py = JSON.parse(pyOut);
+  const { cosmeticShop, DAILY_REWARD } = await import(join(root, 'src', 'shop.js'));
+  const referenceOffers = cosmeticShop.dailyOffers(new Date('2026-12-11T23:59:00.000Z'))
+    .map((item) => item.id);
+  check(py.shop_daily_reward === DAILY_REWARD && DAILY_REWARD === data.cosmeticShop.dailyReward,
+    'ежедневная награда совпадает между вебом, desktop и gamedata');
+  check(JSON.stringify(py.shop_daily_offers) === JSON.stringify(referenceOffers),
+    'ротация витрины по UTC совпадает между вебом и desktop',
+    `${py.shop_daily_offers} ≠ ${referenceOffers}`);
   check(Object.keys(py.weapons).length === Object.keys(data.weapons).length,
     'десктоп: столько же стволов', `${Object.keys(py.weapons)}`);
   check(JSON.stringify(py.items) === JSON.stringify(data.items), 'десктоп: предметы совпадают с общими данными');
